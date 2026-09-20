@@ -40,7 +40,7 @@ public final class ProcessingDescription {
     /** Source fields are omitted if the file doesn't identify them; never borrow them from the live camera. */
     public String format(Boolean hasGainMap, Integer frameCount, String cameraId, double focalLength,
                          String replaySource, String timings, Long peakMemoryMB) {
-        StringBuilder text = new StringBuilder("parameters:\n");
+        StringBuilder text = new StringBuilder();
         if (replaySource != null) line(text, "ReplaySource", replaySource);
         if (hasGainMap != null) line(text, "hasGainMap", hasGainMap);
         if (frameCount != null) line(text, "FrameCount", frameCount);
@@ -57,7 +57,10 @@ public final class ProcessingDescription {
         line(text, "Color", colorMethod);
         line(text, "PreviewFormat", previewFormat);
         if (Double.isFinite(focalLength)) decimal(text, "FocalL", focalLength);
-        if (!timings.isEmpty()) text.append("\n ").append(timings);
+        if (!timings.isEmpty()) {
+            if (text.length() > 0) text.append('\n');
+            text.append(timings);
+        }
         if (peakMemoryMB != null) line(text, "PeakMemory", peakMemoryMB + "MB");
         line(text, "Version", PhotonCamera.getVersion());
         return text.toString();
@@ -74,7 +77,8 @@ public final class ProcessingDescription {
     }
 
     private static void line(StringBuilder text, String key, Object value) {
-        text.append("\n ").append(key).append('=').append(value);
+        if (text.length() > 0) text.append('\n');
+        text.append(key).append('=').append(value);
     }
 
     private static void decimal(StringBuilder text, String key, double value) {
