@@ -48,7 +48,9 @@ import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestManager;
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView;
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.circularbarlib.util.Motion;
+import com.particlesdevs.photoncamera.control.Vibration;
 import com.particlesdevs.photoncamera.databinding.FragmentGalleryImageViewerBinding;
 import com.particlesdevs.photoncamera.gallery.adapters.ImageAdapter;
 import com.particlesdevs.photoncamera.gallery.adapters.ImageGridAdapter;
@@ -152,6 +154,9 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private SSIVListener ssivListener = new SSIVListener() {
         @Override public void onScaleChanged(float newScale, int origin) {
             updateScaleText();
+            if (origin == SubsamplingScaleImageView.ORIGIN_DOUBLE_TAP_ZOOM && vibration != null) {
+                vibration.zoomDetent();
+            }
             if (viewPager != null) {
                 CustomSSIV cur = getCurrentSSIV();
                 if (cur != null && cur.isReady()) {
@@ -183,6 +188,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 .withEndAction(() -> bubble.setVisibility(View.GONE)).start();
     };
     private GalleryViewModel viewModel;
+    private Vibration vibration;
     private ViewPager2.OnPageChangeCallback pageCallback;
     // Wait for a swipe to settle before starting histogram analysis.
     private final Runnable histogramUpdate = () -> {
@@ -428,6 +434,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     public void onViewCreated(@NonNull View view, Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         deleteFeedback = view.findViewById(R.id.viewer_delete_feedback);
+        vibration = PhotonCamera.getVibration();
         // Keep bottom controls above the transparent navigation bar.
         // The photo pager itself stays full-bleed behind it.
         View bottomControls = view.findViewById(R.id.bottom_controls_container);
@@ -460,6 +467,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 // Updating only thumbnail clicks leaves system Back targeting the
                 // originally opened tile while the snapshot shows a different image.
                 rememberTransitionImage(position);
+                if (vibration != null) vibration.pageSnap();
                 updateScaleText();
                 if (isCompareMode() && ssivListener != null) ssivListener.onPageSwitched();
                 linearRecyclerView.smoothScrollToPosition(position);
@@ -559,6 +567,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (adapter == null || viewPager == null) return;
         int position = viewPager.getCurrentItem();
         if (!adapter.isHdrAvailable(position)) return;
+        if (vibration != null) vibration.toggle(!adapter.isHdrActive(position));
         CustomSSIV ssiv = getSsivAt(position);
         if (adapter.isHdrActive(position)) {
             adapter.releaseHdrForPosition(ssiv, position);
@@ -611,6 +620,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     }
 
     private void onBack(View view) {
+        if (vibration != null) vibration.confirm();
         // Match system back: pop the nav graph; only finish when launched externally.
         if (navController != null && navController.navigateUp()) return;
         if (getActivity() != null) getActivity().finish();
@@ -619,12 +629,16 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private void onQuickCompare(View view) {
         int otherPosition = comparisonPosition();
         if (otherPosition >= 0) {
+            if (vibration != null) vibration.confirm();
             NavController navController = Navigation.findNavController(view);
             Bundle b = new Bundle(2);
             b.putInt(Constants.IMAGE1_KEY, viewPager.getCurrentItem());
             b.putInt(Constants.IMAGE2_KEY, otherPosition);
             navController.navigate(R.id.action_imageViewerFragment_to_imageCompareFragment, b);
-        } else Toast.makeText(getContext(), "No images to compare!", Toast.LENGTH_SHORT).show();
+        } else {
+            if (vibration != null) vibration.reject();
+            Toast.makeText(getContext(), "No images to compare!", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private int comparisonPosition() {
@@ -666,6 +680,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     }
 
     private void onGalleryButtonClick(View view) {
+        if (vibration != null) vibration.confirm();
         rememberTransitionImage(viewPager.getCurrentItem());
         Long id = viewModel.getTransitionImageId();
         androidx.navigation.fragment.FragmentNavigator.Extras extras = id == null ? null
@@ -676,6 +691,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void onEditButtonClick(View view) {
         if (isCurrentArchive()) return;
+        if (vibration != null) vibration.confirm();
         int position = viewPager.getCurrentItem();
         if (galleryItems != null && getContext() != null) {
             GalleryItem galleryItem = galleryItems.get(position);
@@ -697,6 +713,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (requestCode == Constants.REQUEST_EDIT_IMAGE) {
             if (resultCode == Activity.RESULT_OK) exifDialogViewModel.invalidateAfterEdit();
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                if (vibration != null) vibration.confirm();
                 String savedFilePath = data.getData().getPath();
                 Toast.makeText(getContext(), "Saved : " + savedFilePath, Toast.LENGTH_LONG).show();
                 viewModel.fetchAllMedia();
@@ -716,6 +733,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(getContext());
         builder.setMessage(R.string.sure_delete).setTitle(android.R.string.dialog_alert_title).setIcon(R.drawable.ic_delete).setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
                 .setPositiveButton(R.string.yes, (dialog, which) -> {
+                    if (vibration != null) vibration.confirm();
                     ImageFile file = (ImageFile) galleryItems.get(viewPager.getCurrentItem()).getFile();
                     pendingDeleteUri = file.getFileUri().toString();
                     GalleryFileOperations.deleteImageFiles(getActivity(), Collections.singletonList(file), this::handleImagesDeletedCallback);
@@ -724,6 +742,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     }
 
     private void onShareButtonClick(View view) {
+        if (vibration != null) vibration.confirm();
         int position = viewPager.getCurrentItem();
         GalleryItem galleryItem = galleryItems.get(position);
         Intent intent = GalleryShare.createIntent(Collections.singletonList(galleryItem.getFile()));
@@ -732,6 +751,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void onExifButtonClick(View view) {
         isExifVisible = !isExifVisible;
+        if (vibration != null) vibration.toggle(isExifVisible);
         fragmentGalleryImageViewerBinding.setExifDialogVisible(isExifVisible);
         updateExif();
     }
@@ -741,6 +761,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         View panel = fragmentGalleryImageViewerBinding.exifLayout.getRoot();
         Context context = view.getContext();
         isDescriptionExpanded = !isDescriptionExpanded;
+        if (vibration != null) vibration.toggle(isDescriptionExpanded);
         int duration = Motion.durationMedium1(context);
         TimeInterpolator interpolator = Motion.emphasized(context);
         // Animate the panel's bounds so the description is revealed downwards;
@@ -804,6 +825,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void onImageViewClicked(int position, float tapFraction) {
         if (getView() == null || position != viewPager.getCurrentItem()) return;
+        if (vibration != null) vibration.chromeToggle();
         if (isCompareMode()) {
             onExifButtonClick(null);
             fragmentGalleryImageViewerBinding.setMiniExifVisible(!isExifVisible);
@@ -1234,9 +1256,11 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         String deletedUri = pendingDeleteUri;
         pendingDeleteUri = null;
         if (!isDeleted) {
+            if (vibration != null) vibration.reject();
             showDeleteFeedback(getString(R.string.gallery_delete_failed));
             return;
         }
+        if (vibration != null) vibration.confirm();
         // A refresh while MediaStore asks for confirmation may reorder the folder.
         for (int i = 0; i < galleryItems.size(); i++) {
             if (deletedUri.equals(galleryItems.get(i).getFile().getFileUri().toString())) {
