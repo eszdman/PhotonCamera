@@ -26,6 +26,7 @@ import com.particlesdevs.photoncamera.capture.CaptureController;
 import com.particlesdevs.photoncamera.circularbarlib.api.ManualInstanceProvider;
 import com.particlesdevs.photoncamera.control.Gravity;
 import com.particlesdevs.photoncamera.control.Gyro;
+import com.particlesdevs.photoncamera.control.LocationProvider;
 import com.particlesdevs.photoncamera.control.ManualHaptics;
 import com.particlesdevs.photoncamera.control.Vibration;
 import com.particlesdevs.photoncamera.debugclient.Debugger;
@@ -62,6 +63,7 @@ public class PhotonCamera extends Application {
     private Settings mSettings;
     private Gravity mGravity;
     private Gyro mGyro;
+    private LocationProvider mLocationProvider;
     private Vibration mVibration;
     //private Parameters mParameters;
     private PreviewParameters mPreviewParameters;
@@ -107,6 +109,10 @@ public class PhotonCamera extends Application {
 
     public static Gyro getGyro() {
         return sPhotonCamera.mGyro;
+    }
+
+    public static LocationProvider getLocationProvider() {
+        return sPhotonCamera.mLocationProvider;
     }
 
     public static Vibration getVibration() {
@@ -286,6 +292,8 @@ public class PhotonCamera extends Application {
         mGravity = new Gravity(sensorManager);
 
         mGyro = new Gyro(sensorManager);
+
+        mLocationProvider = new LocationProvider(this);
 
         mVibration = new Vibration(this);
         ManualInstanceProvider.setHapticPerformer(new ManualHaptics(mVibration));
