@@ -436,6 +436,12 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     private void compareSelection(View view) {
         if (imageGridAdapter.getSelectedItems().stream().anyMatch(item -> item.getFile().isBurstArchive())) return;
         List<GalleryItem> selectedItems = imageGridAdapter.getSelectedItems();
+        if (selectedItems.size() == 2
+                && (selectedItems.get(0).isVideo() || selectedItems.get(1).isVideo())) {
+            if (vibration != null) vibration.reject();
+            Toast.makeText(getContext(), "Compare is available for photos only", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (selectedItems.size() == 2) {
             if (vibration != null) vibration.confirm();
             NavController navController = Navigation.findNavController(view);
