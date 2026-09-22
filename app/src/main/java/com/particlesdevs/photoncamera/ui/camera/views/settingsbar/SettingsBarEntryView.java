@@ -21,7 +21,6 @@
 package com.particlesdevs.photoncamera.ui.camera.views.settingsbar;
 
 import android.content.Context;
-import android.graphics.drawable.InsetDrawable;
 import android.util.TypedValue;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
@@ -35,6 +34,7 @@ import androidx.appcompat.content.res.AppCompatResources;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.ui.camera.model.SettingsBarButtonModel;
 import com.particlesdevs.photoncamera.ui.camera.model.SettingsBarEntryModel;
+import com.particlesdevs.photoncamera.ui.camera.views.SelectorPillLayout;
 
 import static android.view.Gravity.CENTER_VERTICAL;
 
@@ -42,7 +42,7 @@ public class SettingsBarEntryView extends LinearLayout {
     private final TextView titleTextView;
     private final TextView stateTextView;
     private final LinearLayout textContainer;
-    private final LinearLayout buttonStrip;
+    private final SelectorPillLayout buttonStrip;
     private final Context context;
 
     public SettingsBarEntryView(Context context) {
@@ -78,7 +78,9 @@ public class SettingsBarEntryView extends LinearLayout {
 
         addView(textContainer);
 
-        buttonStrip = new LinearLayout(context);
+        buttonStrip = new SelectorPillLayout(context);
+        buttonStrip.setOrientation(HORIZONTAL);
+        buttonStrip.setGravity(CENTER_VERTICAL);
         HorizontalScrollView options = new HorizontalScrollView(context);
         options.addView(buttonStrip);
         addView(options, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
@@ -118,12 +120,11 @@ public class SettingsBarEntryView extends LinearLayout {
                 button.setId(buttonModel.getId());
                 button.setImageResource(buttonModel.getButtonDrawableId());
                 button.setImageTintList(AppCompatResources.getColorStateList(context, R.color.cam_icon_tint));
-                // CENTER_INSIDE preserves each drawable's native size, including icons larger than 24dp.
-                int visualInset = dp(4);
-                button.setBackground(new InsetDrawable(
-                        AppCompatResources.getDrawable(context, R.drawable.aux_button_background), visualInset));
+                // No per-button highlight: the strip's sliding pill is the
+                // selection and the icon tint follows the selected state.
+                button.setBackground(null);
                 button.setContentDescription(context.getText(buttonModel.getButtonStateNameStringId()));
-                button.setPadding(visualInset, visualInset, visualInset, visualInset);
+                button.setPadding(0, 0, 0, 0);
                 button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
                 button.setOnClickListener(buttonModel.getButtonClickListener());
                 button.setSelected(buttonModel.isSelected());
@@ -131,6 +132,15 @@ public class SettingsBarEntryView extends LinearLayout {
                 buttonStrip.addView(button, buttonParam);
             }
         }
+        refreshSelection();
+    }
+
+    /**
+     * Re-syncs the selection pill after in-place selected-state updates (an
+     * option tap updates the models without rebuilding the views).
+     */
+    public void refreshSelection() {
+        buttonStrip.refreshSelection();
     }
 
     private int dp(float f) {
