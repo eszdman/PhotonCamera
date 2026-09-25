@@ -650,8 +650,11 @@ public class CameraFragment extends Fragment {
         // Another camera activity may have cleared this reference when closing.
         // Reclaim it when returning to this fragment's retained camera view.
         PhotonCamera.setCaptureController(captureController);
+        lensZoomBarController.onResume();
         updateSettingsBar();
         lensZoomBarController.applyPosition(PreferenceKeys.getLensBarPosition(), true);
+        lensZoomBarController.setAlwaysShowZoomBar(
+                PreferenceKeys.isAlwaysShowZoomBarOn(), true);
         edgeBlurController.setEnabled(PreferenceKeys.isBlurViewfinderEdgesOn());
         textureView.setRoundCorners(PreferenceKeys.isRoundEdgeOn());
         mSwipe.init();

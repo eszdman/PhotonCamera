@@ -37,6 +37,8 @@
     <string name="save_burst_dngs_summary">Save burst input DNGs together in one ZIP for off-device re-merging. Archives are saved in DCIM/PhotonCamera/Raw and can be shared from the gallery’s Raw folder. The merged DNG is still controlled by the RAW save mode.</string>
     <string name="sharpness">Sharpness</string>
     <string name="turn_on_grid">Show Grid</string>
+    <string name="always_show_zoom_bar">Always show zoom bar</string>
+    <string name="always_show_zoom_bar_summary">Keep the zoom slider visible instead of hiding it after inactivity</string>
     <string name="lens_bar_position">Lens Bar Position</string>
     <string name="lens_bar_position_right">Right</string>
     <string name="lens_bar_position_center">Center</string>
