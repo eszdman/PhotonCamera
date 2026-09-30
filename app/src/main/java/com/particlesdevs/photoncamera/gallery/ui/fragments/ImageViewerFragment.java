@@ -999,7 +999,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             boolean archive = galleryItem.getFile().isBurstArchive();
             boolean detailsVisible = Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible());
             if (galleryItem.isVideo()) {
-                exifDialogViewModel.updateVideoModel(galleryItem);
+                exifDialogViewModel.updateVideoModel(galleryItem, this::updateDescriptionToggleUi);
                 exifDialogViewModel.invalidatePendingHistogram();
             } else if (archive && !detailsVisible) {
                 // An older ZIP can require streaming past its first RAW strip. Do not do
@@ -1009,7 +1009,8 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 CustomSSIV page = archive ? null : getCurrentSSIV();
                 android.graphics.Point dimensions = page != null && page.isReady()
                         ? new android.graphics.Point(page.getSWidth(), page.getSHeight()) : null;
-                exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem, dimensions);
+                exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem,
+                        dimensions, this::updateDescriptionToggleUi);
                 if (!archive) {
                     exifDialogViewModel.preloadNeighbors(position > 0 ? galleryItems.get(position - 1) : null,
                             position + 1 < galleryItems.size() ? galleryItems.get(position + 1) : null);
