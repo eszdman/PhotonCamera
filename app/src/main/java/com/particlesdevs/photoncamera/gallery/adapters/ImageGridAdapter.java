@@ -51,6 +51,12 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
     private static final int ANIMATE_RADIUS = Utilities.dpToPx(20);
     private static final int SELECTION_STROKE_WIDTH = Utilities.dpToPx(2);
     private static final float SELECTION_SCALE_DOWN_FACTOR = 0.8f;
+    /**
+     * Payload for {@link #notifyItemChanged(int, Object)} when only the
+     * selection state changed: the payload rebind touches the selection circle
+     * and skips the DataBinding pass, so no thumbnail is requested again.
+     */
+    private static final String PAYLOAD_SELECTION = "gallery_selection";
     private final ArrayList<View> selectedViews = new ArrayList<>();
     private final SelectionHelper<GalleryItem> selectionHelper = new SelectionHelper<>();
     private final int itemType;
@@ -246,7 +252,7 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
                 @Override
                 public void onItemClicked(View view, GalleryItem galleryItem) {
                     if (selectionHelper.isSelectionStarted() && itemType == Constants.GALLERY_ITEM_TYPE_GRID) {
-                        selectGalleryItem(view,galleryItem);
+                        selectGalleryItem(view, galleryItem, holder.getBindingAdapterPosition());
                     } else {
                         int galleryPosition = denseGrid
                                 ? getGalleryPosition(holder.getBindingAdapterPosition())
@@ -340,32 +346,75 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
         if (animator != null) animator.cancel();
     }
 
-    private void selectView(View view) {
+    @Override
+    public void onBindViewHolder(@NonNull GridItemViewHolder holder, int position, @NonNull List<Object> payloads) {
+        if (payloads.contains(PAYLOAD_SELECTION)) {
+            // Selection-only change: refresh the selection visuals without
+            // re-running the DataBinding executes, which would re-request
+            // every thumbnail. Positions are adapter positions (dense date
+            // headers included), so resolve through getGalleryPosition.
+            if (holder.binding instanceof ThumbnailSquareImageViewBinding && !isDateHeader(position)) {
+                ThumbnailSquareImageViewBinding binding = (ThumbnailSquareImageViewBinding) holder.binding;
+                int galleryPosition = getGalleryPosition(position);
+                GalleryItem item = galleryPosition >= 0 && galleryItemList != null
+                        && galleryPosition < galleryItemList.size()
+                        ? galleryItemList.get(galleryPosition) : null;
+                boolean checked = item != null && item.isChecked();
+                binding.selectionCircle.setVisibility(selectionHelper.isSelectionStarted() ? View.VISIBLE : View.GONE);
+                binding.selectionCircle.setSelected(checked);
+                if (denseGrid) {
+                    binding.imageCard.setSelected(checked);
+                    binding.imageCard.setStrokeColor(MaterialColors.getColor(binding.imageCard, R.attr.colorPrimary, 0));
+                    binding.imageCard.setStrokeWidth(checked ? SELECTION_STROKE_WIDTH : 0);
+                }
+            }
+            return;
+        }
+        super.onBindViewHolder(holder, position, payloads);
+    }
+
+    private void selectView(View view, int position) {
         selectedViews.add(view);
         animatedSelect(view, true);
         Vibration vibration = PhotonCamera.getVibration();
         if (vibration != null) vibration.select();
         if (gridAdapterCallback != null) gridAdapterCallback.onImageSelectionChanged(selectedViews.size());
-        // Minimal invalidation - selection circle is bound per item; payload could be used but keep cheap
-        // Avoid full notifyDataSetChanged which rebinds all thumbnails and triggers Glide reloads
-        int pos = findPositionForView(view);
-        if (pos != RecyclerView.NO_POSITION) notifyItemChanged(pos);
-        else notifyDataSetChanged();
+        if (selectedViews.size() == 1) {
+            // Selection just started: every cell shows its (empty) circle, so
+            // the whole grid must be invalidated - with the selection payload
+            // only, so no thumbnail is re-requested.
+            notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
+        } else {
+            notifySelectionChanged(position);
+        }
     }
 
-    private void deselectView(View view) {
+    private void deselectView(View view, int position) {
         selectedViews.remove(view);
         animatedSelect(view, false);
         Vibration vibration = PhotonCamera.getVibration();
         if (vibration != null) vibration.deselect();
         if (selectionHelper.isEmpty()) {
+            // Last item deselected: reset the selection state and hide every
+            // circle. onImageSelectionStopped() then sees an idle adapter and
+            // only restores the chrome.
+            selectionHelper.deselectAll();
             if (gridAdapterCallback != null) gridAdapterCallback.onImageSelectionStopped();
+            notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
         } else {
             if (gridAdapterCallback != null) gridAdapterCallback.onImageSelectionChanged(selectedViews.size());
+            notifySelectionChanged(position);
         }
-        int pos = findPositionForView(view);
-        if (pos != RecyclerView.NO_POSITION) notifyItemChanged(pos);
-        else notifyDataSetChanged();
+    }
+
+    private void notifySelectionChanged(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position, PAYLOAD_SELECTION);
+        } else {
+            // Position unknown: still avoid a full rebind, the payload pass is
+            // limited to the selection circle.
+            notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
+        }
     }
 
     public void deselectAll() {
@@ -375,14 +424,7 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
         selectionHelper.deselectAll();
         for (View view : selectedViews) animatedSelect(view, false);
         selectedViews.clear();
-        notifyDataSetChanged();
-    }
-
-    private int findPositionForView(View view) {
-        // View is the MaterialCardView (image_card); its parent holder's adapter position is not directly known here.
-        // Caller passes the view from selectGalleryItem via onBind holder - we can resolve via traversal if needed.
-        // For now, trigger full sync via data set change - the cost is one layout pass, still cheaper than per-item reload storm.
-        return RecyclerView.NO_POSITION;
+        notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
     }
 
     @Override
@@ -441,10 +483,10 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
         } else if (gridAdapterCallback != null) {
             gridAdapterCallback.onImageSelectionChanged(selectionHelper.getSelectedItems().size());
         }
-        notifyDataSetChanged();
+        notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
     }
 
-    public boolean selectGalleryItem(View view, GalleryItem item) {
+    public boolean selectGalleryItem(View view, GalleryItem item, int position) {
         if (itemType == Constants.GALLERY_ITEM_TYPE_GRID) {
             if (denseGrid) {
                 selectionHelper.toggleSelection(item);
@@ -455,13 +497,15 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
                     gridAdapterCallback.onImageSelectionChanged(selectionHelper.getSelectedItems().size());
                 }
                 // Bind every visible circle; selection is model-owned, never tied to recycled views.
-                notifyDataSetChanged();
+                // The payload pass refreshes the dense selection visuals (circle + stroke)
+                // without re-requesting thumbnails.
+                notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
                 return true;
             }
             if (selectionHelper.toggleSelection(item)) {
-                selectView(view);
+                selectView(view, position);
             } else {
-                deselectView(view);
+                deselectView(view, position);
             }
             return true;
         }
