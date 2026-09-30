@@ -46,8 +46,6 @@ import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.views.CustomSSIV;
 import com.particlesdevs.photoncamera.util.Log;
 
-import org.apache.commons.io.FileUtils;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
@@ -106,6 +104,8 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     private Context appContext;
     private RequestManager requests;
     private static final int PREVIEW_SIDE = 360;
+    /** Placeholder frame ceiling for video pages (the player takes over on play). */
+    private static final int VIDEO_THUMBNAIL_MAX_PX = 1280;
     private Point getViewportSize() {
         if (appContext != null) {
             try {
@@ -160,7 +160,7 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
             if (galleryItemList.get(i).getFile().isZip()) continue;
             if (hdrChecked[i] || hdrRequested[i] || hdrAvailable[i]) continue;
             String ext = "";
-            try { ext = FileUtils.getExtension(galleryItemList.get(i).getFile().getDisplayName()); } catch (Exception ignored) {}
+            try { ext = galleryItemList.get(i).getFile().getExtension(); } catch (Exception ignored) {}
             if ("dng".equalsIgnoreCase(ext)) {
                 hdrChecked[i] = true;
                 continue;
@@ -478,7 +478,7 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
         Context ctx = scaleImageView.getContext();
         if (!UltraHdrGalleryUtil.isDeviceHdrCapable(ctx)) return;
         String ext = "";
-        try { ext = FileUtils.getExtension(galleryItemList.get(position).getFile().getDisplayName()); } catch (Exception ignored) {}
+        try { ext = galleryItemList.get(position).getFile().getExtension(); } catch (Exception ignored) {}
         if ("dng".equalsIgnoreCase(ext)) return;
         hdrRequested[position] = true;
         if (hdrChecked[position] && hdrAvailable[position]) {
@@ -599,10 +599,14 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
             GalleryItem item = galleryItemList.get(position);
             if (item.getFile() != null && item.getFile().getFileUri() != null) {
                 try {
+                    // The thumbnail only stands in until playback starts: cap it
+                    // at screen-ish size instead of decoding a full frame.
+                    int side = Math.min(VIDEO_THUMBNAIL_MAX_PX, getViewportSize().x);
                     Glide.with(holder.thumbnail)
                             .asBitmap()
                             .load(item.getFile().getFileUri())
                             .apply(new RequestOptions()
+                                    .override(side, side)
                                     .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
                                     .signature(new ObjectKey(item.getFile().getDisplayName()
                                             + item.getFile().getLastModified())))
