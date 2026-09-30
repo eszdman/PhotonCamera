@@ -41,6 +41,7 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView;
 import com.davemorrissey.labs.subscaleview.decoder.SkiaPooledImageRegionDecoder;
 import com.particlesdevs.photoncamera.gallery.compare.SSIVListener;
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.gallery.helper.GalleryExecutors;
 import com.particlesdevs.photoncamera.gallery.helper.UltraHdrGalleryUtil;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.views.CustomSSIV;
@@ -52,8 +53,6 @@ import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
@@ -69,12 +68,9 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     public static final int VIEW_TYPE_IMAGE = 0;
     public static final int VIEW_TYPE_VIDEO = 1;
     public static final int VIEW_TYPE_ARCHIVE = 2;
-    // C: single shared pool (2 threads) vs 2×2 pools before — saves ~2 thread stacks (~2 MB) baseline and caps concurrency.
-    private static final ExecutorService GALLERY_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "GalleryBg");
-        t.setPriority(Thread.NORM_PRIORITY - 1);
-        return t;
-    });
+    // Header scans and preview/DNG decodes run on separate shared queues
+    // (GalleryExecutors) so a 64 KB scan for a neighbour cannot delay the
+    // decode of the page being shown.
 
     private final List<GalleryItem> galleryItemList;
     private final boolean[] hdrRequested;
@@ -169,8 +165,8 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
             Future<?> existing = pendingHeaderTasks.get(pos);
             if (existing != null && !existing.isDone()) continue;
             Uri uri = galleryItemList.get(pos).getFile().getFileUri();
-            Future<?> f = GALLERY_EXECUTOR.submit(() -> {
-                boolean candidate = UltraHdrGalleryUtil.isUltraHdrImage(appContext, uri);
+            Future<?> f = GalleryExecutors.headers().submit(() -> {
+                boolean candidate = UltraHdrGalleryUtil.isUltraHdrImage(context.getApplicationContext(), uri);
                 Runnable update = () -> {
                     pendingHeaderTasks.remove(pos);
                     hdrChecked[pos] = true;
@@ -491,7 +487,7 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
             return;
         }
         Uri uri = galleryItemList.get(position).getFile().getFileUri();
-        Future<?> f = GALLERY_EXECUTOR.submit(() -> {
+        Future<?> f = GalleryExecutors.headers().submit(() -> {
             boolean candidate = UltraHdrGalleryUtil.isUltraHdrImage(appContext, uri);
             scaleImageView.post(() -> {
                 if (!inBounds(position) || !hdrRequested[position] || !Integer.valueOf(position).equals(scaleImageView.getTag())) return;
