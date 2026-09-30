@@ -5,19 +5,20 @@ import android.os.Handler;
 import android.os.Looper;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.lifecycle.AndroidViewModel;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
 import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
+import com.particlesdevs.photoncamera.gallery.helper.GalleryExecutors;
 import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Comparator;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 public class GalleryViewModel extends AndroidViewModel {
     private final MutableLiveData<GalleryItem> allSelectedImagesFolder = new MutableLiveData<>(GalleryItem.createEmpty());
@@ -39,35 +40,83 @@ public class GalleryViewModel extends AndroidViewModel {
         super(application);
     }
 
-    private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean initialLoadStarted;
-    private int generation;
+    /** Guards the fetch-in-flight state and the callback queue below. */
+    private final Object fetchLock = new Object();
+    private boolean fetchInFlight;
+    private boolean fetchQueued;
+    private final ArrayList<Runnable> fetchCallbacks = new ArrayList<>();
 
     public void loadInitialMedia() {
         if (initialLoadStarted) return;
         initialLoadStarted = true;
-        int request = ++generation;
-        loader.execute(() -> {
-            List<GalleryItem> folders;
-            try {
-                folders = readFolders();
-            } catch (RuntimeException e) {
-                Log.e("GalleryViewModel", "Cannot load gallery folders", e);
-                folders = new ArrayList<>();
-            }
-            List<GalleryItem> result = folders;
-            main.post(() -> {
-                if (request != generation) return;
-                publishFolders(result);
-                setCurrentFolderImages(allSelectedImagesFolder.getValue());
-            });
-        });
+        fetchAllMedia(() -> setCurrentFolderImages(allSelectedImagesFolder.getValue()));
     }
 
     public void fetchAllMedia() {
-        generation++;
-        publishFolders(readFolders());
+        fetchAllMedia(null);
+    }
+
+    /**
+     * Enumerates MediaStore on the shared gallery IO queue and publishes the
+     * folder lists on the main thread.
+     *
+     * <p>Requests are coalesced: while one scan is running any further request
+     * queues a single rerun, because the running scan may have started before
+     * the change that triggered the request.
+     *
+     * @param onFetched optional callback invoked on the main thread after the
+     *                  lists were published
+     */
+    public void fetchAllMedia(@Nullable Runnable onFetched) {
+        synchronized (fetchLock) {
+            if (onFetched != null) {
+                fetchCallbacks.add(onFetched);
+            }
+            if (fetchInFlight) {
+                fetchQueued = true;
+                return;
+            }
+            fetchInFlight = true;
+        }
+        GalleryExecutors.io().execute(this::enumerateAndPublish);
+    }
+
+    private void enumerateAndPublish() {
+        List<GalleryItem> result = null;
+        try {
+            result = readFolders();
+        } catch (RuntimeException e) {
+            Log.e("GalleryViewModel", "Cannot load gallery folders", e);
+        }
+        final List<GalleryItem> fetched = result;
+        main.post(() -> {
+            if (fetched != null) {
+                publishFolders(fetched);
+            }
+            List<Runnable> callbacks;
+            boolean rerun;
+            synchronized (fetchLock) {
+                callbacks = new ArrayList<>(fetchCallbacks);
+                fetchCallbacks.clear();
+                rerun = fetchQueued;
+                fetchQueued = false;
+                if (!rerun) {
+                    fetchInFlight = false;
+                }
+            }
+            for (Runnable callback : callbacks) {
+                try {
+                    callback.run();
+                } catch (Throwable t) {
+                    Log.d("GalleryViewModel", "Media fetch callback failed " + Log.getStackTraceString(t));
+                }
+            }
+            if (rerun) {
+                GalleryExecutors.io().execute(this::enumerateAndPublish);
+            }
+        });
     }
 
     private List<GalleryItem> readFolders() {
@@ -99,8 +148,10 @@ public class GalleryViewModel extends AndroidViewModel {
 
     @Override
     protected void onCleared() {
-        generation++;
-        loader.shutdownNow();
+        synchronized (fetchLock) {
+            fetchCallbacks.clear();
+            fetchQueued = false;
+        }
     }
 
     public LiveData<GalleryItem> getAllSelectedImageFolder() {
@@ -117,5 +168,20 @@ public class GalleryViewModel extends AndroidViewModel {
 
     public MutableLiveData<List<GalleryItem>> getSelectedDisplayFolders() {
         return selectedDisplayFolders;
+    }
+
+    /** Enumerates every MediaStore folder off the main thread for the picker. */
+    public void loadAllFolders(Consumer<ArrayList<GalleryFileOperations.ImagesFolder>> onLoaded) {
+        GalleryExecutors.io().execute(() -> {
+            ArrayList<GalleryFileOperations.ImagesFolder> folders = null;
+            try {
+                folders = new ArrayList<>(GalleryFileOperations.FindAllFoldersWithImages(
+                        getApplication().getContentResolver()));
+            } catch (Throwable t) {
+                Log.d("GalleryViewModel", "Folder scan failed " + Log.getStackTraceString(t));
+            }
+            final ArrayList<GalleryFileOperations.ImagesFolder> result = folders;
+            main.post(() -> onLoaded.accept(result));
+        });
     }
 }
