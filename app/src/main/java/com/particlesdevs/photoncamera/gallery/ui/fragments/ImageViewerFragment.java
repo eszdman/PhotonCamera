@@ -910,13 +910,14 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 exifDialogViewModel.getExifDataModel().setMiniText(galleryItem.getFile().getDisplayName());
             }
             if (galleryItem.isVideo()) {
-                exifDialogViewModel.updateVideoModel(galleryItem);
+                exifDialogViewModel.updateVideoModel(galleryItem, this::updateDescriptionToggleUi);
                 exifDialogViewModel.invalidatePendingHistogram();
             } else {
                 CustomSSIV page = getCurrentSSIV();
                 android.graphics.Point dimensions = page != null && page.isReady()
                         ? new android.graphics.Point(page.getSWidth(), page.getSHeight()) : null;
-                exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem, dimensions);
+                exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem,
+                        dimensions, this::updateDescriptionToggleUi);
                 exifDialogViewModel.preloadNeighbors(position > 0 ? galleryItems.get(position - 1) : null,
                         position + 1 < galleryItems.size() ? galleryItems.get(position + 1) : null);
                 viewPager.removeCallbacks(histogramUpdate);

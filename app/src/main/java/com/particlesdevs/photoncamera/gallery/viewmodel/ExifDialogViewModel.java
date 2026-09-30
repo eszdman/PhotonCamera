@@ -73,12 +73,23 @@ public class ExifDialogViewModel extends AndroidViewModel {
      */
     public void updateModel(ContentResolver contentResolver, GalleryItem item,
                             @Nullable Point knownDimensions) {
+        updateModel(contentResolver, item, knownDimensions, null);
+    }
+
+    /**
+     * Variant with a main-thread callback that runs once the model actually
+     * holds this item's data (so callers can sync dependent UI without racing
+     * the background parse).
+     */
+    public void updateModel(ContentResolver contentResolver, GalleryItem item,
+                            @Nullable Point knownDimensions, @Nullable Runnable onApplied) {
         final int generation = ++exifGeneration;
         if (pendingMetadata != null) pendingMetadata.cancel(false);
         if (pendingNeighbors != null) pendingNeighbors.cancel(false);
         GalleryExif cached = cache.get(item);
         if (cached != null) {
             applyExifData(item.getFile(), cached);
+            if (onApplied != null) onApplied.run();
             return;
         }
         pendingMetadata = metadata.submit(() -> {
@@ -86,6 +97,7 @@ public class ExifDialogViewModel extends AndroidViewModel {
             mainHandler.post(() -> {
                 if (generation != exifGeneration) return;
                 applyExifData(item.getFile(), data);
+                if (onApplied != null) onApplied.run();
             });
         });
     }
@@ -95,6 +107,10 @@ public class ExifDialogViewModel extends AndroidViewModel {
      * thread and applies it to the EXIF panel in place of photo EXIF tags.
      */
     public void updateVideoModel(GalleryItem item) {
+        updateVideoModel(item, null);
+    }
+
+    public void updateVideoModel(GalleryItem item, @Nullable Runnable onApplied) {
         final int generation = ++exifGeneration;
         if (pendingMetadata != null) pendingMetadata.cancel(false);
         if (pendingNeighbors != null) pendingNeighbors.cancel(false);
@@ -128,6 +144,7 @@ public class ExifDialogViewModel extends AndroidViewModel {
             mainHandler.post(() -> {
                 if (generation != exifGeneration) return;
                 applyVideoData(item.getFile(), videoDuration, videoWidth, videoHeight);
+                if (onApplied != null) onApplied.run();
             });
         });
     }
