@@ -125,6 +125,7 @@ PostPipelineSettings captureSettings(const Shot &shot, bool mergedRgb) {
         std::copy(aberration.begin(), aberration.end(), p.display.aberration.begin());
     }
     p.tone.sensorPixels = {shot.integer("sensorWidth"), shot.integer("sensorHeight")};
+    p.tone.displayP3 = shot.flag("displayP3");
     shot.fill(p.tone.sensorToIntermediate, "sensorMatrix");
     shot.fill(p.tone.intermediateToSRGB, "displayMatrix");
     p.tone.hsvMap = shot.floats("hsv");

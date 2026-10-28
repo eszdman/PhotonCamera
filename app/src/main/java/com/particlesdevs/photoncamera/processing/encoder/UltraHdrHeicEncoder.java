@@ -19,6 +19,12 @@ public final class UltraHdrHeicEncoder {
 
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif) throws Exception {
+        encodeToFile(dest, sdr, width, height, gain, gainWidth, gainHeight, max, exif, false);
+    }
+
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif,
+            boolean displayP3) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             throw new UnsupportedOperationException("HEIC Ultra HDR needs API 34+");
         }
@@ -31,7 +37,7 @@ public final class UltraHdrHeicEncoder {
             gainTmp = File.createTempFile("uhdr_heic_gain_", ".heic");
             // Base: Exif is injected by the merge.
             StillHeicEncoder.encodeToFile(baseTmp.toPath(), sdr,
-                    width, height, null, false);
+                    width, height, null, false, displayP3);
 
             // Gain: full size, same depth as the base, so the declared tmap
             // pixi matches the stream.
@@ -52,6 +58,7 @@ public final class UltraHdrHeicEncoder {
             in.gainMapMin = 0f;
             in.gainMapMax = max;
             in.hdrCapacityMax = max;
+            in.displayP3 = displayP3;
             in.exifPayload = ExifBlob.fromExifData(exif);
             if (in.exifPayload != null) {
                 Log.d(TAG, "HEIC EXIF blob: " + in.exifPayload.length + " bytes"

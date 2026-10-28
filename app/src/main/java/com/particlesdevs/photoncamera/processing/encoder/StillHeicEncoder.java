@@ -77,6 +77,15 @@ public final class StillHeicEncoder {
      */
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             byte[] exifPayload, boolean attachExif) throws Exception {
+        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, false);
+    }
+
+    /**
+     * @param displayP3 true to tag the HEIC primary with Display P3 primaries
+     *                  and patch the SPS VUI to match
+     */
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            byte[] exifPayload, boolean attachExif, boolean displayP3) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             throw new UnsupportedOperationException("HEIC encode needs API 28+");
         }
@@ -102,7 +111,7 @@ public final class StillHeicEncoder {
             boolean muxed = false;
             try {
                 encode8Bit(dest, sdr, width, height, candidate, exifPayload,
-                        attachExif);
+                        attachExif, displayP3);
                 muxed = true;
                 // Structural acceptance: the muxed container must declare the
                 // full image as its primary.
@@ -137,12 +146,12 @@ public final class StillHeicEncoder {
      * mode, because OEM encoders differ in which parts they reject.
      */
     private static void encode8Bit(Path dest, ByteBuffer pixels, int width, int height,
-            HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif)
-            throws Exception {
+            HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif,
+            boolean displayP3) throws Exception {
         Exception firstFailure = null;
         try {
             encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
-                    KEYS_EXTENDED, true);
+                    displayP3, KEYS_EXTENDED, true);
             return;
         } catch (Throwable e) {
             firstFailure = asException(e);
@@ -151,7 +160,7 @@ public final class StillHeicEncoder {
         }
         try {
             encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
-                    KEYS_MINIMAL, true);
+                    displayP3, KEYS_MINIMAL, true);
             return;
         } catch (Throwable e) {
             Log.w(TAG, "Attempt failed (minimal cq, " + c + "): " + describe(e));
@@ -159,7 +168,7 @@ public final class StillHeicEncoder {
         }
         try {
             encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
-                    KEYS_MINIMAL, false);
+                    displayP3, KEYS_MINIMAL, false);
         } catch (Throwable e) {
             if (permanentFailure(firstFailure) || permanentFailure(e)) {
                 markUnsupported(c);
@@ -216,10 +225,10 @@ public final class StillHeicEncoder {
 
     private static void encodeAttempt(Path dest, ByteBuffer pixels, int width, int height,
             HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif,
-            int keys, boolean allowCq) throws Exception {
+            boolean displayP3, int keys, boolean allowCq) throws Exception {
         if (c.colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) {
             encodeSurfaceAttempt(dest, pixels, width, height, c,
-                    exifPayload, attachExif, keys, allowCq);
+                    exifPayload, attachExif, displayP3, keys, allowCq);
             return;
         }
 
@@ -273,7 +282,7 @@ public final class StillHeicEncoder {
             muxer.stop();
             muxerStopped = true;
             if (attachExif) {
-                injectMetadata(dest, exifPayload, width, height);
+                injectMetadata(dest, exifPayload, width, height, displayP3);
             }
             finished = true;
             Log.d(TAG, "Muxed 1 frame(s): " + (Files.size(dest) / 1024) + " KB");
@@ -372,8 +381,8 @@ public final class StillHeicEncoder {
      */
     private static void encodeSurfaceAttempt(Path dest, ByteBuffer pixels,
             int width, int height, HeicSupport.HeicCandidate c,
-            byte[] exifPayload, boolean attachExif, int keys, boolean allowCq)
-            throws Exception {
+            byte[] exifPayload, boolean attachExif, boolean displayP3,
+            int keys, boolean allowCq) throws Exception {
         MediaCodec codec = null;
         MediaMuxer muxer = null;
         android.view.Surface inputSurface = null;
@@ -419,7 +428,7 @@ public final class StillHeicEncoder {
             muxer.stop();
             muxerStopped = true;
             if (attachExif) {
-                injectMetadata(dest, exifPayload, width, height);
+                injectMetadata(dest, exifPayload, width, height, displayP3);
             }
             finished = true;
             Log.d(TAG, "Muxed 1 frame(s): " + (Files.size(dest) / 1024) + " KB");
@@ -586,12 +595,15 @@ public final class StillHeicEncoder {
      * without the metadata rather than losing the image.
      */
     private static void injectMetadata(Path dest, byte[] exifPayload,
-            int width, int height) {
+            int width, int height, boolean displayP3) throws Exception {
         Path tagged = null;
         try {
             tagged = Files.createTempFile(dest.toAbsolutePath().getParent(), ".heic-exif-", ".heic");
             byte[] muxed = Files.readAllBytes(dest);
-            NativeFrame.writeHeic(tagged, UltraHdrHeicContainer.withExifParts(muxed, exifPayload));
+            byte[] taggedBytes = IsoBmff.concat(
+                    UltraHdrHeicContainer.withExifParts(muxed, exifPayload, displayP3));
+            if (displayP3) HevcSpsColor.patchDisplayP3(taggedBytes);
+            NativeFrame.writeHeic(tagged, java.util.Collections.singletonList(taggedBytes));
             int[] size = UltraHdrHeicContainer.primarySize(tagged);
             if (size[0] != width || size[1] != height) {
                 throw new IllegalStateException("Metadata-injected HEIC dimensions "
@@ -599,6 +611,10 @@ public final class StillHeicEncoder {
             }
             StillEncoder.publish(tagged, dest);
         } catch (Exception e) {
+            if (displayP3) {
+                // A P3 pixel stream tagged as BT.709 would display badly.
+                throw new IllegalStateException("P3 HEIC metadata injection failed", e);
+            }
             Log.e(TAG, "HEIC metadata injection failed, keeping the image: "
                     + Log.getStackTraceString(e));
         } finally {

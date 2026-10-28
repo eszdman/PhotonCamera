@@ -252,7 +252,7 @@ set(rl_packed "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/rl_packed.glsl")
 post_fragment(rl_divide "${rl_packed}" --compute 4 32 --define UPDATE=0)
 post_fragment(rl_multiply "${rl_packed}" --compute 4 32 --define UPDATE=1)
 post_fragment(rl_iterate "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/rl_iterate.glsl" --compute 8 8)
-post_fragment(scene_luma "${shared_shaders}/ultrahdr/sceneluma.glsl" --zero-border InputBuffer --scalar Output)
+post_fragment(scene_luma "${shared_shaders}/ultrahdr/sceneluma.glsl" --large --zero-border InputBuffer --scalar Output)
 post_fragment(hdr_gainmap "${shared_shaders}/ultrahdr/gainmap.glsl" --scalar LBuffer --unorm InputBuffer --unorm-output)
 post_fragment(gainmap_histogram "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/gainmap_histogram.glsl"
     --compute 8 8 --scalar Scene --unorm Base)

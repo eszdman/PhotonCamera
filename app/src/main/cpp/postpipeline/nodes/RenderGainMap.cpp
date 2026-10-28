@@ -15,13 +15,14 @@ using namespace shaders;
 namespace {
 class RenderGainMap final : public PostNode {
   public:
-    RenderGainMap(Sdr base, float scale, SdrImage& output)
-        : base_(base), scale_(scale), output_(output) {}
+    RenderGainMap(Sdr base, float scale, SdrImage& output, bool displayP3)
+        : base_(base), scale_(scale), output_(output), displayP3_(displayP3) {}
 
   private:
     Sdr base_;
     float scale_;
     SdrImage& output_;
+    bool displayP3_;
     void run(PostState&) override;
 };
 
@@ -52,6 +53,10 @@ void RenderGainMap::run(PostState& s) {
     program.setVar(hdr_gainmap::uScale, scale_);
     program.setVar(hdr_gainmap::uDown, 1);
     program.setVar(hdr_gainmap::uEps, 1.f / 64);
+    // ISO 21496-1 measures Ysdr/Yhdr in the base image's primaries.
+    program.setVar(hdr_gainmap::uLuma, displayP3_
+            ? std::array<float, 3>{0.2289746f, 0.6917385f, 0.0792869f}
+            : std::array<float, 3>{0.2126f, 0.7152f, 0.0722f});
     auto output = s.gpu.tensorT<uint32_t>(size_t(base_.size.x) * base_.size.y);
     program.bindInputs(hdr_gainmap::InputBuffer(base_), hdr_gainmap::LBuffer(s.sceneLuma))
         .writeTo(Sdr{output, base_.size});
@@ -59,5 +64,5 @@ void RenderGainMap::run(PostState& s) {
     output_ = {base_.size, output->vector()};
 }
 
-PHOTON_NODE(RenderGainMap, (Sdr, float, SdrImage&));
+PHOTON_NODE(RenderGainMap, (Sdr, float, SdrImage&, bool));
 } // namespace photon::post

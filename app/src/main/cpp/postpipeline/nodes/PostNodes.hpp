@@ -17,11 +17,11 @@ class DisplayNode : public PostNode {
 class ToneNode : public PostNode {
   public:
     explicit ToneNode(const ToneSettings& settings) : tone(settings) {}
+    using Matrix = std::array<std::array<float, 4>, 3>;
+    static Matrix shaderMatrix(const std::array<float, 9>& values);
 
   protected:
     const ToneSettings& tone;
-    using Matrix = std::array<std::array<float, 4>, 3>;
-    static Matrix shaderMatrix(const std::array<float, 9>& values);
     Plane<Format::rgba32f> uploadHsv(PostState&) const;
 
     template <class Params> void colorTransform(Params& p, const PostState& s) const {
@@ -30,6 +30,7 @@ class ToneNode : public PostNode {
         p.NEUTRALPOINT = s.settings.whitePoint;
         p.sensorToIntermediate = shaderMatrix(tone.sensorToIntermediate);
         p.intermediateToSRGB = shaderMatrix(tone.intermediateToSRGB);
+        p.OUTPUT_P3 = tone.displayP3 ? 1 : 0;
     }
 };
 

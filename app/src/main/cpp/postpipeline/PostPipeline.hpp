@@ -71,6 +71,8 @@ struct ToneSettings {
     settings::AutoExposureCurve exposure;
     settings::Initial initial;
     settings::ModernInitial modern;
+    // Render and tag the display signal in Display P3 instead of sRGB.
+    bool displayP3 = false;
     // Row-major camera color transforms in the same order as GLProg.setVar.
     std::array<float, 9> sensorToIntermediate{1, 0, 0, 0, 1, 0, 0, 0, 1};
     std::array<float, 9> intermediateToSRGB{1, 0, 0, 0, 1, 0, 0, 0, 1};

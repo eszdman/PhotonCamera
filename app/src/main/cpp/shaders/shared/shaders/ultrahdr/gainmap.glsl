@@ -38,12 +38,13 @@ uniform ivec2 uInOrigin;
 // output rows [yOffset, yOffset+rows) into a band-sized target, so LBuffer
 // (full grid) needs the offset while the tile input does not.
 uniform int yOffset;
+// Luminance coefficients of the base image's primaries (Rec.709 or P3).
+uniform vec3 uLuma;
 
 out vec4 Output;
 
 #define GAINSHADOWFLOOR_LO 0.03
 #define GAINSHADOWFLOOR_HI 0.50
-#define lum709(x) dot(x, vec3(0.2126, 0.7152, 0.0722))
 
 float srgbToLinear(float c) {
     c = clamp(c, 0.0, 1.0);
@@ -73,8 +74,9 @@ void main() {
             // full grid while rendering into a band target.
             float hL = max(texelFetch(LBuffer, ivec2(p.x, p.y + yOffset), 0).r, 0.0) * uAnchor;
 
-            // SDR luminance in linear light.
-            float sL = lum709(srgbToLinear(s));
+            // SDR luminance in linear light, measured in the base image's
+            // primaries (ISO 21496-1).
+            float sL = dot(srgbToLinear(s), uLuma);
             // Scene luminance is already linear; anchored to the render's top.
 
             // Decode applies (SDR + OffsetSDR) * 2^gain - OffsetHDR, so the
