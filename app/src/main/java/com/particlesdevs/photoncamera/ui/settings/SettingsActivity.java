@@ -555,6 +555,17 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                         PreferenceKeys.setHeicSave(false);
                     }
                 }
+                Preference p3Pref = findPreference(
+                        mContext.getString(R.string.pref_display_p3_key));
+                if (p3Pref != null) {
+                    // P3 describes the rendered still's color space; a
+                    // RAW-only Save has no rendered still to tag.
+                    boolean rawOnly = PreferenceKeys.isSaveRaw() == 2;
+                    p3Pref.setEnabled(!rawOnly);
+                    p3Pref.setSummary(rawOnly
+                            ? R.string.display_p3_raw_only_summary
+                            : R.string.display_p3_summary);
+                }
                 androidx.preference.ListPreference savePref = findPreference(
                         mContext.getString(R.string.pref_save_raw_key));
                 if (savePref != null) {
@@ -994,7 +1005,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
             if (key.equalsIgnoreCase(PreferenceKeys.Key.KEY_FRAME_COUNT.mValue)) {
                 setFramesSummary();
             }
-            if (key.equals(PreferenceKeys.Key.KEY_SAVE_HEIC.mValue)) {
+            if (key.equals(PreferenceKeys.Key.KEY_SAVE_HEIC.mValue)
+                    || key.equals(PreferenceKeys.Key.KEY_SAVE_RAW.mValue)) {
                 applySaveHeicUi();
             }
             if (key.equals(PreferenceKeys.Key.KEY_VIDEO_HEVC.mValue)
