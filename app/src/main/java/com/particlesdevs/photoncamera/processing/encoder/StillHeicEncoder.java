@@ -68,7 +68,12 @@ public final class StillHeicEncoder {
 
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             byte[] exifPayload, boolean attachExif) throws Exception {
-        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, null);
+        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, null, false);
+    }
+
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            byte[] exifPayload, boolean attachExif, boolean displayP3) throws Exception {
+        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, null, displayP3);
     }
 
     /**
@@ -78,10 +83,13 @@ public final class StillHeicEncoder {
      * @param exifPayload    raw {@code Exif\0\0 + TIFF} payload, or null
      * @param attachMetadata true for SDR output; false when a merge adds metadata
      * @param timingRdf      XMP timing {@code rdf:Description}, or null/empty
+     * @param displayP3      true to tag the HEIC primary with Display P3 primaries
+     *                       and patch the SPS VUI to match
      * @throws UnsupportedOperationException when no candidate could encode
      */
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
-            byte[] exifPayload, boolean attachMetadata, String timingRdf) throws Exception {
+            byte[] exifPayload, boolean attachMetadata, String timingRdf,
+            boolean displayP3) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             throw new UnsupportedOperationException("HEIC encode needs API 28+");
         }
@@ -130,7 +138,7 @@ public final class StillHeicEncoder {
                 continue;
             }
             if (attachMetadata) {
-                injectMetadata(dest, exifPayload, timingRdf, width, height);
+                injectMetadata(dest, exifPayload, timingRdf, width, height, displayP3);
             }
             Log.d(TAG, "HEIC written via " + candidate + " (" + width + "x"
                     + height + ", 8-bit)");
@@ -584,13 +592,15 @@ public final class StillHeicEncoder {
      * without the metadata rather than losing the image.
      */
     private static void injectMetadata(Path dest, byte[] exifPayload, String timingRdf,
-            int width, int height) {
+            int width, int height, boolean displayP3) throws Exception {
         Path tagged = null;
         try {
             tagged = Files.createTempFile(dest.toAbsolutePath().getParent(), ".heic-meta-", ".heic");
             byte[] muxed = Files.readAllBytes(dest);
-            NativeFrame.writeHeic(tagged,
-                    UltraHdrHeicContainer.withMetadataParts(muxed, exifPayload, timingRdf));
+            byte[] taggedBytes = IsoBmff.concat(
+                    UltraHdrHeicContainer.withMetadataParts(muxed, exifPayload, timingRdf, displayP3));
+            if (displayP3) HevcSpsColor.patchDisplayP3(taggedBytes);
+            NativeFrame.writeHeic(tagged, java.util.Collections.singletonList(taggedBytes));
             int[] size = UltraHdrHeicContainer.primarySize(tagged);
             if (size[0] != width || size[1] != height) {
                 throw new IllegalStateException("Metadata-injected HEIC dimensions "
@@ -598,6 +608,10 @@ public final class StillHeicEncoder {
             }
             StillEncoder.publish(tagged, dest);
         } catch (Exception e) {
+            if (displayP3) {
+                // A P3 pixel stream tagged as BT.709 would display badly.
+                throw new IllegalStateException("P3 HEIC metadata injection failed", e);
+            }
             Log.e(TAG, "HEIC metadata injection failed, keeping the image: "
                     + Log.getStackTraceString(e));
         } finally {

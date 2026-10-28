@@ -135,7 +135,7 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         if (p.graph.sharpeningType == Graph::SharpeningType::deconvolution && strength > 0 &&
             p.sharpening.iterations > 0 && p.sharpening.contrastRatio < 1)
             nodes.add(node::DeconvolutionSharpening, p.sharpening, strength);
-        if (capture->hdrGainMap) nodes.add(node::CaptureSceneLuma, capture->work, p.display);
+        if (capture->hdrGainMap) nodes.add(node::CaptureSceneLuma, capture->work, p.display, p.tone);
 
         if (p.graph.tonePipeline != Graph::TonePipeline::off) {
             nodes.add(node::GatherHistogram, HistogramSource::rgb);
@@ -164,7 +164,7 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         nodes.add(node::RotateWatermark, d, display->sink);
         if (capture && capture->hdrGainMap) {
             nodes.add(node::GatherHistogram, HistogramSource::gainMap);
-            nodes.add(node::RenderGainMap, capture->gainMapScale, *capture->hdrGainMap);
+            nodes.add(node::RenderGainMap, capture->gainMapScale, *capture->hdrGainMap, capture->settings.tone.displayP3);
         }
     }
     return nodes;

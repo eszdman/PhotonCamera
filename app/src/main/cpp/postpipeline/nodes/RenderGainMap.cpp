@@ -15,11 +15,13 @@ using namespace shaders;
 namespace {
 class RenderGainMap final : public PostNode {
   public:
-    RenderGainMap(float scale, SdrImage& output) : scale_(scale), output_(output) {}
+    RenderGainMap(float scale, SdrImage& output, bool displayP3)
+        : scale_(scale), output_(output), displayP3_(displayP3) {}
 
   private:
     float scale_;
     SdrImage& output_;
+    bool displayP3_;
     void run(PostState&) override;
 };
 
@@ -46,10 +48,14 @@ void RenderGainMap::run(PostState& s) {
     program.setVar(hdr_gainmap::uScale, scale_);
     program.setVar(hdr_gainmap::uDown, 1);
     program.setVar(hdr_gainmap::uEps, 1.f / 64);
+    // ISO 21496-1 measures Ysdr/Yhdr in the base image's primaries.
+    program.setVar(hdr_gainmap::uLuma, displayP3_
+            ? std::array<float, 3>{0.2289746f, 0.6917385f, 0.0792869f}
+            : std::array<float, 3>{0.2126f, 0.7152f, 0.0722f});
     const auto output = s.sdr(base.size);
     program.bindInputs(hdr_gainmap::InputBuffer(base), hdr_gainmap::LBuffer(s.sceneLuma)).writeTo(output);
     output_ = {base.size, s.readbackSdr(output, false)->vector()};
 }
 
-PHOTON_NODE(RenderGainMap, (float, SdrImage&));
+PHOTON_NODE(RenderGainMap, (float, SdrImage&, bool));
 } // namespace photon::post

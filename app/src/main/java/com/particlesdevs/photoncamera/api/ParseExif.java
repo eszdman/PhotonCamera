@@ -256,7 +256,7 @@ public class ParseExif {
         inter.setAttribute(TAG_ORIENTATION, Integer.toString(ORIENTATION_NORMAL));
         inter.setAttribute(TAG_COMPRESSION, null);
         inter.setAttribute(TAG_LIGHT_SOURCE, null); // Drop the synthetic unknown default from the stub.
-        inter.setAttribute(TAG_COLOR_SPACE, "1"); // sRGB
+        inter.setAttribute(TAG_COLOR_SPACE, data.COLOR_SPACE != null ? data.COLOR_SPACE : "1"); // sRGB unless overridden (e.g. P3 stills)
         inter.setAttribute(TAG_EXIF_VERSION, "0231");
         inter.setAttribute(TAG_IMAGE_DESCRIPTION, data.IMAGE_DESCRIPTION);
         if (data.WHITE_BALANCE != null) inter.setAttribute(TAG_WHITE_BALANCE, data.WHITE_BALANCE);
@@ -419,5 +419,7 @@ public class ParseExif {
         public String IMAGE_LENGTH;
         /** GPS fix for geotagging; null = no location tags written. */
         public Location GPS_LOCATION;
+        /** EXIF ColorSpace tag value; null writes the sRGB default ("1"). */
+        public String COLOR_SPACE;
     }
 }

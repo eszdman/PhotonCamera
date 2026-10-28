@@ -70,16 +70,21 @@ public final class NativeFrame implements AutoCloseable {
     }
 
     synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr) throws Exception {
+        saveHeic(dest, exif, hdr, false);
+    }
+
+    synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr,
+            boolean displayP3) throws Exception {
         requireOpen();
         if (exif != null) exif.setRenderedSize(width, height);
         ByteBuffer base = pixels(handle, false);
         if (hdr) {
             float max = normalizeGain(handle);
             UltraHdrHeicEncoder.encodeToFile(dest, base, width, height, pixels(handle, true),
-                    gainWidth, gainHeight, max, exif);
+                    gainWidth, gainHeight, max, exif, displayP3);
         } else {
             StillHeicEncoder.encodeToFile(dest, base, width, height, ExifBlob.fromExifData(exif),
-                    true, exif == null ? null : exif.timingRdf);
+                    true, exif == null ? null : exif.timingRdf, displayP3);
         }
     }
 
