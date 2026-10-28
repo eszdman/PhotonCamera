@@ -42,6 +42,7 @@ import com.davemorrissey.labs.subscaleview.decoder.SkiaPooledImageRegionDecoder;
 import com.particlesdevs.photoncamera.gallery.compare.SSIVListener;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.gallery.helper.GalleryExecutors;
+import com.particlesdevs.photoncamera.gallery.helper.P3TiledRegionDecoder;
 import com.particlesdevs.photoncamera.gallery.helper.UltraHdrGalleryUtil;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.views.CustomSSIV;
@@ -77,6 +78,9 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     private final boolean[] hdrActive;
     private final boolean[] hdrAvailable;
     private final boolean[] hdrChecked;
+    /** Preview-decode result: the contents use a non-sRGB wide-gamut space. */
+    private final boolean[] wideGamut;
+    private P3StateListener p3StateListener;
     private final Map<Integer, Future<?>> pendingHdrTasks = new ConcurrentHashMap<>();
     private final Map<Integer, Future<?>> pendingHeaderTasks = new ConcurrentHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -136,6 +140,7 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
         this.hdrActive = new boolean[size];
         this.hdrAvailable = new boolean[size];
         this.hdrChecked = new boolean[size];
+        this.wideGamut = new boolean[size];
         setHasStableIds(true);
     }
 
@@ -148,7 +153,6 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     }
 
     private void prefetchHdrHeaders(Context context, int centerPos) {
-        if (!UltraHdrGalleryUtil.isDeviceHdrCapable(context)) return;
         if (isVideoPosition(centerPos)) return;
         int start = Math.max(0, centerPos - 2);
         int end = Math.min(galleryItemList.size() - 1, centerPos + 2);
@@ -166,11 +170,23 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
             if (existing != null && !existing.isDone()) continue;
             Uri uri = galleryItemList.get(pos).getFile().getFileUri();
             Future<?> f = GalleryExecutors.headers().submit(() -> {
-                boolean candidate = UltraHdrGalleryUtil.isUltraHdrImage(context.getApplicationContext(), uri);
+                UltraHdrGalleryUtil.HeaderState state = UltraHdrGalleryUtil.scanHeader(
+                        context.getApplicationContext(), uri);
                 Runnable update = () -> {
                     pendingHeaderTasks.remove(pos);
                     hdrChecked[pos] = true;
-                    hdrAvailable[pos] = candidate;
+                    hdrAvailable[pos] = state.ultraHdr;
+                    if (state.wideGamut != wideGamut[pos]) {
+                        wideGamut[pos] = state.wideGamut;
+                        CustomSSIV bound = activeViews.get(pos);
+                        if (bound != null && bound.getTag() instanceof Integer
+                                && (Integer) bound.getTag() == pos) {
+                            applyDecoder(bound, pos, hdrActive[pos]);
+                            bound.setImage(ImageSource.uri(galleryItemList.get(pos).getFile().getFileUri()));
+                        }
+                        P3StateListener listener = p3StateListener;
+                        if (listener != null) listener.onP3StateChanged(pos, state.wideGamut);
+                    }
                 };
                 main.post(update);
             });
@@ -194,6 +210,7 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     public void setSsivListener(SSIVListener ssivListener) { this.ssivListener = ssivListener; }
     public void setImageEventListener(SubsamplingScaleImageView.OnImageEventListener l) { this.imageEventListener = l; }
     public void setHdrStateListener(HdrStateListener l) { this.hdrStateListener = l; }
+    public void setP3StateListener(P3StateListener l) { this.p3StateListener = l; }
     public void setImageViewClickListener(ImageViewClickListener l) { this.imageViewClickListener = l; }
 
     @NonNull
@@ -462,6 +479,7 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
 
     public boolean isHdrActive(int position) { return inBounds(position) && hdrActive[position]; }
     public boolean isHdrAvailable(int position) { return inBounds(position) && hdrAvailable[position]; }
+    public boolean isWideGamut(int position) { return inBounds(position) && wideGamut[position]; }
 
     /**
      * Enable HDR for the position. Tiling keeps sWidth = native for both HDR and SDR, so we only
@@ -509,10 +527,22 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     }
 
     private void loadTiledImage(CustomSSIV view, int position, boolean hdr) {
-        // SSIV maps EXIF rotation onto stored pixel coordinates for every tile.
-        Bitmap.Config config = hdr ? Bitmap.Config.HARDWARE : Bitmap.Config.ARGB_8888;
-        view.setRegionDecoderFactory(() -> new SkiaPooledImageRegionDecoder(config));
+        applyDecoder(view, position, hdr);
         view.setImage(ImageSource.uri(galleryItemList.get(position).getFile().getFileUri()));
+    }
+
+    /**
+     * Chooses the region decoder for a page. Wide-gamut and HDR sources need
+     * ImageDecoder's per-tile color-space preservation; ordinary SDR keeps
+     * the faster Skia/BitmapRegionDecoder path.
+     */
+    private void applyDecoder(CustomSSIV view, int position, boolean hdr) {
+        if (!inBounds(position)) return;
+        if (wideGamut[position] || hdr) {
+            view.setRegionDecoderFactory(() -> new P3TiledRegionDecoder(hdr));
+        } else {
+            view.setRegionDecoderClass(SkiaPooledImageRegionDecoder.class);
+        }
     }
 
     private void activateHdr(CustomSSIV scaleImageView, int position) {
@@ -774,5 +804,9 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     public interface HdrStateListener {
         void onHdrStateChanged(int position, boolean isHdr);
         void onHdrAvailabilityChanged(int position, boolean isUltraHdr);
+    }
+
+    public interface P3StateListener {
+        void onP3StateChanged(int position, boolean wideGamut);
     }
 }
