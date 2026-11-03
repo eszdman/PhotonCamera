@@ -27,7 +27,7 @@ final class NativePost {
     long prepareAssetsNs;
     final int width, height, sensorMode, cfa, rotation, mapWidth, mapHeight;
     int fullWidth, fullHeight, kernelWidth, kernelHeight, hsvWidth, hsvHeight, sensorWidth, sensorHeight;
-    final boolean denoise, mirror, wideAspect, hdr, displayP3;
+    final boolean denoise, mirror, wideAspect, hdr, displayP3, tenBit;
     final float noiseS, noiseO, kernelSigma, saturation, contrast, shadows, sharpness;
     float captureRadius, captureIntensity;
     final float[] whitePoint, gainMap, sensorMatrix, displayMatrix, blackLevel;
@@ -72,6 +72,9 @@ final class NativePost {
         mapHeight = p.mapSize.y;
         sensorMatrix = p.sensorToProPhoto;
         displayP3 = settings.isDisplayP3();
+        tenBit = settings.isHeic10Bit()
+                && com.particlesdevs.photoncamera.processing.encoder.HeicSupport
+                        .isHeic10BitSupported();
         displayMatrix = displayP3
                 ? com.particlesdevs.photoncamera.processing.render.Converter
                         .toDisplayP3(p.CCT.matrixFor(whitePoint))

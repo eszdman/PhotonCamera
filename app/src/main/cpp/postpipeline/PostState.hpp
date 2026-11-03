@@ -10,6 +10,7 @@ namespace photon { class GpuTimings; }
 namespace photon::post {
 using Scalar = Plane<Format::r16f>;
 using Sdr = Plane<Format::rgba8>;
+using Sdr10 = Plane<Format::rgba10>;
 
 // The longest AMaZE stencil chain reaches at most 30 pixels into the tile
 // border. The gradient pass mirrors whole-image CFA coordinates within this skirt.
@@ -26,6 +27,8 @@ struct PostState {
     Rgba destination;
     Plane<Format::packedR16f> mergedBayer{};
     Rgba alternate{};
+    Sdr display8{};
+    Sdr10 display10{};
     FramePasses passes{gpu, sequence};
 
     std::future<RgbaImage> singleKernelMap;

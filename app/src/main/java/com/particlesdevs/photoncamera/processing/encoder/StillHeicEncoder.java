@@ -63,6 +63,10 @@ public final class StillHeicEncoder {
     /** Format key levels, most descriptive first (OEM encoders reject subsets). */
     private static final int KEYS_EXTENDED = 1;
     private static final int KEYS_MINIMAL = 0;
+    /** The Qualcomm still HEIC encoder pads input to this tile grid. */
+    private static final int HEIC_GRID = 512;
+    /** HEVC Main10 level 6.2, matching the vendor still encoder's caps. */
+    private static final int HEVC_LEVEL_62 = 0x1000000;
 
     private StillHeicEncoder() {}
 
@@ -77,15 +81,21 @@ public final class StillHeicEncoder {
      */
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             byte[] exifPayload, boolean attachExif) throws Exception {
-        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, false);
+        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, false, false);
+    }
+
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            byte[] exifPayload, boolean attachExif, boolean displayP3) throws Exception {
+        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, displayP3, false);
     }
 
     /**
      * @param displayP3 true to tag the HEIC primary with Display P3 primaries
-     *                  and patch the SPS VUI to match
+     * @param tenBit    true to encode a grid-aligned Main10 P010 base
      */
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
-            byte[] exifPayload, boolean attachExif, boolean displayP3) throws Exception {
+            byte[] exifPayload, boolean attachExif, boolean displayP3,
+            boolean tenBit) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             throw new UnsupportedOperationException("HEIC encode needs API 28+");
         }
@@ -95,6 +105,8 @@ public final class StillHeicEncoder {
         if (sdr == null || !sdr.isDirect() || sdr.capacity() != (long) width * height * 4) {
             throw new IllegalArgumentException("Invalid native RGBA buffer");
         }
+        int encodeW = tenBit ? align(width, HEIC_GRID) : width;
+        int encodeH = tenBit ? align(height, HEIC_GRID) : height;
 
         List<HeicSupport.HeicCandidate> candidates = HeicSupport.candidates();
         if (candidates.isEmpty()) {
@@ -103,25 +115,38 @@ public final class StillHeicEncoder {
         }
 
         Throwable last = null;
+        boolean attempted = false;
         for (HeicSupport.HeicCandidate candidate : candidates) {
+            if (candidate.tenBit != tenBit) {
+                continue;
+            }
+            attempted = true;
             if (sUnsupportedCandidates.contains(candidateKey(candidate))) {
                 Log.i(TAG, "skipping known-unsupported " + candidate);
                 continue;
             }
             boolean muxed = false;
             try {
-                encode8Bit(dest, sdr, width, height, candidate, exifPayload,
-                        attachExif, displayP3);
+                encode8Bit(dest, sdr, encodeW, encodeH, width, height, candidate,
+                        exifPayload, attachExif, displayP3, tenBit);
                 muxed = true;
-                // Structural acceptance: the muxed container must declare the
-                // full image as its primary.
+                // Structural acceptance: the coded size is the grid-aligned
+                // size; the display size must be the requested image size.
                 int[] size = UltraHdrHeicContainer.primarySize(dest);
-                if (size[0] != width || size[1] != height) {
+                if (size[0] != encodeW || size[1] != encodeH) {
                     throw new IllegalStateException("Encoded HEIC dimensions "
-                            + size[0] + "x" + size[1] + " != " + width + "x" + height);
+                            + size[0] + "x" + size[1] + " != " + encodeW + "x" + encodeH);
+                }
+                if (tenBit) {
+                    int[] display = UltraHdrHeicContainer.displaySize(
+                            Files.readAllBytes(dest));
+                    if (display[0] != width || display[1] != height) {
+                        throw new IllegalStateException("HEIC clean aperture "
+                                + display[0] + "x" + display[1] + " != " + width + "x" + height);
+                    }
                 }
                 Log.d(TAG, "HEIC written via " + candidate + " (" + width + "x"
-                        + height + ", 8-bit)");
+                        + height + ", " + (tenBit ? "10-bit" : "8-bit") + ")");
                 return;
             } catch (Throwable e) {
                 last = e;
@@ -137,8 +162,17 @@ public final class StillHeicEncoder {
                 deleteQuietly(dest);
             }
         }
+        if (!attempted) {
+            throw new UnsupportedOperationException(
+                    (tenBit ? "No 10-bit" : "No 8-bit") + " HEIC candidate for "
+                            + width + "x" + height);
+        }
         throw new UnsupportedOperationException(
                 "All HEIC candidates failed for " + width + "x" + height, last);
+    }
+
+    private static int align(int value, int alignment) {
+        return ((value + alignment - 1) / alignment) * alignment;
     }
 
     /**
@@ -146,12 +180,13 @@ public final class StillHeicEncoder {
      * mode, because OEM encoders differ in which parts they reject.
      */
     private static void encode8Bit(Path dest, ByteBuffer pixels, int width, int height,
-            HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif,
-            boolean displayP3) throws Exception {
+            int actualWidth, int actualHeight, HeicSupport.HeicCandidate c,
+            byte[] exifPayload, boolean attachExif, boolean displayP3,
+            boolean tenBit) throws Exception {
         Exception firstFailure = null;
         try {
-            encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
-                    displayP3, KEYS_EXTENDED, true);
+            encodeAttempt(dest, pixels, width, height, actualWidth, actualHeight, c,
+                    exifPayload, attachExif, displayP3, tenBit, KEYS_EXTENDED, true);
             return;
         } catch (Throwable e) {
             firstFailure = asException(e);
@@ -159,16 +194,16 @@ public final class StillHeicEncoder {
             deleteQuietly(dest);
         }
         try {
-            encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
-                    displayP3, KEYS_MINIMAL, true);
+            encodeAttempt(dest, pixels, width, height, actualWidth, actualHeight, c,
+                    exifPayload, attachExif, displayP3, tenBit, KEYS_MINIMAL, true);
             return;
         } catch (Throwable e) {
             Log.w(TAG, "Attempt failed (minimal cq, " + c + "): " + describe(e));
             deleteQuietly(dest);
         }
         try {
-            encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
-                    displayP3, KEYS_MINIMAL, false);
+            encodeAttempt(dest, pixels, width, height, actualWidth, actualHeight, c,
+                    exifPayload, attachExif, displayP3, tenBit, KEYS_MINIMAL, false);
         } catch (Throwable e) {
             if (permanentFailure(firstFailure) || permanentFailure(e)) {
                 markUnsupported(c);
@@ -224,8 +259,9 @@ public final class StillHeicEncoder {
     }
 
     private static void encodeAttempt(Path dest, ByteBuffer pixels, int width, int height,
-            HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif,
-            boolean displayP3, int keys, boolean allowCq) throws Exception {
+            int actualWidth, int actualHeight, HeicSupport.HeicCandidate c,
+            byte[] exifPayload, boolean attachExif, boolean displayP3,
+            boolean tenBit, int keys, boolean allowCq) throws Exception {
         if (c.colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) {
             encodeSurfaceAttempt(dest, pixels, width, height, c,
                     exifPayload, attachExif, displayP3, keys, allowCq);
@@ -239,11 +275,12 @@ public final class StillHeicEncoder {
         boolean finished = false;
         try {
             codec = MediaCodec.createByCodecName(c.codecName);
-            MediaFormat format = buildFormat(codec, c, width, height, keys, allowCq);
+            MediaFormat format = buildFormat(codec, c, width, height, keys, allowCq, tenBit);
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
             Log.d(TAG, "Codec started: " + c + " " + width + "x" + height
                     + " keys=" + keysName(keys)
+                    + (tenBit ? " 10-bit" : "")
                     + (allowCq ? " cq" : " bitrate"));
 
             muxer = new MediaMuxer(dest.toAbsolutePath().toString(),
@@ -260,13 +297,14 @@ public final class StillHeicEncoder {
                 if (!inputDone) {
                     int inIndex = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US);
                     if (inIndex >= 0) {
-                        queueFrame(codec, pixels, width, height, inIndex);
+                        queueFrame(codec, pixels, width, height, actualWidth,
+                                actualHeight, inIndex, tenBit);
                         inputDone = true;
                         progressed = true;
                     }
                 }
                 int outIndex = codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US);
-                if (handleOutput(codec, info, outIndex, state, width, height, c)) {
+                if (handleOutput(codec, info, outIndex, state, width, height, c, tenBit)) {
                     progressed = true;
                 }
                 if (!progressed) {
@@ -281,8 +319,11 @@ public final class StillHeicEncoder {
             requireTrack(state);
             muxer.stop();
             muxerStopped = true;
-            if (attachExif) {
-                injectMetadata(dest, exifPayload, width, height, displayP3);
+            if (attachExif || tenBit) {
+                // A 10-bit base needs its pixi/clap even when the Ultra HDR
+                // merge injects the Exif item; exifPayload may be null.
+                injectMetadata(dest, exifPayload, width, height, displayP3, tenBit,
+                        actualWidth, actualHeight);
             }
             finished = true;
             Log.d(TAG, "Muxed 1 frame(s): " + (Files.size(dest) / 1024) + " KB");
@@ -329,7 +370,7 @@ public final class StillHeicEncoder {
      */
     private static boolean handleOutput(MediaCodec codec, MediaCodec.BufferInfo info,
             int outIndex, MuxState s, int width, int height,
-            HeicSupport.HeicCandidate c) throws Exception {
+            HeicSupport.HeicCandidate c, boolean tenBit) throws Exception {
         if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
             return false;
         }
@@ -343,7 +384,7 @@ public final class StillHeicEncoder {
             s.track = s.muxer.addTrack(outFormat);
             s.muxer.start();
             s.started = true;
-            Log.d(TAG, "Track added (8-bit"
+            Log.d(TAG, "Track added (" + (tenBit ? "10-bit" : "8-bit")
                     + (c.colorFormat == MediaCodecInfo.CodecCapabilities
                             .COLOR_FormatSurface ? ", surface)" : ", buffer)"));
             return true;
@@ -391,7 +432,7 @@ public final class StillHeicEncoder {
         boolean finished = false;
         try {
             codec = MediaCodec.createByCodecName(c.codecName);
-            MediaFormat format = buildFormat(codec, c, width, height, keys, allowCq);
+            MediaFormat format = buildFormat(codec, c, width, height, keys, allowCq, false);
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             inputSurface = codec.createInputSurface();
             codec.start();
@@ -416,7 +457,7 @@ public final class StillHeicEncoder {
             int stalls = 0;
             while (!state.outputDone) {
                 int outIndex = codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US);
-                if (!handleOutput(codec, info, outIndex, state, width, height, c)) {
+                if (!handleOutput(codec, info, outIndex, state, width, height, c, false)) {
                     if (++stalls > MAX_STALL_LOOPS) {
                         throw new UnusableOutput("Encoder stalled (surface)");
                     }
@@ -428,7 +469,8 @@ public final class StillHeicEncoder {
             muxer.stop();
             muxerStopped = true;
             if (attachExif) {
-                injectMetadata(dest, exifPayload, width, height, displayP3);
+                injectMetadata(dest, exifPayload, width, height, displayP3, false,
+                        width, height);
             }
             finished = true;
             Log.d(TAG, "Muxed 1 frame(s): " + (Files.size(dest) / 1024) + " KB");
@@ -470,11 +512,48 @@ public final class StillHeicEncoder {
         }
     }
 
-    /** Fills and queues the single full-size YUV420 frame, EOS. */
+    /** Fills and queues the single full-size frame, EOS. */
     private static void queueFrame(MediaCodec codec, ByteBuffer pixels, int width,
-            int height, int inIndex) throws Exception {
+            int height, int actualWidth, int actualHeight, int inIndex,
+            boolean tenBit) throws Exception {
+        if (tenBit) {
+            fillP010(codec, pixels.duplicate(), width, height, actualWidth, actualHeight,
+                    inIndex, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+            return;
+        }
         fillYuv420(codec, pixels.duplicate(), width, height, inIndex,
                 MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+    }
+
+    /**
+     * Fills a P010 input Image from RGBA1010102 pixels. The codec buffer is
+     * grid-aligned and larger than the visible image; the native converter
+     * edge-replicates into the padding so the encoder never reads stale
+     * pixels. The full buffer capacity is queued because the kernel validates
+     * the plane length against the 512-grid size.
+     */
+    private static void fillP010(MediaCodec codec, ByteBuffer rgba, int width, int height,
+            int actualWidth, int actualHeight, int inIndex, int flags) {
+        Image image = codec.getInputImage(inIndex);
+        if (image == null) {
+            throw new UnsupportedOperationException("No P010 encoder input image");
+        }
+        Image.Plane[] planes = image.getPlanes();
+        if (planes.length < 3) {
+            throw new UnsupportedOperationException("P010 input image has "
+                    + planes.length + " planes");
+        }
+        Allocator.rgbaToP010Tile(rgba, true, actualWidth, actualHeight,
+                0, 0, width, height,
+                planes[0].getBuffer(), planes[0].getRowStride(),
+                planes[0].getPixelStride(),
+                planes[1].getBuffer(), planes[1].getRowStride(),
+                planes[1].getPixelStride(),
+                planes[2].getBuffer(), planes[2].getRowStride(),
+                planes[2].getPixelStride());
+        ByteBuffer in = codec.getInputBuffer(inIndex);
+        int size = in != null ? in.capacity() : width * height * 3;
+        codec.queueInputBuffer(inIndex, 0, size, PRESENTATION_TIME_US, flags);
     }
 
     private static void fillYuv420(MediaCodec codec, ByteBuffer rgba, int width, int height,
@@ -501,12 +580,17 @@ public final class StillHeicEncoder {
     }
 
     private static MediaFormat buildFormat(MediaCodec codec, HeicSupport.HeicCandidate c,
-            int width, int height, int keys, boolean allowCq) {
+            int width, int height, int keys, boolean allowCq, boolean tenBit) {
         MediaFormat format = MediaFormat.createVideoFormat(
                 HeicSupport.MIME_STILL, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, c.colorFormat);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, 1);
+        if (tenBit) {
+            format.setInteger(MediaFormat.KEY_PROFILE,
+                    HeicSupport.HEVC_PROFILE_MAIN10_STILL);
+            format.setInteger(MediaFormat.KEY_LEVEL, HEVC_LEVEL_62);
+        }
 
         // The platform HEIC quality recipe over the FULL image:
         // bitrate = w*h*1.5*8*maxCompressRatio(0.25)*quality/100.
@@ -595,13 +679,14 @@ public final class StillHeicEncoder {
      * without the metadata rather than losing the image.
      */
     private static void injectMetadata(Path dest, byte[] exifPayload,
-            int width, int height, boolean displayP3) throws Exception {
+            int width, int height, boolean displayP3, boolean tenBit,
+            int displayW, int displayH) throws Exception {
         Path tagged = null;
         try {
             tagged = Files.createTempFile(dest.toAbsolutePath().getParent(), ".heic-exif-", ".heic");
             byte[] muxed = Files.readAllBytes(dest);
-            byte[] taggedBytes = IsoBmff.concat(
-                    UltraHdrHeicContainer.withExifParts(muxed, exifPayload, displayP3));
+            byte[] taggedBytes = IsoBmff.concat(UltraHdrHeicContainer.withExifParts(
+                    muxed, exifPayload, displayP3, tenBit, displayW, displayH));
             if (displayP3) HevcSpsColor.patchDisplayP3(taggedBytes);
             NativeFrame.writeHeic(tagged, java.util.Collections.singletonList(taggedBytes));
             int[] size = UltraHdrHeicContainer.primarySize(tagged);
@@ -609,11 +694,21 @@ public final class StillHeicEncoder {
                 throw new IllegalStateException("Metadata-injected HEIC dimensions "
                         + size[0] + "x" + size[1] + " != " + width + "x" + height);
             }
+            if (tenBit) {
+                int[] display = UltraHdrHeicContainer.displaySize(Files.readAllBytes(tagged));
+                if (display[0] != displayW || display[1] != displayH) {
+                    throw new IllegalStateException("Metadata-injected HEIC aperture "
+                            + display[0] + "x" + display[1] + " != "
+                            + displayW + "x" + displayH);
+                }
+            }
             StillEncoder.publish(tagged, dest);
         } catch (Exception e) {
-            if (displayP3) {
-                // A P3 pixel stream tagged as BT.709 would display badly.
-                throw new IllegalStateException("P3 HEIC metadata injection failed", e);
+            if (displayP3 || tenBit) {
+                // A P3 pixel stream tagged as BT.709 would display badly, and
+                // a 10-bit stream without its clean aperture would show the
+                // 512-grid padding. Fail so callers fall back.
+                throw new IllegalStateException("HEIC metadata injection failed", e);
             }
             Log.e(TAG, "HEIC metadata injection failed, keeping the image: "
                     + Log.getStackTraceString(e));

@@ -111,6 +111,18 @@ def generate(args):
     if not args.large:
         cpp.append('    static_assert(sizeof(Parameters) <= 128);')
     gl += ['};','const int yOffset = 0;']
+    if args.unorm10 or args.unorm10_output:
+        gl.append('''
+vec4 unpackRGBA1010102(uint v) {
+    return vec4(float(v & 1023u), float((v >> 10) & 1023u),
+                float((v >> 20) & 1023u), float((v >> 30) & 3u))
+            / vec4(1023.0, 1023.0, 1023.0, 3.0);
+}
+uint packRGBA1010102(vec4 v) {
+    uvec4 q = uvec4(round(clamp(v, 0.0, 1.0) * vec4(1023.0, 1023.0, 1023.0, 3.0)));
+    return q.r | (q.g << 10) | (q.b << 20) | (q.a << 30);
+}
+''')
     if args.packed_half:
         half_storage = Path(__file__).resolve().parents[2] / 'shaders/post/half_storage.glsl'
         dependencies.add(half_storage)
@@ -131,11 +143,12 @@ def generate(args):
         packed_half = key in args.packed_half
         pair = key in args.rg16f
         unorm = (args.unorm_output and key == output) or key in args.unorm
+        unorm10 = key in args.unorm10 or (args.unorm10_output and key == output)
         wide = key in args.float_image
-        fmt = 'rgba32f' if wide else 'rgba8' if unorm else 'r16f' if scalar else 'packedR16f' if packed_half else 'rg16f' if pair else 'rgba16f'
+        fmt = 'rgba32f' if wide else 'rgba10' if unorm10 else 'rgba8' if unorm else 'r16f' if scalar else 'packedR16f' if packed_half else 'rg16f' if pair else 'rgba16f'
         writable = key == output or key in images
         cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}, {str(writable).lower()}> {key}{{}};')
-        element = 'vec4' if wide else 'uint' if unorm or pair or packed_half else 'float' if scalar else 'uvec2'
+        element = 'vec4' if wide else 'uint' if unorm or unorm10 or pair or packed_half else 'float' if scalar else 'uvec2'
         access = 'writeonly' if writable else 'readonly'
         declaration = f'layout(std430, binding={i}) {access} buffer Buffer{i} {{ {element} data[]; }} buffer{i};'
         if key in args.linear_sampler:
@@ -167,6 +180,7 @@ def generate(args):
         gl.append(f'const int {key} = {i};')
         value = (f'return readHalf{i}(p,idx);' if fmt in FORMATS else
                  f'return buffer{i}.data[idx];' if wide else
+                 f'return unpackRGBA1010102(buffer{i}.data[idx]);' if unorm10 else
                  f'return unpackUnorm4x8(buffer{i}.data[idx]);' if unorm else
                  f'return vec4(buffer{i}.data[idx], 0, 0, 1);')
         fetch.append(f'case {i}: {{ {value} }}')
@@ -203,7 +217,9 @@ def generate(args):
         as_rgba = {'float':f'vec4({output},0,0,1)', 'vec2':f'vec4({output},0,1)',
                    'vec3':f'vec4({output},1)', 'vec4':output}[kind]
         index = 'p.y*s.x+p.x'
-        if args.unorm_output:
+        if args.unorm10_output:
+            write = f'buffer{n-1}.data[{index}] = packRGBA1010102(v);'
+        elif args.unorm_output:
             write = f'buffer{n-1}.data[{index}] = packUnorm4x8(v);'
         else:
             write = f'writeHalf{n-1}(p, {index}, v);'
@@ -226,6 +242,8 @@ if __name__ == '__main__':
     parser.add_argument('--float-image', action='append', default=[])
     parser.add_argument('--zero-border', action='append', default=[])
     parser.add_argument('--unorm-output', action='store_true')
+    parser.add_argument('--unorm10', action='append', default=[])
+    parser.add_argument('--unorm10-output', action='store_true')
     parser.add_argument('--large', action='store_true')
     parser.add_argument('--compute', nargs=2, type=int)
     generate(parser.parse_args())

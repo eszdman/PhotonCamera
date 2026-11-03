@@ -94,6 +94,8 @@ struct PostPipelineSettings {
     ToneSettings tone;
     settings::DeconvolutionSharpening sharpening;
     DisplaySettings display;
+    // Request a packed RGBA1010102 display sink instead of RGBA8.
+    bool tenBitOutput = false;
     // Set wideAspect only when the capture controller has not already zoom-cropped the sensor.
     bool wideAspect = false;
     using Preferences = std::unordered_map<std::string, std::string>;
@@ -118,6 +120,7 @@ SdrImage renderPostPipeline(gpu::ComputeContext&, Size image, const std::vector<
 struct SdrReadback {
     Size size;
     std::shared_ptr<const uint32_t> pixels;
+    bool tenBit = false;
 };
 SdrReadback renderPostReadback(gpu::ComputeContext&, Size image, const uint16_t* merged,
                                std::size_t sampleCount, const PostPipelineSettings&, SdrImage* ultraHdrGainMap,

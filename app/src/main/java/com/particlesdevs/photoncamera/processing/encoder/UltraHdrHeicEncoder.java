@@ -19,12 +19,18 @@ public final class UltraHdrHeicEncoder {
 
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif) throws Exception {
-        encodeToFile(dest, sdr, width, height, gain, gainWidth, gainHeight, max, exif, false);
+        encodeToFile(dest, sdr, width, height, gain, gainWidth, gainHeight, max, exif, false, false);
     }
 
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif,
             boolean displayP3) throws Exception {
+        encodeToFile(dest, sdr, width, height, gain, gainWidth, gainHeight, max, exif, displayP3, false);
+    }
+
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif,
+            boolean displayP3, boolean baseTenBit) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             throw new UnsupportedOperationException("HEIC Ultra HDR needs API 34+");
         }
@@ -37,7 +43,7 @@ public final class UltraHdrHeicEncoder {
             gainTmp = File.createTempFile("uhdr_heic_gain_", ".heic");
             // Base: Exif is injected by the merge.
             StillHeicEncoder.encodeToFile(baseTmp.toPath(), sdr,
-                    width, height, null, false, displayP3);
+                    width, height, null, false, displayP3, baseTenBit);
 
             // Gain: full size, same depth as the base, so the declared tmap
             // pixi matches the stream.
@@ -59,6 +65,7 @@ public final class UltraHdrHeicEncoder {
             in.gainMapMax = max;
             in.hdrCapacityMax = max;
             in.displayP3 = displayP3;
+            in.baseTenBit = baseTenBit;
             in.exifPayload = ExifBlob.fromExifData(exif);
             if (in.exifPayload != null) {
                 Log.d(TAG, "HEIC EXIF blob: " + in.exifPayload.length + " bytes"
@@ -67,7 +74,8 @@ public final class UltraHdrHeicEncoder {
                 Log.e(TAG, "EXIF blob null, HEIC will carry no EXIF");
             }
             NativeFrame.writeHeic(dest, UltraHdrHeicContainer.mergeParts(in));
-            int[] primary = UltraHdrHeicContainer.primarySize(dest);
+            int[] primary = UltraHdrHeicContainer.displaySize(
+                    Files.readAllBytes(dest));
             if (primary[0] != width || primary[1] != height) {
                 throw new IllegalStateException("merged HEIC dimensions "
                         + primary[0] + "x" + primary[1]

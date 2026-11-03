@@ -126,6 +126,7 @@ PostPipelineSettings captureSettings(const Shot &shot, bool mergedRgb) {
     }
     p.tone.sensorPixels = {shot.integer("sensorWidth"), shot.integer("sensorHeight")};
     p.tone.displayP3 = shot.flag("displayP3");
+    p.tenBitOutput = shot.flag("tenBit");
     shot.fill(p.tone.sensorToIntermediate, "sensorMatrix");
     shot.fill(p.tone.intermediateToSRGB, "displayMatrix");
     p.tone.hsvMap = shot.floats("hsv");
@@ -234,10 +235,11 @@ Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
                             readback.size.x, readback.size.y, !gain.pixels.empty());
         auto frame = std::make_unique<photon::android::NativeFrame>(
                 std::move(ctx), std::move(readback), std::move(gain), gainScale);
-        auto adopt = env->GetMethodID(env->GetObjectClass(output), "adopt", "(JIIII)V");
+        auto adopt = env->GetMethodID(env->GetObjectClass(output), "adopt", "(JIIIIZ)V");
         check(env);
         env->CallVoidMethod(output, adopt, reinterpret_cast<jlong>(frame.get()), frame->base.size.x,
-                            frame->base.size.y, frame->gain.size.x, frame->gain.size.y);
+                            frame->base.size.y, frame->gain.size.x, frame->gain.size.y,
+                            jboolean(frame->tenBit()));
         check(env);
         frame.release();
     } catch (const std::exception &e) {

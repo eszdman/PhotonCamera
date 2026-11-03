@@ -77,6 +77,19 @@ public class Allocator{
             ByteBuffer uPlane, int uRowStride, int uPixelStride,
             ByteBuffer vPlane, int vRowStride, int vPixelStride);
 
+    /**
+     * Converts one tile of RGBA8888 or RGBA1010102 pixels to 10-bit P010
+     * full-range BT.709. P010 stores 10-bit samples in the high bits of
+     * 16-bit words; edge tiles replicate the last valid row/column so the
+     * encoder's 512-grid padding is initialized.
+     */
+    public native static void rgbaToP010Tile(ByteBuffer src, boolean src10Bit,
+            int fullWidth, int fullHeight, int tileX, int tileY,
+            int tileWidth, int tileHeight,
+            ByteBuffer yPlane, int yRowStride, int yPixelStride,
+            ByteBuffer uPlane, int uRowStride, int uPixelStride,
+            ByteBuffer vPlane, int vRowStride, int vPixelStride);
+
     public native static void free(ByteBuffer buffer);
     public native static long getMemoryCount();
 

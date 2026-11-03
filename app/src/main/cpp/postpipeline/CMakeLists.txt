@@ -227,7 +227,9 @@ post_fragment(correctingflow "${shared_shaders}/CorrectingFlow/correctingflow.gl
 post_fragment(lsharpening3 "${shared_shaders}/sharpening/lsharpening3.glsl")
 foreach(watermark RANGE 0 1)
     post_fragment(rotate${watermark} "${shared_shaders}/RotateWatermark/addwatermark_rotate.glsl" --zero-border InputBuffer --unorm-output --define WATERMARK=${watermark})
+    post_fragment(rotate${watermark}_10 "${shared_shaders}/RotateWatermark/addwatermark_rotate.glsl" --zero-border InputBuffer --unorm10-output --define WATERMARK=${watermark})
 endforeach()
+post_fragment(quantize10 "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/quantize10.glsl" --unorm10 InputBuffer --unorm-output)
 set(initial_args --large --define EXPOCURVE=1
     --scalar ExposureCurve)
 foreach(hsv RANGE 0 1)

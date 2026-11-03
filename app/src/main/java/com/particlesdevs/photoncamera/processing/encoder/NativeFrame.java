@@ -1,11 +1,13 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import androidx.annotation.Keep;
 
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
 import com.particlesdevs.photoncamera.processing.ProcessingXmp;
+import com.particlesdevs.photoncamera.util.Log;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -16,22 +18,26 @@ import java.util.List;
 /** Owns a completed Vulkan readback through synchronous encoding and file output. */
 @Keep
 public final class NativeFrame implements AutoCloseable {
+    private static final String TAG = "NativeFrame";
     private long handle;
     private int width, height;
     private int gainWidth, gainHeight;
+    private boolean tenBit;
 
-    private synchronized void adopt(long frame, int w, int h, int gw, int gh) {
+    private synchronized void adopt(long frame, int w, int h, int gw, int gh, boolean tenBit) {
         if (handle != 0) throw new IllegalStateException("Capture already owns a rendered frame");
         width = w;
         height = h;
         gainWidth = gw;
         gainHeight = gh;
+        this.tenBit = tenBit;
         handle = frame;
     }
 
     public int width() { return width; }
     public int height() { return height; }
     public boolean hasGainMap() { return gainWidth > 0 && gainHeight > 0; }
+    public boolean isTenBit() { return tenBit; }
 
     private void requireOpen() {
         if (handle == 0) throw new IllegalStateException("Missing capture frame");
@@ -59,24 +65,43 @@ public final class NativeFrame implements AutoCloseable {
     }
 
     synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr) throws Exception {
-        saveHeic(dest, exif, hdr, false);
+        saveHeic(dest, exif, hdr, false, tenBit);
     }
 
     synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr,
             boolean displayP3) throws Exception {
+        saveHeic(dest, exif, hdr, displayP3, tenBit);
+    }
+
+    synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr,
+            boolean displayP3, boolean tenBit) throws Exception {
         requireOpen();
         if (exif != null) {
             exif.IMAGE_WIDTH = String.valueOf(width);
             exif.IMAGE_LENGTH = String.valueOf(height);
         }
-        ByteBuffer base = pixels(handle, false);
+        ByteBuffer raw = pixels(handle, false);
+        ByteBuffer eightBit = this.tenBit ? pixels8(handle) : raw;
+        ByteBuffer base = tenBit ? raw : eightBit;
         if (hdr) {
+            // The QTI 10-bit still encoder pads its input to a 512 grid and
+            // adds a clap. Some Android HEIF gain-map readers then report the
+            // file as Ultra HDR but never apply the boost. Keep a Main10 base
+            // only for exact-grid sizes on platform releases with the HEIC
+            // gain-map/tmap support; otherwise encode the base 8-bit.
+            boolean main10 = tenBit && width % 512 == 0 && height % 512 == 0
+                    && Build.VERSION.SDK_INT >= 36;
+            if (tenBit && !main10) {
+                Log.d(TAG, "10-bit Ultra HDR base " + width + "x" + height
+                        + " downgraded to 8-bit to keep the gain map visible");
+            }
+            ByteBuffer baseForEncode = main10 ? raw : eightBit;
             float max = normalizeGain(handle);
-            UltraHdrHeicEncoder.encodeToFile(dest, base, width, height, pixels(handle, true),
-                    gainWidth, gainHeight, max, exif, displayP3);
+            UltraHdrHeicEncoder.encodeToFile(dest, baseForEncode, width, height, pixels(handle, true),
+                    gainWidth, gainHeight, max, exif, displayP3, main10);
         } else {
             StillHeicEncoder.encodeToFile(dest, base, width, height,
-                    ExifBlob.fromExifData(exif), true, displayP3);
+                    ExifBlob.fromExifData(exif), true, displayP3, tenBit);
         }
     }
 
@@ -111,6 +136,7 @@ public final class NativeFrame implements AutoCloseable {
     private static native void writeBase(long frame, int fd, int quality, byte[] app1) throws IOException;
     private static native void writeHdr(long frame, int fd, int quality, byte[] exif, String timing) throws IOException;
     private static native ByteBuffer pixels(long frame, boolean gain);
+    private static native ByteBuffer pixels8(long frame);
     private static native float normalizeGain(long frame);
     private static native void release(long frame);
 }

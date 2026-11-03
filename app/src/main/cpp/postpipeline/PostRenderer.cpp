@@ -153,7 +153,16 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
 
     if (p.timings) p.timings->mark("validate");
     const auto ioMemory = transferMemory(gpu);
-    auto sink = gpu.tensorT<uint32_t>(size_t(work.x) * work.y, ioMemory);
+    std::shared_ptr<kp::Memory> outputMemory;
+    Sdr sink{};
+    Sdr10 sink10{};
+    if (p.tenBitOutput) {
+        sink10 = {gpu.tensorT<uint32_t>(size_t(work.x) * work.y, ioMemory), oriented};
+        outputMemory = sink10.memory;
+    } else {
+        sink = {gpu.tensorT<uint32_t>(size_t(work.x) * work.y, ioMemory), oriented};
+        outputMemory = sink.memory;
+    }
     auto seq = gpu.sequence();
     GpuTimings stamps(gpu, *seq, p.gpuTimings);
     PostState s{gpu, *seq, image, linearSettings, {}, {}, {}};
@@ -185,7 +194,7 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     s.sharpenScale = cropped ? p.graph.upscaleSharpenScale : 1.f;
     const LinearStages linear{linearSettings, &p.bayer, offset};
     const CaptureStages captureStages{p, context, merged, work, cropped, ultraHdrGainMap, gainMapScale};
-    const DisplayStages display{p.display, p.graph, {sink, oriented}};
+    const DisplayStages display{p.display, p.graph, sink, sink10, p.tenBitOutput};
     auto nodes = buildDefaultPipeline(&linear, &captureStages, &display);
     if (p.timings) p.timings->mark("allocateInputAndGraph");
     nodes.forEachNode([&](const char* name, auto& node) {
@@ -195,17 +204,17 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     });
     stamps.begin("outputReadback");
     if (ioMemory == kp::Memory::MemoryTypes::eHost) {
-        seq->record<kp::OpMemoryBarrier>(Resources{sink}, vk::AccessFlagBits::eShaderWrite,
+        seq->record<kp::OpMemoryBarrier>(Resources{outputMemory}, vk::AccessFlagBits::eShaderWrite,
                                          vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eComputeShader,
                                          vk::PipelineStageFlagBits::eHost);
         stamps.endBatch();
         seq->eval();
     } else {
-        s.download({sink}, false);
+        s.download({outputMemory}, false);
     }
     if (p.timings) p.timings->mark("finalSubmitAndReadback");
     stamps.collect();
-    return {oriented, std::shared_ptr<const uint32_t>(sink, sink->data())};
+    return {oriented, std::shared_ptr<const uint32_t>(outputMemory, outputMemory->data<uint32_t>()), p.tenBitOutput};
 }
 std::vector<uint32_t> renderLinear(gpu::ComputeContext& context, Size image, const std::vector<float>& cfa,
                                    const LinearSettings& settings) {
@@ -237,7 +246,7 @@ SdrImage finishDisplay(gpu::ComputeContext& ctx, const RgbaImage& input, const D
     s.rgb = s.uploadRgba(input);
     s.sharpenScale = graph.upscaleSharpenScale;
     s.destination = s.rgba(input.size);
-    const DisplayStages stages{display, graph, {out, size}};
+    const DisplayStages stages{display, graph, {out, size}, {}, false};
     auto nodes = buildDefaultPipeline(nullptr, nullptr, &stages);
     nodes.runAll(s);
     s.download({out});

@@ -1072,6 +1072,33 @@ public class UltraHdrHeicContainerTest {
     }
 
     @Test
+    public void displayP3TagsBaseAndTmap() {
+        UltraHdrHeicContainer.Inputs in = inputs(null);
+        in.displayP3 = true;
+        byte[] merged = UltraHdrHeicContainer.merge(in);
+        assertBaseProps(merged, 1, 8, 12, 13, 1);
+        assertTrue(hasColr(merged, 12, 8, 1));
+
+        byte[] base = singleImageHeic(bytes(64, (byte) 0xA5), 64, 48,
+                new byte[]{1, 2, 3});
+        byte[] injected = UltraHdrHeicContainer.injectExif(base, null, true);
+        assertBaseProps(injected, 1, 8, 12, 13, 1);
+    }
+
+    @Test
+    public void tenBitBaseGetsPixiAndClap() {
+        byte[] base = singleImageHeic(bytes(64, (byte) 0xA5), 64, 48,
+                new byte[]{1, 2, 3});
+        byte[] tagged = UltraHdrHeicContainer.injectExif(base, null, false,
+                true, 64, 40);
+        assertBaseProps(tagged, 1, 10, 1, 1, 1);
+        int[] coded = UltraHdrHeicContainer.primarySize(tagged);
+        assertArrayEquals(new int[]{64, 48}, coded);
+        assertArrayEquals(new int[]{64, 40},
+                UltraHdrHeicContainer.displaySize(tagged));
+    }
+
+    @Test
     public void colrPropertiesArePlainBoxes() {
         // colr is a plain Box per ISO/IEC 14496-12: colour_type is the first
         // payload field. Prefixing it with a FullBox header makes strict
@@ -1127,6 +1154,34 @@ public class UltraHdrHeicContainerTest {
      * {@code bits} per channel and a full-range BT.709 SDR {@code colr}.
      */
     private static void assertBaseProps(byte[] heic, int primaryId, int bits) {
+        assertBaseProps(heic, primaryId, bits, 1, 1, 1);
+    }
+
+    private static boolean hasColr(byte[] heic, int primaries, int transfer, int matrix) {
+        List<IsoBmff.Box> top = IsoBmff.parse(heic);
+        List<IsoBmff.Box> kids = IsoBmff.parse(top.get(1).payload, 4,
+                top.get(1).payload.length - 4);
+        for (IsoBmff.Box b : kids) {
+            if (!b.type.equals("iprp")) continue;
+            for (IsoBmff.Box k : IsoBmff.parse(b.payload)) {
+                if (!k.type.equals("ipco")) continue;
+                for (IsoBmff.Box prop : IsoBmff.parse(k.payload)) {
+                    if (prop.type.equals("colr") && prop.payload.length == 11
+                            && IsoBmff.fourcc(prop.payload, 0).equals("nclx")
+                            && IsoBmff.u16(prop.payload, 4) == primaries
+                            && IsoBmff.u16(prop.payload, 6) == transfer
+                            && IsoBmff.u16(prop.payload, 8) == matrix
+                            && (prop.payload[10] & 0x80) != 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void assertBaseProps(byte[] heic, int primaryId, int bits,
+            int primaries, int transfer, int matrix) {
         List<IsoBmff.Box> top = IsoBmff.parse(heic);
         List<IsoBmff.Box> kids = IsoBmff.parse(top.get(1).payload, 4,
                 top.get(1).payload.length - 4);
@@ -1163,9 +1218,9 @@ public class UltraHdrHeicContainerTest {
                 // 'nclx' is the first payload field.
                 colrOk = prop.payload.length == 11
                         && IsoBmff.fourcc(prop.payload, 0).equals("nclx")
-                        && IsoBmff.u16(prop.payload, 4) == 1
-                        && IsoBmff.u16(prop.payload, 6) == 1
-                        && IsoBmff.u16(prop.payload, 8) == 1
+                        && IsoBmff.u16(prop.payload, 4) == primaries
+                        && IsoBmff.u16(prop.payload, 6) == transfer
+                        && IsoBmff.u16(prop.payload, 8) == matrix
                         && (prop.payload[10] & 0x80) != 0;
             }
         }

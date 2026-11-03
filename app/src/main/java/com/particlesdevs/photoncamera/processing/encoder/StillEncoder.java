@@ -116,7 +116,9 @@ public final class StillEncoder {
                 Log.w(TAG, "Ultra HDR HEIC failed, saving SDR HEIC: " + failure);
             }
         }
-        frame.saveHeic(dest, exif, false, displayP3);
+        // The Ultra HDR attempt may have failed because the Main10 base was
+        // unavailable; the SDR fallback is always an exact 8-bit encode.
+        frame.saveHeic(dest, exif, false, displayP3, false);
     }
 
     private static void saveJpeg(Path dest, NativeFrame frame, ParseExif.ExifData exif,

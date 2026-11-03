@@ -25,6 +25,8 @@ struct DisplayStages {
     const DisplaySettings& settings;
     const settings::PostPipeline& graph;
     Sdr sink;
+    Sdr10 sink10;
+    bool tenBit;
 };
 
 // A full render uses all three sections. Checkpoint renders select just linear or display.

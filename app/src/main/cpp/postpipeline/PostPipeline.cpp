@@ -136,9 +136,12 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         if (unsharp && d.captureSharpening) nodes.add(node::CaptureSharpening, d);
         if (d.aberration[0] || d.aberration[1]) nodes.add(node::CorrectingFlow, d);
         if (unsharp) nodes.add(node::Sharpen2, d);
-        nodes.add(node::RotateWatermark, d, display->sink);
+        nodes.add(node::RotateWatermark, d, display->sink, display->sink10, display->tenBit);
+        if (capture && capture->hdrGainMap && display->tenBit)
+            nodes.add(node::Quantize10);
         if (capture && capture->hdrGainMap)
-            nodes.add(node::RenderGainMap, display->sink, capture->gainMapScale, *capture->hdrGainMap, capture->settings.tone.displayP3);
+            nodes.add(node::RenderGainMap, display->sink, capture->gainMapScale,
+                       *capture->hdrGainMap, capture->settings.tone.displayP3, display->tenBit);
     }
     return nodes;
 }

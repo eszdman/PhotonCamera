@@ -15,7 +15,7 @@
 #include <stdexcept>
 
 namespace photon::post {
-enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, words, rg16f, packedR16f };
+enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, rgba10, words, rg16f, packedR16f };
 
 template <Format F> struct Plane {
     std::shared_ptr<kp::Memory> memory;
