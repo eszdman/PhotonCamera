@@ -158,7 +158,8 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     s.gpuTimings = &stamps;
     s.freshKernelMap = std::move(freshKernelMap);
     stamps.begin("input");
-    const auto sink = s.sdr(oriented);
+    const Sdr sink = p.tenBitOutput ? Sdr{} : s.sdr(oriented);
+    const Sdr10 sink10 = p.tenBitOutput ? s.sdr10(oriented) : Sdr10{};
     s.captureSize = capture;
     s.mergeKernelMap = &p.kernelMap;
     s.denoiseSupport = p.denoiseSupport.get();
@@ -183,7 +184,7 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     }
     s.sharpenScale = cropped ? p.graph.upscaleSharpenScale : 1.f;
     const LinearStages linear{linearSettings, &p.bayer, offset};
-    const DisplayStages display{p.display, p.graph, sink};
+    const DisplayStages display{p.display, p.graph, sink, sink10, p.tenBitOutput};
     auto nodes = buildDefaultPipeline(&linear, &captureStages, &display);
     if (p.timings) p.timings->mark("allocateInputAndGraph");
     nodes.forEachNode([&](const char* name, auto& node) {
@@ -191,14 +192,20 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
         node.run(s);
         if (p.timings) p.timings->mark(name);
     });
-    auto host = s.outputReadback;
-    if (!host) {
+    std::shared_ptr<kp::TensorT<uint32_t>> host;
+    if (p.tenBitOutput) {
         stamps.begin("outputReadback");
-        host = s.readbackSdr(sink, false);
+        host = s.readbackSdr10(sink10, false);
+    } else {
+        host = s.outputReadback;
+        if (!host) {
+            stamps.begin("outputReadback");
+            host = s.readbackSdr(sink, false);
+        }
     }
     if (p.timings) p.timings->mark("finalSubmitAndReadback");
     stamps.collect();
-    return {oriented, std::shared_ptr<const uint32_t>(host, host->data())};
+    return {oriented, std::shared_ptr<const uint32_t>(host, host->data()), p.tenBitOutput};
 }
 std::vector<uint32_t> renderLinear(gpu::ComputeContext& context, Size image, const std::vector<float>& cfa,
                                    const LinearSettings& settings) {
@@ -231,7 +238,7 @@ SdrImage finishDisplay(gpu::ComputeContext& ctx, const RgbaImage& input, const D
     s.sharpenScale = graph.upscaleSharpenScale;
     s.destination = s.rgba(input.size);
     const auto out = s.sdr(size);
-    const DisplayStages stages{display, graph, out};
+    const DisplayStages stages{display, graph, out, {}, false};
     auto nodes = buildDefaultPipeline(nullptr, nullptr, &stages);
     nodes.runAll(s);
     return {size, s.readbackSdr(out)->vector()};

@@ -15,7 +15,7 @@
 #include <stdexcept>
 
 namespace photon::post {
-enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, r32ui, rg16f, words };
+enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, r32ui, rg16f, words, rgba10 };
 
 template <Format F> struct Plane {
     std::shared_ptr<std::conditional_t<F == Format::words, kp::Tensor, kp::Image>> memory;

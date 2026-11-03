@@ -15,13 +15,14 @@ using namespace shaders;
 namespace {
 class RenderGainMap final : public PostNode {
   public:
-    RenderGainMap(float scale, SdrImage& output, bool displayP3)
-        : scale_(scale), output_(output), displayP3_(displayP3) {}
+    RenderGainMap(float scale, SdrImage& output, bool displayP3, bool tenBit)
+        : scale_(scale), output_(output), displayP3_(displayP3), tenBit_(tenBit) {}
 
   private:
     float scale_;
     SdrImage& output_;
     bool displayP3_;
+    bool tenBit_;
     void run(PostState&) override;
 };
 
@@ -39,7 +40,12 @@ float median(const uint32_t* bins) {
 
 void RenderGainMap::run(PostState& s) {
     if (!(scale_ > 0) || !std::isfinite(scale_)) throw std::invalid_argument("Invalid HDR gain map scale");
-    const auto& base = s.displayOutput;
+    // A 10-bit sink is quantized first (Quantize10 sets displayOutput to the
+    // 8-bit rendition): the gain map is defined against the 8-bit SDR
+    // rendition, and the shader must not read packed 10-bit words.
+    const Sdr base = tenBit_ ? s.display8 : s.displayOutput;
+    if (!base.memory || base.size.x <= 0 || base.size.y <= 0)
+        throw std::invalid_argument("Missing SDR base for gain map");
     const auto counts = gainmapHistogram(s);
     float mid = std::clamp(median(counts.data()), 0.f, 1.f);
     float linear = mid <= .04045f ? mid / 12.92f : std::pow((mid + .055f) / 1.055f, 2.4f);
@@ -57,5 +63,5 @@ void RenderGainMap::run(PostState& s) {
     output_ = {base.size, s.readbackSdr(output, false)->vector()};
 }
 
-PHOTON_NODE(RenderGainMap, (float, SdrImage&, bool));
+PHOTON_NODE(RenderGainMap, (float, SdrImage&, bool, bool));
 } // namespace photon::post

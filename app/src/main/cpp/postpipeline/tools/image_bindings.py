@@ -9,6 +9,8 @@ FORMATS = {
     'r32ui': ('r32ui', 'eR32Uint'),
     # Preserve the exact packUnorm4x8 representation for byte-oriented readback.
     'rgba8': ('r32ui', 'eR32Uint'),
+    # Packed RGBA1010102 words in an R32_UINT image, same as rgba8 above.
+    'rgba10': ('r32ui', 'eR32Uint'),
 }
 
 

@@ -50,6 +50,11 @@ Sdr PostState::sdr(Size size) const {
     return {postImage(size, 1, DataType::eUnsignedInt), size};
 }
 
+Sdr10 PostState::sdr10(Size size) const {
+    // Keep packed RGBA1010102 exact in an R32_UINT image until CPU readback.
+    return {postImage(size, 1, DataType::eUnsignedInt), size};
+}
+
 Sdr PostState::uploadSdr(const SdrImage& data) const {
     const auto size = data.size;
     if (size.x <= 0 || size.y <= 0 || data.pixels.size() != uint64_t(size.x) * size.y)
@@ -129,6 +134,10 @@ std::shared_ptr<kp::TensorT<T>> PostState::readbackImage(const std::shared_ptr<k
 }
 
 std::shared_ptr<kp::TensorT<uint32_t>> PostState::readbackSdr(const Sdr& plane, bool resumeStage) {
+    return readbackImage<uint32_t>(plane.memory, size_t(plane.size.x) * plane.size.y, resumeStage);
+}
+
+std::shared_ptr<kp::TensorT<uint32_t>> PostState::readbackSdr10(const Sdr10& plane, bool resumeStage) {
     return readbackImage<uint32_t>(plane.memory, size_t(plane.size.x) * plane.size.y, resumeStage);
 }
 

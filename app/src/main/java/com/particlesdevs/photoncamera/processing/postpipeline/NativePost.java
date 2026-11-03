@@ -28,7 +28,7 @@ final class NativePost {
     long postProcessingNs; // Post graph setup, render and readback only.
     final int width, height, sensorMode, cfa, rotation, mapWidth, mapHeight;
     int fullWidth, fullHeight, kernelWidth, kernelHeight, hsvWidth, hsvHeight, sensorWidth, sensorHeight;
-    final boolean denoise, mirror, wideAspect, hdr, displayP3;
+    final boolean denoise, mirror, wideAspect, hdr, displayP3, tenBit;
     final float noiseS, noiseO, noiseMultiplier, kernelSigma, saturation, contrast, shadows, sharpness;
     float captureRadius, captureIntensity;
     final float[] whitePoint, gainMap, sensorMatrix, displayMatrix, blackLevel;
@@ -76,6 +76,9 @@ final class NativePost {
         mapHeight = p.mapSize.y;
         sensorMatrix = p.sensorToProPhoto;
         displayP3 = settings.isDisplayP3();
+        tenBit = settings.isHeic10Bit()
+                && com.particlesdevs.photoncamera.processing.encoder.HeicSupport
+                        .isHeic10BitSupported();
         displayMatrix = displayP3
                 ? com.particlesdevs.photoncamera.processing.render.Converter
                         .toDisplayP3(p.CCT.matrixFor(whitePoint))
@@ -121,6 +124,9 @@ final class NativePost {
         denoise = replayDescription.denoise;
         hdr = PreferenceKeys.isUltraHdrOn();
         displayP3 = PreferenceKeys.isDisplayP3On();
+        tenBit = PreferenceKeys.isHeic10Bit()
+                && com.particlesdevs.photoncamera.processing.encoder.HeicSupport
+                        .isHeic10BitSupported();
         noiseS = noiseO = kernelSigma = 0;
         noiseMultiplier = (float) Math.pow(2, replayDescription.noiseStrength);
         saturation = replayDescription.saturation;
