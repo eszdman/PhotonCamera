@@ -4,7 +4,19 @@
 
 #pragma once
 #include "framework/esd4d/ComputeContext.hpp"
-#include "PostSettings.hpp"
+#include "nodes/ABLC.hpp"
+#include "nodes/settings/AutoExposureCurve.hpp"
+#include "nodes/Bayer2Float.hpp"
+#include "nodes/DeconvolutionSharpening.hpp"
+#include "nodes/settings/HeadroomRender.hpp"
+#include "nodes/settings/Initial.hpp"
+#include "nodes/settings/KernelNetPrep.hpp"
+#include "nodes/settings/LinearExposure.hpp"
+#include "nodes/LocalLaplacian2.hpp"
+#include "nodes/settings/ModernInitial.hpp"
+#include "nodes/settings/PostPipeline.hpp"
+#include "nodes/settings/Sharpen2.hpp"
+#include "nodes/UpscaleCrop.hpp"
 #include "nodes/ESD3D2.hpp"
 #include <array>
 #include <cstdint>

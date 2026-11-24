@@ -158,56 +158,7 @@ public class PostPipeline extends GLBasePipeline {
 
     float constShift = 0.0f;
 
-    @Tunable(
-        title = "Demosaicing Method",
-        description = "0 = Demosaic (compatibility mode), 1 = New demosaicing (better quality)",
-        category = "Demosaic",
-        min = 0.0f,
-        max = 1.0f,
-        defaultValue = 1.0f,
-        step = 1.0f
-    )
-    int demosaicingMethod = 1;
-
-    @Tunable(
-        title = "Tone Pipeline",
-        description = "Curve: AutoExposureCurve bakes an exposure curve consumed by Initial; Sky: linear-histogram exposure + log-headroom tone mapping; Off: no tone/color stage",
-        category = "Color & Tone",
-        entries = {"Curve (exposure curve into Initial)", "Sky (Headroom)", "New (simplified)", "Off (linear passthrough)"},
-        entryValues = {"curve", "sky", "new", "off"}
-    )
-    String tonePipeline = "curve";
-
-    @Tunable(
-        title = "Sharpening type",
-        description = "Capture deconvolution restores linear detail; Unsharp mask uses the two post-tone sharpening stages; Off skips sharpening",
-        category = "Sharpening",
-        entries = {"Capture deconvolution", "Unsharp mask", "Off"},
-        entryValues = {"deconvolution", "unsharp", "off"}
-    )
-    String sharpeningType = "deconvolution";
-
-    @Tunable(
-        title = "Upscale sharpen scale",
-        description = "Scales sharpening strength for cropped captures",
-        category = "Upscale",
-        min = 0.0f,
-        max = 1.0f,
-        defaultValue = 0.4f,
-        step = 0.05f
-    )
-    float upscaleSharpenScale = 0.4f;
-
-    @Tunable(
-        title = "Tiled Compare Harness",
-        description = "Debug-only: compare tiled vs full-frame renders for bit-exactness (maxDiff must be 0). Consumed by the Phase-1 tile driver; inert until then.",
-        category = "Debug",
-        min = 0,
-        max = 1,
-        defaultValue = 0,
-        step = 1
-    )
-    boolean debugTiledCompare = false;
+@FIELDS@
 
     // Legacy tail drivers remain available for their comparison harness, but
     // the default chain uses the deconvolution node's own banded solver.

@@ -24,7 +24,7 @@ def field_groups(decls, name, path):
     record = decls.get(name)
     if record is None:
         return
-    if name.startswith("settings::") or any(metadata(f, "field") is not None for f in children(record, "FieldDecl")):
+    if any(metadata(f, "field") is not None for f in children(record, "FieldDecl")):
         yield path
         return
     for base in record.get("bases", []):

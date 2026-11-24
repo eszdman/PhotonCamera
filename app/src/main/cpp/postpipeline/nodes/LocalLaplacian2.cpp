@@ -2,6 +2,39 @@
 // Created by eszdman on 21.11.2026.
 //
 
+#ifndef PHOTON_POST_LOCALLAPLACIAN2_SETTINGS
+#define PHOTON_POST_LOCALLAPLACIAN2_SETTINGS
+#include "framework/tuning/Annotations.hpp"
+
+namespace photon::post::settings {
+struct LocalLaplacian2 {
+    TUNABLE_OPTION("LLF", "Enable", "Enable Local Laplacian Filter")
+    bool enabled = true;
+
+    TUNABLE("LLF", "Detail",
+            "Local contrast amplification near the local average; 0 is neutral",
+            -1.0f, 4.0f, 0.05f)
+    float detail = 0.15f;
+
+    TUNABLE("LLF", "Highlights",
+            "Slope for details darker than the local average; below 1 compresses",
+            0.0f, 2.0f, 0.05f)
+    float highlights = 0.0f;
+
+    TUNABLE("LLF", "Shadows",
+            "Slope for details brighter than the local average; below 1 compresses",
+            0.0f, 2.0f, 0.05f)
+    float shadows = 0.0f;
+
+    TUNABLE("LLF", "Mid-tone Range",
+            "Width of the tone band around the local average treated as mid-tones; highlights/shadows act only outside 2x this width. 0.5 spans the whole tonal range",
+            0.001f, 1.0f, 0.01f)
+    float midtone = 0.5f;
+};
+} // namespace photon::post::settings
+#endif
+
+#ifndef PHOTON_DISCOVER_TUNABLES
 #include "PostNodes.hpp"
 #include "down_rgb.hpp"
 #include "down_luma.hpp"
@@ -41,17 +74,19 @@ Scalar remapLut(PostState& s, const settings::LocalLaplacian2& t) {
 
 template <class Pass, Format F> Scalar down(PostState& s, Plane<F> input) {
     auto out = s.scalar({(input.size.x + 1) / 2, (input.size.y + 1) / 2});
-    typename Pass::Parameters p;
-    p.inputSize = input.size;
-    s.passes.dispatch(p, Pass::InputBuffer(input), Pass::Output(out));
+    auto program = s.passes.useProgram<Pass>();
+    program.setVar(Pass::inputSize, input.size);
+    program.bindInputs(Pass::InputBuffer(input)).writeTo(out);
     return out;
 }
 template <class Pass, Format F>
 void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, Scalar lut, Plane<F> out) {
-    typename Pass::Parameters p;
-    p.coarseSize = coarse.size;
-    s.passes.dispatch(p, Pass::FineBuffer(fine), Pass::CoarseBuffer(coarse), Pass::ReconstructedBuffer(previous),
-                      Pass::RemapLut(lut), Pass::Output(out));
+    auto program = s.passes.useProgram<Pass>();
+    program.setVar(Pass::coarseSize, coarse.size);
+    program
+        .bindInputs(Pass::FineBuffer(fine), Pass::CoarseBuffer(coarse), Pass::ReconstructedBuffer(previous),
+                    Pass::RemapLut(lut))
+        .writeTo(out);
 }
 } // namespace
 
@@ -67,26 +102,27 @@ void LocalLaplacian2::run(PostState& s) {
     auto packedPlane = [&](Size size) { return s.scalar({anchors * size.x, size.y}); };
     std::vector<Scalar> packed(gaussian.size());
     packed[start] = packedPlane(gaussian[start].size);
-    remap_packed::Parameters remap;
-    remap.columnSize = gaussian[start].size;
-    s.passes.dispatch(remap, remap_packed::InputBuffer(gaussian[start]), remap_packed::RemapLut(lut),
-                      remap_packed::Output(packed[start]));
+    auto program = s.passes.useProgram<remap_packed>();
+    program.setVar(remap_packed::columnSize, gaussian[start].size);
+    program.bindInputs(remap_packed::InputBuffer(gaussian[start]), remap_packed::RemapLut(lut))
+        .writeTo(packed[start]);
     for (int i = start + 1; i <= last; ++i) {
         packed[i] = packedPlane(gaussian[i].size);
-        reduce_packed::Parameters p;
-        p.inSize = gaussian[i - 1].size;
-        s.passes.dispatch(p, reduce_packed::InputBuffer(packed[i - 1]), reduce_packed::Output(packed[i]));
+        auto program = s.passes.useProgram<reduce_packed>();
+        program.setVar(reduce_packed::inSize, gaussian[i - 1].size);
+        program.bindInputs(reduce_packed::InputBuffer(packed[i - 1])).writeTo(packed[i]);
     }
 
     auto current = gaussian[last];
     for (int i = last - 1; i >= start; --i) {
         auto out = s.scalar(gaussian[i].size);
-        coarse_recon::Parameters p;
-        p.fineSize = gaussian[i].size;
-        p.coarseSize = gaussian[i + 1].size;
-        s.passes.dispatch(p, coarse_recon::PrevRecon(current), coarse_recon::PackedFine(packed[i]),
-                          coarse_recon::PackedCoarse(packed[i + 1]), coarse_recon::FineBuffer(gaussian[i]),
-                          coarse_recon::Output(out));
+        auto program = s.passes.useProgram<coarse_recon>();
+        program.setVar(coarse_recon::fineSize, gaussian[i].size);
+        program.setVar(coarse_recon::coarseSize, gaussian[i + 1].size);
+        program
+            .bindInputs(coarse_recon::PrevRecon(current), coarse_recon::PackedFine(packed[i]),
+                        coarse_recon::PackedCoarse(packed[i + 1]), coarse_recon::FineBuffer(gaussian[i]))
+            .writeTo(out);
         current = out;
     }
     for (int i = start - 1; i >= 0; --i) {
@@ -99,3 +135,4 @@ void LocalLaplacian2::run(PostState& s) {
     s.rgb = out;
 }
 } // namespace photon::post
+#endif // PHOTON_DISCOVER_TUNABLES

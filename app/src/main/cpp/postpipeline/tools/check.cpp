@@ -23,10 +23,14 @@ void checkTunables() {
                        {"pref_tunable_esd3d2_luma", "0.35"},
                        {"pref_tunable_esd3d2_maxsize", "13"},
                        {"pref_tunable_bayer2float_hlinpaintopposed", "0"},
+                       {"pref_tunable_initial_postlut", "test.cube"},
+                       {"pref_tunable_moderninitial_highlightrange", "2.5"},
                        {"pref_tunable_postpipeline_tonepipeline", "new"}}, 3, 1);
     require(shot.linear.esd3d.version == ESD3D2::Version::steered_prod && shot.linear.esd3d.luma == .35f &&
             shot.linear.esd3d.maxSize == 13, "ESD3D2 field overrides");
     require(!shot.bayer.hlInpaintOpposed && shot.tone.mode == ToneMode::modern, "base and graph fields");
+    require(shot.tone.initial.postlut == "test.cube" && shot.tone.modern.highlightRange == 2.5f,
+            "tone node preferences");
     try {
         shot.loadTunables({{"pref_tunable_esd3d2_luma", "0.1oops"}}, 3, 2);
         throw std::runtime_error("accepted malformed tunable");

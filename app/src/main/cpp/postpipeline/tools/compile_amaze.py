@@ -57,7 +57,7 @@ def compile_pass(source, root, interface, glsl, header, depfile, spv):
         else:
             declarations.append(f'vec4 read_{key}(ivec2 p) {{ uvec2 v = {key}.data[{index}]; '
                                 'return vec4(loadHalfPair(v.x), loadHalfPair(v.y)); }')
-        cpp.append(f'    static constexpr ImageBinding<{name}, {i}, Format::{fmt}> {key}{{}};')
+        cpp.append(f'    static constexpr ImageBinding<{name}, {i}, Format::{fmt}, {str(output).lower()}> {key}{{}};')
     cpp += ['};', '} // namespace photon::post::shaders']
     glsl.write_text('\n'.join([*declarations, body]))
     header.write_text('\n'.join(cpp) + '\n')

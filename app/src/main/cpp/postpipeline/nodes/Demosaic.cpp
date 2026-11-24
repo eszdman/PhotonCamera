@@ -14,31 +14,31 @@ namespace photon::post {
 using namespace shaders;
 
 void MonoDemosaic::run(PostState& s) {
-    monochrome::Parameters p;
-    p.blackLevel = s.settings.monoBlackLevel;
-    s.passes.dispatch(p, monochrome::RawBuffer(s.cfa), monochrome::Output(s.rgb));
+    auto program = s.passes.useProgram<monochrome>();
+    program.setVar(monochrome::blackLevel, s.settings.monoBlackLevel);
+    program.bindInputs(monochrome::RawBuffer(s.cfa)).writeTo(s.rgb);
 }
 
 void Demosaic::run(PostState& s) {
     auto green = s.scalar(s.image);
-    s.passes.dispatch({}, demosaicp1::RawBuffer(s.cfa), demosaicp1::Output(green));
+    s.passes.useProgram<demosaicp1>().bindInputs(demosaicp1::RawBuffer(s.cfa)).writeTo(green);
     const auto& wp = s.settings.whitePoint;
-    demosaicp2::Parameters p;
-    p.neutral = {wp[0], wp[1], wp[1], wp[2]};
-    s.passes.dispatch(p, demosaicp2::RawBuffer(s.cfa), demosaicp2::GreenBuffer(green), demosaicp2::Output(s.rgb));
+    auto program = s.passes.useProgram<demosaicp2>();
+    program.setVar(demosaicp2::neutral, {wp[0], wp[1], wp[1], wp[2]});
+    program.bindInputs(demosaicp2::RawBuffer(s.cfa), demosaicp2::GreenBuffer(green)).writeTo(s.rgb);
 }
 
 void DemosaicQuad::run(PostState& s) {
     auto grad = s.rgba(s.image);
     auto green = s.scalar(s.image);
-    s.passes.dispatch({}, demosaicp0quad::RawBuffer(s.cfa), demosaicp0quad::Output(grad));
-    demosaicp12quad::Parameters p;
-    p.GRADSIZE = s.settings.quadGradSize;
-    p.NOISEO = s.settings.noiseO;
-    p.NOISES = s.settings.noiseS;
-    s.passes.dispatch(p, demosaicp12quad::RawBuffer(s.cfa), demosaicp12quad::GradBuffer(grad),
-                      demosaicp12quad::Output(green));
-    s.passes.dispatch({}, demosaicp2quad::RawBuffer(s.cfa), demosaicp2quad::GreenBuffer(green),
-                      demosaicp2quad::Output(s.rgb));
+    s.passes.useProgram<demosaicp0quad>().bindInputs(demosaicp0quad::RawBuffer(s.cfa)).writeTo(grad);
+    auto program = s.passes.useProgram<demosaicp12quad>();
+    program.setVar(demosaicp12quad::GRADSIZE, s.settings.quadGradSize);
+    program.setVar(demosaicp12quad::NOISEO, s.settings.noiseO);
+    program.setVar(demosaicp12quad::NOISES, s.settings.noiseS);
+    program.bindInputs(demosaicp12quad::RawBuffer(s.cfa), demosaicp12quad::GradBuffer(grad)).writeTo(green);
+    s.passes.useProgram<demosaicp2quad>()
+        .bindInputs(demosaicp2quad::RawBuffer(s.cfa), demosaicp2quad::GreenBuffer(green))
+        .writeTo(s.rgb);
 }
 } // namespace photon::post

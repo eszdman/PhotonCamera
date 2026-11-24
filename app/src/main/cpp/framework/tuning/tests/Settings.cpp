@@ -10,14 +10,14 @@ enum class Mode { small, large TUNABLE_LABEL("Large") };
 
 struct ExampleNode {
     struct Settings {
-        TUNABLE("Test", "Enabled") bool enabled = true;
+        TUNABLE_OPTION("Test", "Enabled", "") bool enabled = true;
     };
 };
 
 class TUNABLE_GROUP("Settings") Settings : public ExampleNode::Settings {
     friend struct photon::tuning::Schema<Settings>;
     TUNABLE("Test", "Count", "", -8, 8, 1) int count = 2 * 3;
-    TUNABLE("Test", "Mode", "") Mode mode = Mode::large;
+    TUNABLE_OPTION("Test", "Mode", "") Mode mode = Mode::large;
 
 public:
     int scratch = 0;

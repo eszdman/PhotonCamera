@@ -35,6 +35,8 @@ cases = {
     'foreign': 'bindImages(pad::u_in(cfa), bound::img_out(color));',
     'valid_program': '''program.setVar(Filter::MOIRE, 1.5f);
                         program.bindInputs(Filter::InputBuffer(color), Filter::GradBuffer(gradient)).writeTo(color);''',
+    'valid_tile_output': 'TilePasses(gpu).useProgram<pad>({8, 8}).bindInputs(pad::u_in(cfa)).writeTo(pad::img_out(cfa));',
+    'readonly_tile_output': 'TilePasses(gpu).useProgram<pad>({8, 8}).bindInputs(pad::img_out(cfa)).writeTo(pad::u_in(cfa));',
     'foreign_var': 'program.setVar(esd3d2_steered_prod::MOIRE, 1.5f);',
     'wrong_var_type': 'program.setVar(Filter::kernelRadius, 3.5f);',
     'missing_input': 'program.bindInputs(Filter::InputBuffer(color)).writeTo(color);',
@@ -57,5 +59,5 @@ with tempfile.TemporaryDirectory() as temp:
         path.write_text(prefix + code + '\n}\n')
         result = subprocess.run([compiler, '-std=c++17', '-fsyntax-only', *flags, path],
                                 capture_output=True, text=True)
-        if (result.returncode == 0) != (name in ('valid', 'valid_program', 'valid_warp')):
+        if (result.returncode == 0) != (name in ('valid', 'valid_program', 'valid_tile_output', 'valid_warp')):
             raise SystemExit(f"Unexpected compile result for {name}: {result.stderr}")

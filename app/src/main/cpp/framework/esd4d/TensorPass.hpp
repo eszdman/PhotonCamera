@@ -45,7 +45,9 @@ class TensorPass {
         bool exactGroups;
 
         template <class Shader, class Output, class... Inputs>
-        void record(const typename Shader::Parameters& vars, const Output& output, const Inputs&... inputs) const {
+        void record(const typename Shader::Parameters& vars, const std::tuple<const Output&>& outputs,
+                    const Inputs&... inputs) const {
+            const auto& output = std::get<0>(outputs);
             static_assert(std::is_same_v<typename Output::Port::Owner, Shader> && Output::Port::writable,
                           "writeTo requires a writable port from this shader");
             constexpr unsigned slots = (1u << Output::Port::slot) | (0u | ... | (1u << Inputs::Port::slot));

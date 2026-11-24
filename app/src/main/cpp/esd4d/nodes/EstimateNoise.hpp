@@ -12,11 +12,11 @@ namespace photon::esd4d {
 class EstimateNoise final : public BurstNode {
   public:
     struct Settings {
-        TUNABLE("Merge", "Enable Adaptive Noise Model",
+        TUNABLE_OPTION("Merge", "Enable Adaptive Noise Model",
                 "Creates noise multiplier based on stdev")
         bool enableAdaptiveNoise = true;
 
-        TUNABLE("Merge", "Enable Adaptive Noise Storage",
+        TUNABLE_OPTION("Merge", "Enable Adaptive Noise Storage",
                 "Persist fitted noise model into the dynamic multisample store")
         bool enableNoiseStore = true;
 
@@ -53,7 +53,7 @@ class EstimateNoise final : public BurstNode {
                 "compensated texture leakage that the noise blend now removes", 0.5, 4.0, 0.25)
         float noiseOFloorMpy = 1.0f;
 
-        TUNABLE("Merge", "Fit O correction",
+        TUNABLE_OPTION("Merge", "Fit O correction",
                 "Legacy fitO += 3/8*fitS^2 correction that compensated the under-rescaled fit; keep off with "
                 "the calibrated blend")
         bool enableFitOCorrection = false;

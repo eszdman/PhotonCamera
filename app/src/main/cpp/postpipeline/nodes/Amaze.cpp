@@ -32,24 +32,38 @@ void Amaze::run(PostState& state) {
          rb = state.rgba(window), correctedGreen = state.rgba(window), chromaD = state.rgba(window);
 
     TilePasses passes(state.gpu);
-    passes.dispatch(window, pad::u_in(state.cfa), pad::img_out(cfa));
-    passes.dispatch(window, gradcd::u_cfa(cfa), gradcd::img_grad(grad), gradcd::img_a(cdA), gradcd::img_b(cdB));
-    passes.dispatch(window, bound::u_cda(cdA), bound::u_grad(grad), bound::img_out(cd2));
-    passes.dispatch(window, hvwt::u_cd2(cd2), hvwt::u_cdb(cdB), hvwt::u_grad(grad), hvwt::img_hvwt(weights),
-                    hvwt::img_nyq(nyquistTest));
-    passes.dispatch(window, nyq2::u_nyqtest(nyquistTest), nyq2::img_out(nyquist));
-    passes.dispatch(window, area::u_grad(grad), area::u_nyq2(nyquist), area::u_hvwt(weights),
-                    area::img_out(areaWeights));
-    passes.dispatch(window, green::u_grad(grad), green::u_hvwt(areaWeights), green::u_cd2(cd2),
-                    green::u_nyq2(nyquist), green::img_gd(greenD), green::img_hv(greenWeights));
-    passes.dispatch(window, nyqref::u_grad(grad), nyqref::u_gd(greenD), nyqref::u_cd2(cd2),
-                    nyqref::u_nyq2(nyquist), nyqref::img_out(refinedGreen));
-    passes.dispatch(window, rbpm::u_grad(grad), rbpm::img_out(diagonal));
-    passes.dispatch(window, pmrbint::u_grad(grad), pmrbint::u_rbpm(diagonal), pmrbint::img_out(rb));
-    passes.dispatch(window, gcorr::u_pmrbint(rb), gcorr::u_gd2(refinedGreen), gcorr::u_hvwt(greenWeights),
-                    gcorr::u_grad(grad), gcorr::img_out(correctedGreen));
-    passes.dispatch(window, chroma::u_gd3(correctedGreen), chroma::img_out(chromaD));
-    passes.dispatch(interior, final::u_chroma(chromaD), final::u_hvwt(greenWeights), final::img_out(state.rgb));
+    passes.useProgram<pad>(window).bindInputs(pad::u_in(state.cfa)).writeTo(pad::img_out(cfa));
+    passes.useProgram<gradcd>(window)
+        .bindInputs(gradcd::u_cfa(cfa))
+        .writeTo(gradcd::img_grad(grad), gradcd::img_a(cdA), gradcd::img_b(cdB));
+    passes.useProgram<bound>(window)
+        .bindInputs(bound::u_cda(cdA), bound::u_grad(grad))
+        .writeTo(bound::img_out(cd2));
+    passes.useProgram<hvwt>(window)
+        .bindInputs(hvwt::u_cd2(cd2), hvwt::u_cdb(cdB), hvwt::u_grad(grad))
+        .writeTo(hvwt::img_hvwt(weights), hvwt::img_nyq(nyquistTest));
+    passes.useProgram<nyq2>(window).bindInputs(nyq2::u_nyqtest(nyquistTest)).writeTo(nyq2::img_out(nyquist));
+    passes.useProgram<area>(window)
+        .bindInputs(area::u_grad(grad), area::u_nyq2(nyquist), area::u_hvwt(weights))
+        .writeTo(area::img_out(areaWeights));
+    passes.useProgram<green>(window)
+        .bindInputs(green::u_grad(grad), green::u_hvwt(areaWeights), green::u_cd2(cd2), green::u_nyq2(nyquist))
+        .writeTo(green::img_gd(greenD), green::img_hv(greenWeights));
+    passes.useProgram<nyqref>(window)
+        .bindInputs(nyqref::u_grad(grad), nyqref::u_gd(greenD), nyqref::u_cd2(cd2), nyqref::u_nyq2(nyquist))
+        .writeTo(nyqref::img_out(refinedGreen));
+    passes.useProgram<rbpm>(window).bindInputs(rbpm::u_grad(grad)).writeTo(rbpm::img_out(diagonal));
+    passes.useProgram<pmrbint>(window)
+        .bindInputs(pmrbint::u_grad(grad), pmrbint::u_rbpm(diagonal))
+        .writeTo(pmrbint::img_out(rb));
+    passes.useProgram<gcorr>(window)
+        .bindInputs(gcorr::u_pmrbint(rb), gcorr::u_gd2(refinedGreen), gcorr::u_hvwt(greenWeights),
+                    gcorr::u_grad(grad))
+        .writeTo(gcorr::img_out(correctedGreen));
+    passes.useProgram<chroma>(window).bindInputs(chroma::u_gd3(correctedGreen)).writeTo(chroma::img_out(chromaD));
+    passes.useProgram<final>(interior)
+        .bindInputs(final::u_chroma(chromaD), final::u_hvwt(greenWeights))
+        .writeTo(final::img_out(state.rgb));
 
     for (int y = 0; y < state.image.y; y += interior.y) {
         for (int x = 0; x < state.image.x; x += interior.x) {

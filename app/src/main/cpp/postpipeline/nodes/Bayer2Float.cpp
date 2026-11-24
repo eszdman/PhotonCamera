@@ -2,6 +2,23 @@
 // Created by eszdman on 21.11.2026.
 //
 
+#ifndef PHOTON_POST_BAYER2FLOAT_SETTINGS
+#define PHOTON_POST_BAYER2FLOAT_SETTINGS
+#include "framework/tuning/Annotations.hpp"
+
+namespace photon::post::settings {
+struct Bayer2Float {
+    TUNABLE_OPTION("Bayer2Float", "Inpaint Opposed Highlights",
+            "Enable inpainting of opposed highlights to reconstruct chrominance")
+    bool hlInpaintOpposed = true;
+
+    TUNABLE("Bayer2Float", "Highlight Clip", "Scale of the highlight clip level for inpainting", 0.1f, 4.0f, 0.1f)
+    float hlClip = 1.0f;
+};
+} // namespace photon::post::settings
+#endif
+
+#ifndef PHOTON_DISCOVER_TUNABLES
 #include "PostNodes.hpp"
 #include "mask_bayer.hpp"
 #include "mask_quad.hpp"
@@ -46,14 +63,18 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
         if (wp[c] <= 0) wp[c] = 1;
         m.u_clipthr[c] = clip * wp[c];
     }
-    s.passes.compute(grid, m, Mask::u_raw(input), Mask::MaskOut(mask), Mask::ClipCount({count, {1, 1}}));
+    auto maskProgram = s.passes.useProgram<Mask>(grid);
+    maskProgram.setVars(m);
+    maskProgram.bindInputs(Mask::u_raw(input)).writeTo(Mask::MaskOut(mask), Mask::ClipCount({count, {1, 1}}));
     s.download({count});
     if (count->data()[0] == 0) return {};
 
     auto dilated = maskPlane();
     dilate::Parameters d;
     d.u_msize = grid;
-    s.passes.compute(grid, d, dilate::MaskIn(mask), dilate::MaskDil(dilated));
+    auto dilateProgram = s.passes.useProgram<dilate>(grid);
+    dilateProgram.setVars(d);
+    dilateProgram.bindInputs(dilate::MaskIn(mask)).writeTo(dilate::MaskDil(dilated));
     auto rows = s.gpu.tensorT<int32_t>(std::size_t(s.image.y) * 6);
     typename Accum::Parameters p;
     p.u_size = s.image;
@@ -62,8 +83,10 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
     p.u_loclip.fill(.2f * clip);
     p.u_clip = clip;
     p.CfaPattern = raw.cfaPattern;
-    s.passes.compute({64, s.image.y}, p, Accum::u_raw(input), Accum::Mask(dilated),
-                     Accum::RowSums({rows, {6, s.image.y}}));
+    auto accumProgram = s.passes.useProgram<Accum>({64, s.image.y});
+    accumProgram.setVars(p);
+    accumProgram.bindInputs(Accum::u_raw(input), Accum::Mask(dilated))
+        .writeTo(Accum::RowSums({rows, {6, s.image.y}}));
     s.download({rows});
     Color chroma{};
     const int32_t* data = rows->data();
@@ -80,22 +103,22 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
 
 template <class Pass, bool reconstruct>
 void calibrate(PostState& s, const BayerSettings& raw, Rgba gainMap, const Color& chroma, Size offset) {
-    typename Pass::Parameters p;
-    p.RawInvSize = {1.f / s.image.x, 1.f / s.image.y};
-    p.CfaPattern = raw.cfaPattern;
-    p.whitePoint = s.settings.whitePoint;
-    p.OFFSET = offset;
+    auto program = s.passes.useProgram<Pass>();
+    program.setVar(Pass::RawInvSize, {1.f / s.image.x, 1.f / s.image.y});
+    program.setVar(Pass::CfaPattern, raw.cfaPattern);
+    program.setVar(Pass::whitePoint, s.settings.whitePoint);
+    program.setVar(Pass::OFFSET, offset);
     if constexpr (reconstruct) {
-        p.RawSize = s.image;
-        p.HLCLIP = .987f * raw.hlClip;
-        p.Chrominance = chroma;
+        program.setVar(Pass::RawSize, s.image);
+        program.setVar(Pass::HLCLIP, .987f * raw.hlClip);
+        program.setVar(Pass::Chrominance, chroma);
     }
     if constexpr (reconstruct) {
         for (float wp : s.settings.whitePoint)
             if (wp > 0 && wp < 1) s.rawClipLevel = std::max(s.rawClipLevel, 1.f / wp);
     }
     auto calibrated = s.scalar(s.image);
-    s.passes.dispatch(p, Pass::InputBuffer(s.cfa), Pass::GainMap(gainMap), Pass::Output(calibrated));
+    program.bindInputs(Pass::InputBuffer(s.cfa), Pass::GainMap(gainMap)).writeTo(calibrated);
     s.cfa = calibrated;
 }
 } // namespace
@@ -109,21 +132,19 @@ void Bayer2Float::run(PostState& s) {
         auto chroma = opposedHighlights<mask_rgb, accum_rgb>(s, settings_, s.rgb);
         auto out = s.nextRgb();
         if (chroma) {
-            tofloat_rgb1::Parameters p;
-            p.CfaPattern = settings_.cfaPattern;
-            p.RawInvSize = {1.f / s.image.x, 1.f / s.image.y};
-            p.OFFSET = offset_;
-            p.HLCLIP = .987f * settings_.hlClip;
-            p.Chrominance = *chroma;
-            s.passes.dispatch(p, tofloat_rgb1::InputBuffer(s.rgb), tofloat_rgb1::GainMap(map),
-                              tofloat_rgb1::Output(out));
+            auto program = s.passes.useProgram<tofloat_rgb1>();
+            program.setVar(tofloat_rgb1::CfaPattern, settings_.cfaPattern);
+            program.setVar(tofloat_rgb1::RawInvSize, {1.f / s.image.x, 1.f / s.image.y});
+            program.setVar(tofloat_rgb1::OFFSET, offset_);
+            program.setVar(tofloat_rgb1::HLCLIP, .987f * settings_.hlClip);
+            program.setVar(tofloat_rgb1::Chrominance, *chroma);
+            program.bindInputs(tofloat_rgb1::InputBuffer(s.rgb), tofloat_rgb1::GainMap(map)).writeTo(out);
         } else {
-            tofloat_rgb0::Parameters p;
-            p.CfaPattern = settings_.cfaPattern;
-            p.RawInvSize = {1.f / s.image.x, 1.f / s.image.y};
-            p.OFFSET = offset_;
-            s.passes.dispatch(p, tofloat_rgb0::InputBuffer(s.rgb), tofloat_rgb0::GainMap(map),
-                              tofloat_rgb0::Output(out));
+            auto program = s.passes.useProgram<tofloat_rgb0>();
+            program.setVar(tofloat_rgb0::CfaPattern, settings_.cfaPattern);
+            program.setVar(tofloat_rgb0::RawInvSize, {1.f / s.image.x, 1.f / s.image.y});
+            program.setVar(tofloat_rgb0::OFFSET, offset_);
+            program.bindInputs(tofloat_rgb0::InputBuffer(s.rgb), tofloat_rgb0::GainMap(map)).writeTo(out);
         }
         s.rgb = out;
     } else if (s.settings.demosaicing == Demosaicing::quad) {
@@ -141,3 +162,4 @@ void Bayer2Float::run(PostState& s) {
     }
 }
 } // namespace photon::post
+#endif // PHOTON_DISCOVER_TUNABLES

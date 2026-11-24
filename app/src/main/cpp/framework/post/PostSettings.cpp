@@ -15,11 +15,6 @@
 
 namespace photon::post {
 namespace {
-template<class Group, class Read>
-auto readFields(Group& group, Read&& read) -> decltype(group.readFields(read)) {
-    group.readFields(read);
-}
-
 // Only the generated field groups are staged. Shot buffers stay in place on reload.
 template<class Group>
 Group readGroup(const PostPipelineSettings::Preferences& preferences) {
@@ -31,8 +26,7 @@ Group readGroup(const PostPipelineSettings::Preferences& preferences) {
         using T = std::decay_t<decltype(field)>;
         if constexpr (std::is_same_v<T, std::string>) {
             if (text.find_first_not_of(" \t\r\n") != std::string::npos)
-                field = choices.size() && std::find(choices.begin(), choices.end(), text) == choices.end()
-                            ? std::string(*choices.begin()) : text;
+                field = text;
         } else if constexpr (std::is_enum_v<T>) {
             if (text.find_first_not_of(" \t\r\n") == std::string::npos) return;
             const auto selected = std::find(choices.begin(), choices.end(), text);
@@ -66,16 +60,17 @@ void PostPipelineSettings::loadTunables(const Preferences& preferences, int sens
     else
         linear.demosaicing = graph.demosaicingMethod == 0 ? Demosaicing::legacy : Demosaicing::amaze;
 
-    if (graph.tonePipeline == "off")
+    using Graph = settings::PostPipeline;
+    if (graph.tonePipeline == Graph::TonePipeline::off)
         tone.mode = ToneMode::off;
-    else if (graph.tonePipeline == "sky")
+    else if (graph.tonePipeline == Graph::TonePipeline::sky)
         tone.mode = ToneMode::sky;
-    else if (graph.tonePipeline == "new")
+    else if (graph.tonePipeline == Graph::TonePipeline::modern)
         tone.mode = ToneMode::modern;
     else
         tone.mode = ToneMode::curve;
-    display.unsharp = graph.sharpeningType == "unsharp";
-    deconvolution = !display.unsharp && graph.sharpeningType != "off";
+    display.unsharp = graph.sharpeningType == Graph::SharpeningType::unsharp;
+    deconvolution = !display.unsharp && graph.sharpeningType != Graph::SharpeningType::off;
     display.cropSharpenScale = graph.upscaleSharpenScale;
 }
 

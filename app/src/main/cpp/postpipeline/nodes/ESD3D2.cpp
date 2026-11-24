@@ -13,13 +13,14 @@ struct LinearSettings;
 struct ESD3D2 {
     enum class Version { steered TUNABLE_LABEL("Steered"), steered_prod TUNABLE_LABEL("Steered Prod") };
 
-    TUNABLE("Denoise", "Enable", "Enable ESD3D Denoising")
+    TUNABLE_OPTION("Denoise", "Enable", "Enable ESD3D Denoising")
     bool enable = true;
 
-    TUNABLE("Denoise", "Noise To Kernel Size", 0, 50, 0.01)
+    TUNABLE("Denoise", "Noise To Kernel Size", "", 0, 50, 0.01)
     float noiseToKernelSize = 24.f;
 
-    TUNABLE("Denoise", "Noise Target", "Target noise level to map to minimum kernel size (1/256 = 0.00390625)",
+    TUNABLE("Denoise", "Noise Target",
+            "Target noise level to map to minimum kernel size (1/256 = 0.00390625)",
             0, 0.1, 0.0001)
     float noiseTarget = 1.f / 256.f;
 
@@ -35,17 +36,18 @@ struct ESD3D2 {
     TUNABLE("Denoise", "Moire Reduction", "Moire reduction strength", 0, 5, 0.1)
     float moire = 1.5f;
 
-    TUNABLE("Denoise", "Tone-Aware Boost",
+    TUNABLE_OPTION("Denoise", "Tone-Aware Boost",
             "Scale denoise sigma by the tonemap's shadow gain (sqrt brightness ratio as variance), so shadows are filtered to their post-tonemap visibility")
     bool toneAwareBoost = true;
 
     TUNABLE("Denoise", "Tone-Aware Strength", "Strength of the tone-aware shadow sigma boost", 0, 3, 0.05)
     float toneAwareStrength = 1.f;
 
-    TUNABLE("Denoise", "Use Color Denoising", "Whether to apply subsampling denoising to color channels (in addition to luma)")
+    TUNABLE_OPTION("Denoise", "Use Color Denoising",
+            "Whether to apply subsampling denoising to color channels (in addition to luma)")
     bool useColorDenoising = true;
 
-    TUNABLE("Denoise", "ESD3D Version",
+    TUNABLE_OPTION("Denoise", "ESD3D Version",
             "Steered Prod adds consensus weights (stricter edge preservation) on top of tensor steering")
     Version version = Version::steered;
 

@@ -8,18 +8,7 @@ import com.particlesdevs.photoncamera.settings.annotations.Tunable;
 
 /** Luminance capture deconvolution, applied before the tone curve. */
 public final class DeconvolutionSharpening extends Node {
-    @Tunable(title = "Radius", description = "Gaussian blur sigma in pixels",
-            category = "Capture Deconvolution", min = 0.2f, max = 2f, defaultValue = 0.75f, step = 0.05f)
-    public float radius = 0.75f;
-    @Tunable(title = "Iterations", description = "Richardson-Lucy iterations; zero bypasses sharpening",
-            category = "Capture Deconvolution", min = 0, max = 10, defaultValue = 10, step = 1)
-    public int iterations = 10;
-    @Tunable(title = "Contrast ratio", description = "Contrast-to-noise confidence: 0 is least protective, 1 disables sharpening",
-            category = "Capture Deconvolution", min = 0, max = 1, defaultValue = 0.5f, step = 0.01f)
-    public float contrastRatio = 0.5f;
-    @Tunable(title = "Amount", description = "Final luminance blend strength",
-            category = "Capture Deconvolution", min = 0, max = 1, defaultValue = 1, step = 0.05f)
-    public float amount = 1f;
+@FIELDS@
 
     public DeconvolutionSharpening() { super("", "DeconvolutionSharpening"); }
     @Override public void Compile() { }

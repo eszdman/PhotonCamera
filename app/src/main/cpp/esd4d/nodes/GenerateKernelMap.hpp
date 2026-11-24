@@ -13,7 +13,8 @@ class GenerateKernelMap final : public BurstNode {
   public:
     struct Settings {
         TUNABLE("Merge", "Network merge noise multiplier",
-                "Scales the noise model fed to the kernel network", 0.1, 20.0, 0.05)
+                "Scales the noise model fed to the kernel network",
+                0.1, 20.0, 0.05)
         float noiseMpy = 1.0f;
     };
 

@@ -28,9 +28,10 @@ def postJava = layout.buildDirectory.dir("generated/source/postNodes")
 def generatePostSettings = fileTree("src/main/java/${postPackage}") { include "*.java.in" }.collect { template ->
     def node = template.name - ".java.in"
     def source = file("src/main/cpp/postpipeline/nodes/${node}.cpp")
+    if (!source.exists()) source = file("src/main/cpp/postpipeline/nodes/settings/${node}.hpp")
     def destination = postJava.map { it.file("${postPackage}/${node}.java") }
     tasks.register("generate${node}Settings", Exec) {
-        inputs.files(template, source,
+        inputs.files(template, source, new File(tuningTools, "FilePath.hpp"),
                 new File(tuningTools, "generate.py"), new File(tuningTools, "Annotations.hpp"), tuningClang)
         outputs.file(destination)
         doFirst {

@@ -20,7 +20,8 @@ template <Format F> struct Plane {
     Size size{};
 };
 
-template <class Shader, unsigned Slot, Format F> struct ImageBinding {
+template <class Shader, unsigned Slot, Format F, bool Writable> struct ImageBinding {
+    static constexpr bool writable = Writable;
     using Owner = Shader;
     static constexpr unsigned slot = Slot;
     struct Bound {
@@ -53,6 +54,13 @@ template <class First, class... Rest> Resources bindImages(First first, Rest... 
     return buffers;
 }
 
+template <class Shader, class... Outputs> constexpr void checkOutputs() {
+    static_assert(sizeof...(Outputs) > 0, "A post pass needs an output");
+    static_assert(((std::is_same_v<Shader, typename std::decay_t<Outputs>::Port::Owner> &&
+                    std::decay_t<Outputs>::Port::writable) && ...),
+                  "writeTo requires writable ports from this shader");
+}
+
 class FramePasses {
   public:
     FramePasses(kp::Manager& gpu, kp::Sequence& sequence) : gpu_(gpu), sequence_(sequence) {}
@@ -60,11 +68,27 @@ class FramePasses {
     struct Recorder {
         FramePasses& passes;
         template <class Shader, class Output, class... Inputs>
-        void record(const typename Shader::Parameters& vars, const Output& output, const Inputs&... inputs) const {
+        void record(const typename Shader::Parameters& vars, const std::tuple<const Output&>& outputs,
+                    const Inputs&... inputs) const {
+            const auto& output = std::get<0>(outputs);
             passes.dispatch(vars, inputs..., Shader::Output(output));
         }
     };
     template <class Shader> auto useProgram() { return gpu::ShaderProgram<Shader, Recorder>(Recorder{*this}); }
+
+    struct GridRecorder {
+        FramePasses& passes;
+        Size extent;
+        template <class Shader, class... Outputs, class... Inputs>
+        void record(const typename Shader::Parameters& vars, const std::tuple<Outputs...>& outputs,
+                    const Inputs&... inputs) const {
+            checkOutputs<Shader, Outputs...>();
+            std::apply([&](const auto&... bound) { passes.compute(extent, vars, inputs..., bound...); }, outputs);
+        }
+    };
+    template <class Shader> auto useProgram(Size extent) {
+        return gpu::ShaderProgram<Shader, GridRecorder>(GridRecorder{*this, extent});
+    }
 
     template <class First, class... Rest>
     void dispatch(typename First::Port::Owner::Parameters params, First first, Rest... rest) {
@@ -126,6 +150,20 @@ class FramePasses {
 class TilePasses {
   public:
     explicit TilePasses(kp::Manager& gpu) : gpu_(gpu) {}
+
+    struct GridRecorder {
+        TilePasses& passes;
+        Size extent;
+        template <class Shader, class... Outputs, class... Inputs>
+        void record(const typename Shader::Parameters&, const std::tuple<Outputs...>& outputs,
+                    const Inputs&... inputs) const {
+            checkOutputs<Shader, Outputs...>();
+            std::apply([&](const auto&... bound) { passes.dispatch(extent, inputs..., bound...); }, outputs);
+        }
+    };
+    template <class Shader> auto useProgram(Size extent) {
+        return gpu::ShaderProgram<Shader, GridRecorder>(GridRecorder{*this, extent});
+    }
 
     template <class First, class... Rest> void dispatch(Size extent, First first, Rest... rest) {
         using Shader = typename First::Port::Owner;

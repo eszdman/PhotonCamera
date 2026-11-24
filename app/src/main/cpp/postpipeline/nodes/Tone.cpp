@@ -99,8 +99,12 @@ template <class Shader> void Initial::render(PostState& s) {
     auto profiles = std::tuple_cat(hsvInput(), lutInput());
     std::apply(
         [&](auto... profile) {
-            s.passes.dispatch(p, Shader::InputBuffer(s.rgb), Shader::ExposureCurve(s.exposureCurve),
-                              Shader::GainMap(s.gainMap), profile..., Shader::Output(out));
+            auto program = s.passes.useProgram<Shader>();
+            program.setVars(p);
+            program
+                .bindInputs(Shader::InputBuffer(s.rgb), Shader::ExposureCurve(s.exposureCurve),
+                            Shader::GainMap(s.gainMap), profile...)
+                .writeTo(out);
         },
         profiles);
     s.rgb = out;
@@ -128,8 +132,12 @@ template <class Shader> void ModernInitial::render(PostState& s) {
     auto out = s.nextRgb();
     p.intermediateToSRGB = shaderMatrix(tone.intermediateToSRGB);
     auto dispatch = [&](auto... profile) {
-        s.passes.dispatch(p, Shader::InputBuffer(s.rgb), Shader::GainMap(s.gainMap), profile...,
-                          Shader::ExposureCurve(s.exposureCurve), Shader::Output(out));
+        auto program = s.passes.useProgram<Shader>();
+        program.setVars(p);
+        program
+            .bindInputs(Shader::InputBuffer(s.rgb), Shader::GainMap(s.gainMap), profile...,
+                        Shader::ExposureCurve(s.exposureCurve))
+            .writeTo(out);
     };
     if constexpr (Shader::Variant::USE_HSV)
         dispatch(Shader::HSVMap(uploadHsv(s, tone)));
@@ -153,7 +161,9 @@ void HeadroomRender::run(PostState& s) {
     p.sceneWhite = std::clamp(tone.sky.headroomScale * p.displayGain, 1.f, tone.sky.sceneWhiteMax);
     p.outputExposureScale = std::max(.01f, tone.sky.outputExposureScale);
     auto out = s.nextRgb();
-    s.passes.dispatch(p, headroom::InputBuffer(s.rgb), headroom::GainMap(s.gainMap), headroom::Output(out));
+    auto program = s.passes.useProgram<headroom>();
+    program.setVars(p);
+    program.bindInputs(headroom::InputBuffer(s.rgb), headroom::GainMap(s.gainMap)).writeTo(out);
     s.rgb = out;
 }
 } // namespace photon::post

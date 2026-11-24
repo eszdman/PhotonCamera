@@ -114,16 +114,17 @@ def generate(args):
     for i, key in enumerate(resources):
         if key in blocks:
             gl.append(f'layout(std430,binding={i}) buffer {key} {{ {blocks[key]} }};')
-            cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::words> {key}{{}};')
+            cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::words, true> {key}{{}};')
             continue
         scalar = key in args.scalar
         pair = key in args.rg16f
         unorm = (args.unorm_output and key == output) or key in args.unorm
         wide = key in args.float_image
         fmt = 'rgba32f' if wide else 'rgba8' if unorm else 'r32f' if scalar else 'rg16f' if pair else 'rgba16f'
-        cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}> {key}{{}};')
+        writable = key == output or key in images
+        cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}, {str(writable).lower()}> {key}{{}};')
         element = 'vec4' if wide else 'uint' if unorm or pair else 'float' if scalar else 'uvec2'
-        access = 'writeonly' if key == output or key in images else 'readonly'
+        access = 'writeonly' if writable else 'readonly'
         gl.append(f'layout(std430, binding={i}) {access} buffer Buffer{i} {{ {element} data[]; }} buffer{i};')
         if key in images:
             gl.append(f'const int {key} = {i};')

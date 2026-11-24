@@ -60,56 +60,11 @@ import static com.particlesdevs.photoncamera.util.Math2.mix;
     GLTexture LookupTexture;
     GLImage lutbm;
     float highersatmpy = 1.0f;
-    @Tunable(title = "Gamma Coefficient", category = "Color & Tone", min = 1.0f, max = 3.0f, defaultValue = 2.2f)
-    float gammaKoefficientGenerator = 2.2f;
-    
-    @Tunable(title = "Gamma Model X1", category = "Color & Tone", min = -20.0f, max = 20.0f, defaultValue = 7.1896f)
-    float gammax1 = 7.1896f;
-    
-    @Tunable(title = "Gamma Model X2", category = "Color & Tone", min = -100.0f, max = 100.0f, defaultValue = -50.8195f)
-    float gammax2 = -50.8195f;
-    
-    @Tunable(title = "Gamma Model X3", category = "Color & Tone", min = -200.0f, max = 200.0f, defaultValue = 129.3564f)
-    float gammax3 = 129.3564f;
-    
-    @Tunable(title = "Tonemap X1", category = "Color & Tone", min = -2.0f, max = 2.0f, defaultValue = 0.0f)
-    float tonemapx1;
-    
-    @Tunable(title = "Tonemap X2", category = "Color & Tone", min = -5.0f, max = 5.0f, defaultValue = 2.125f)
-    float tonemapx2;
-    
-    @Tunable(title = "Tonemap X3", category = "Color & Tone", min = -5.0f, max = 5.0f, defaultValue = -1.333f)
-    float tonemapx3;
-    
-    @Tunable(title = "Saturation Const", category = "Color & Tone", max = 3.0f, defaultValue = 1.0f)
-    float saturationConst = 1.f;
-    
-    @Tunable(title = "Saturation Gauss", category = "Color & Tone", max = 3.0f, defaultValue = 1.5f)
-    float saturationGauss = 1.5f;
-    
-    @Tunable(title = "Saturation Red", category = "Color & Tone", max = 3.0f, defaultValue = 1.0f)
-    float saturationRed = 1.0f;
-    
-    @Tunable(title = "Epsilon", category = "Color & Tone", max = 0.01f, defaultValue = 0.0008f, step = 0.0001f)
-    float eps = 0.0008f;
-    
-    @Tunable(title = "Highlight Softness", category = "Color & Tone", min = 0.5f, max = 1.0f, defaultValue = 0.8f, step = 0.01f, description = "Soft clamp knee for highlights; lower value rolls highlights off sooner")
-    float highlightSoftness = 0.8f;
-    
+@FIELDS@
+
     //@Tunable(title = "Curve Points Count", category = "Color & Tone", min = 4.0f, max = 10.0f, defaultValue = 6.0f, step = 1.0f)
     int curvePointsCount = 6;
-    
-    @Tunable(title = "Vignette Correction", category = "Color & Tone", max = 2.0f, defaultValue = 1.0f)
-    float vignetteCorrection = 1.0f;
-    
-    @Tunable(title = "Tone Mix", category = "Color & Tone", max = 1.0f, defaultValue = 0.5f)
-    float toneMix = 0.5f;
-    
-    @Tunable(title = "LTM Mix", category = "Color & Tone", max = 1.0f, defaultValue = 0.0f)
-    float ltmMix = 0.0f;
 
-    @Tunable(title = "LUT selector", category = "Color & Tone", description = "Select a square CLUT PNG or Adobe .cube LUT", allowedPngSizes = {512, 1000, 1728, 2744, 4096})
-    File postlut;
 
     float[] intenseCurveX;
     float[] intenseCurveY;

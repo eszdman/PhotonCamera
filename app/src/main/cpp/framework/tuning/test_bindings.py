@@ -87,7 +87,7 @@ int main() {
         ("2 * 3", "12", "count: default outside range"),
         ("-8, 8, 1", "8, -8, 1", "count: invalid range"),
         ("int count", "long count", "count: unsupported tunable type"),
-        ("int scratch", 'TUNABLE("Test", "Duplicate") bool ENABLED = true; int scratch',
+        ("int scratch", 'TUNABLE_OPTION("Test", "Duplicate", "") bool ENABLED = true; int scratch',
          "duplicate case-insensitive preference key"),
         ("large TUNABLE_LABEL(\"Large\")", "large = 3", "enum choices must be contiguous"),
     ]:
@@ -102,7 +102,7 @@ def check_node_fields(directory):
     header.write_text('#include ' + json.dumps(str(TOOLS / "Annotations.hpp")) + """
 namespace camera {
 struct Focus {
-    TUNABLE("Detail", "Strength", 0, 2, 0.01) float strength = 0.5f;
+    TUNABLE("Detail", "Strength", "", 0, 2, 0.01) float strength = 0.5f;
     int scratch = 0;
 };
 }

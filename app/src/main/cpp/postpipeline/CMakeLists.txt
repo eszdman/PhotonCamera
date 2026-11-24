@@ -12,33 +12,29 @@ set(includes "${CMAKE_CURRENT_SOURCE_DIR}/tools/shader_includes.py")
 set(generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_amaze.py")
 set(out "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${out}")
-find_program(POST_JAVA java REQUIRED NO_CMAKE_FIND_ROOT_PATH)
-set(nodes "${CMAKE_CURRENT_SOURCE_DIR}/../../java/com/particlesdevs/photoncamera/processing/opengl/postpipeline")
-file(GLOB settings_sources CONFIGURE_DEPENDS "${nodes}/*.java")
-set(settings_parser "${CMAKE_CURRENT_SOURCE_DIR}/tools/GeneratePostSettings.java")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${settings_parser}" ${settings_sources})
-execute_process(COMMAND "${POST_JAVA}" "${settings_parser}" "${out}/PostSettings.hpp" ${settings_sources}
-    COMMAND_ERROR_IS_FATAL ANY)
 file(GLOB native_node_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nodes/*.cpp")
+file(GLOB settings_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nodes/settings/*.hpp")
 set(tuning_generator "${tuning_dir}/generate.py")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_node_sources}
-    "${tuning_generator}" "${tuning_dir}/Annotations.hpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_node_sources} ${settings_headers}
+    "${tuning_generator}" "${tuning_dir}/Annotations.hpp" "${tuning_dir}/FilePath.hpp")
 set(reader_includes "")
 set(node_headers "")
-foreach(source IN LISTS native_node_sources)
+foreach(source IN LISTS native_node_sources settings_headers)
     get_filename_component(node "${source}" NAME_WE)
-    # Export the public class declaration. Only the node TU compiles the GPU methods.
-    file(READ "${source}" node_text)
-    string(FIND "${node_text}" "\n#ifndef PHOTON_DISCOVER_TUNABLES" implementation)
-    if(implementation EQUAL -1)
-        if(NOT node_text MATCHES "TUNABLE[(]")
-            continue()
+    if(source IN_LIST native_node_sources)
+        # Export the public class declaration. Only the node TU compiles the GPU methods.
+        file(READ "${source}" node_text)
+        string(FIND "${node_text}" "\n#ifndef PHOTON_DISCOVER_TUNABLES" implementation)
+        if(implementation EQUAL -1)
+            if(NOT node_text MATCHES "TUNABLE(_OPTION|_FILE)?[(]")
+                continue()
+            endif()
+            message(FATAL_ERROR "${source}: GPU implementation must follow #ifndef PHOTON_DISCOVER_TUNABLES")
         endif()
-        message(FATAL_ERROR "${source}: GPU implementation must follow #ifndef PHOTON_DISCOVER_TUNABLES")
+        string(SUBSTRING "${node_text}" 0 ${implementation} declaration)
+        file(GENERATE OUTPUT "${out}/nodes/${node}.hpp" CONTENT "${declaration}")
+        list(APPEND node_headers "${out}/nodes/${node}.hpp")
     endif()
-    string(SUBSTRING "${node_text}" 0 ${implementation} declaration)
-    file(GENERATE OUTPUT "${out}/nodes/${node}.hpp" CONTENT "${declaration}")
-    list(APPEND node_headers "${out}/nodes/${node}.hpp")
     execute_process(COMMAND "${ESD4D_PYTHON}" "${tuning_generator}" "${source}" "${out}/${node}Reader.inc"
         --post-reader --clang "${ESD4D_CLANG}" COMMAND_ERROR_IS_FATAL ANY)
     string(APPEND reader_includes "#include \"${node}Reader.inc\"\n")
@@ -56,7 +52,7 @@ endif()
 add_custom_command(OUTPUT "${out}/PostSettingsLayout.inc"
     COMMAND "${ESD4D_PYTHON}" -B "${settings_layout}" "${out}/PostSettingsLayout.inc" "${ESD4D_CLANG}"
         ${clang_target_args} "-I${out}" "-I${CMAKE_CURRENT_SOURCE_DIR}/.." "-I${CMAKE_CURRENT_SOURCE_DIR}/../esd4d" "${settings_header}"
-    DEPENDS ${node_headers} "${tuning_generator}" "${tuning_dir}/Annotations.hpp" "${settings_layout}" "${settings_header}" "${out}/PostSettings.hpp"
+    DEPENDS ${node_headers} "${tuning_generator}" "${tuning_dir}/Annotations.hpp" "${settings_layout}" "${settings_header}" ${settings_headers}
         "${CMAKE_CURRENT_SOURCE_DIR}/../framework/esd4d/ComputeContext.hpp" VERBATIM)
 add_custom_target(post_settings_layout DEPENDS "${out}/PostSettingsLayout.inc")
 add_dependencies(photon_esd4d post_settings_layout)

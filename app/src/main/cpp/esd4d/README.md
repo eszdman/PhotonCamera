@@ -131,12 +131,12 @@ Each new field in that struct is automatically included in the preferences
 and the packed snapshot. A checkbox takes the field's native type and default.
 
 ```cpp
-TUNABLE("Merge", "CFA residual robustness")
+TUNABLE_OPTION("Merge", "CFA residual robustness", "")
 bool cfaResidualRobustness = true;
 ```
 
 Read the typed settings in the node, e.g. `state.settings<MergeFrames>().cfaResidualRobustness`.
-For a numeric slider append its minimum, maximum and step to `TUNABLE`.
+Numeric sliders use `TUNABLE(category, title, description, min, max, step)`. Pass `""` for an empty description.
 For a menu use an enum class. An enumerator may carry a `TUNABLE_LABEL` for display.
 The existing field and enumerator names identify saved preferences.
 

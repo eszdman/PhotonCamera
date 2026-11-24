@@ -2,6 +2,30 @@
 // Created by eszdman on 21.11.2026.
 //
 
+#ifndef PHOTON_POST_DECONVOLUTIONSHARPENING_SETTINGS
+#define PHOTON_POST_DECONVOLUTIONSHARPENING_SETTINGS
+#include "framework/tuning/Annotations.hpp"
+
+namespace photon::post::settings {
+struct DeconvolutionSharpening {
+    TUNABLE("Capture Deconvolution", "Radius", "Gaussian blur sigma in pixels", 0.2f, 2.f, 0.05f)
+    float radius = 0.75f;
+
+    TUNABLE("Capture Deconvolution", "Iterations", "Richardson-Lucy iterations; zero bypasses sharpening", 0, 10, 1)
+    int iterations = 10;
+
+    TUNABLE("Capture Deconvolution", "Contrast ratio",
+            "Contrast-to-noise confidence: 0 is least protective, 1 disables sharpening",
+            0, 1, 0.01f)
+    float contrastRatio = 0.5f;
+
+    TUNABLE("Capture Deconvolution", "Amount", "Final luminance blend strength", 0, 1, 0.05f)
+    float amount = 1;
+};
+} // namespace photon::post::settings
+#endif
+
+#ifndef PHOTON_DISCOVER_TUNABLES
 #include "PostNodes.hpp"
 #include "rl_initialize0.hpp"
 #include "rl_initialize1.hpp"
@@ -73,19 +97,28 @@ Rgba solvePacked(PostState& s, Size size, Size grid, const Scratch& b, const Gau
     auto multiply = g.packed<rl_multiply>(size);
     multiply.CORNER_WEIGHT = g.corner;
     auto blur = [&](Rgba source) {
-        s.passes.compute(grid, horizontal, rl_horizontal::SourceBuffer(source),
-                         rl_horizontal::CornerBuffer(source), rl_horizontal::OutputBuffer(b.estimateB));
+        auto blurProgram = s.passes.useProgram<rl_horizontal>(grid);
+        blurProgram.setVars(horizontal);
+        blurProgram.bindInputs(rl_horizontal::SourceBuffer(source), rl_horizontal::CornerBuffer(source))
+            .writeTo(rl_horizontal::OutputBuffer(b.estimateB));
     };
     auto estimate = b.original;
     for (int i = 0; i < iterations; ++i) {
         blur(estimate);
-        s.passes.compute(grid, divide, rl_divide::SourceBuffer(b.estimateB), rl_divide::CornerBuffer(estimate),
-                         rl_divide::OriginalBuffer(b.original), rl_divide::OutputBuffer(b.ratio));
+        auto divideProgram = s.passes.useProgram<rl_divide>(grid);
+        divideProgram.setVars(divide);
+        divideProgram
+            .bindInputs(rl_divide::SourceBuffer(b.estimateB), rl_divide::CornerBuffer(estimate),
+                        rl_divide::OriginalBuffer(b.original))
+            .writeTo(rl_divide::OutputBuffer(b.ratio));
         blur(b.ratio);
         multiply.firstIteration = (i == 0);
-        s.passes.compute(grid, multiply, rl_multiply::SourceBuffer(b.estimateB),
-                         rl_multiply::CornerBuffer(b.ratio), rl_multiply::OriginalBuffer(b.original),
-                         rl_multiply::EstimateBuffer(b.estimateA), rl_multiply::OutputBuffer(b.estimateA));
+        auto multiplyProgram = s.passes.useProgram<rl_multiply>(grid);
+        multiplyProgram.setVars(multiply);
+        multiplyProgram
+            .bindInputs(rl_multiply::SourceBuffer(b.estimateB), rl_multiply::CornerBuffer(b.ratio),
+                        rl_multiply::OriginalBuffer(b.original), rl_multiply::EstimateBuffer(b.estimateA))
+            .writeTo(rl_multiply::OutputBuffer(b.estimateA));
         estimate = b.estimateA;
     }
     return estimate;
@@ -101,12 +134,19 @@ Rgba solveCircular(PostState& s, Size size, const Scratch& b, Plane<Format::word
     update.validSize = size;
     update.radius = radius;
     for (int i = 0; i < iterations; ++i) {
-        s.passes.compute(size, divide, rl_iterate0::SourceBuffer(estimate),
-                         rl_iterate0::OriginalBuffer(b.original), rl_iterate0::KernelWeights(weights),
-                         rl_iterate0::OutputBuffer(b.ratio));
+        auto divideProgram = s.passes.useProgram<rl_iterate0>(size);
+        divideProgram.setVars(divide);
+        divideProgram
+            .bindInputs(rl_iterate0::SourceBuffer(estimate), rl_iterate0::OriginalBuffer(b.original),
+                        rl_iterate0::KernelWeights(weights))
+            .writeTo(rl_iterate0::OutputBuffer(b.ratio));
         auto next = estimate.tensor == b.estimateA.tensor ? b.estimateB : b.estimateA;
-        s.passes.compute(size, update, rl_iterate1::SourceBuffer(b.ratio), rl_iterate1::EstimateBuffer(estimate),
-                         rl_iterate1::KernelWeights(weights), rl_iterate1::OutputBuffer(next));
+        auto updateProgram = s.passes.useProgram<rl_iterate1>(size);
+        updateProgram.setVars(update);
+        updateProgram
+            .bindInputs(rl_iterate1::SourceBuffer(b.ratio), rl_iterate1::EstimateBuffer(estimate),
+                        rl_iterate1::KernelWeights(weights))
+            .writeTo(rl_iterate1::OutputBuffer(next));
         estimate = next;
     }
     return estimate;
@@ -136,7 +176,9 @@ void renderBands(PostState& s, const Gaussian& g, const settings::DeconvolutionS
         typename Init::Parameters init;
         init.originY = origin;
         init.validSize = valid;
-        s.passes.compute(grid, init, Init::InputBuffer(s.rgb), Init::OutputBuffer(b.original));
+        auto initProgram = s.passes.useProgram<Init>(grid);
+        initProgram.setVars(init);
+        initProgram.bindInputs(Init::InputBuffer(s.rgb)).writeTo(Init::OutputBuffer(b.original));
         Rgba estimate;
         if constexpr (packed)
             estimate = solvePacked(s, valid, grid, b, g, iterations);
@@ -149,10 +191,14 @@ void renderBands(PostState& s, const Gaussian& g, const settings::DeconvolutionS
             mask.contrastRatio = t.contrastRatio;
             mask.noiseModel = {s.settings.noiseS, s.settings.noiseO};
             mask.clipLevel = s.rawClipLevel;
-            s.passes.compute(grid, mask, Mask::InputBuffer(s.rgb), Mask::OutputBuffer(b.original));
+            auto maskProgram = s.passes.useProgram<Mask>(grid);
+            maskProgram.setVars(mask);
+            maskProgram.bindInputs(Mask::InputBuffer(s.rgb)).writeTo(Mask::OutputBuffer(b.original));
             typename Smooth::Parameters smooth;
             smooth.validSize = valid;
-            s.passes.compute(grid, smooth, Smooth::MaskBuffer(b.original), Smooth::OutputBuffer(b.ratio));
+            auto smoothProgram = s.passes.useProgram<Smooth>(grid);
+            smoothProgram.setVars(smooth);
+            smoothProgram.bindInputs(Smooth::MaskBuffer(b.original)).writeTo(Smooth::OutputBuffer(b.ratio));
         }
         typename Finish::Parameters finish;
         finish.validSize = valid;
@@ -162,9 +208,12 @@ void renderBands(PostState& s, const Gaussian& g, const settings::DeconvolutionS
         finish.amount = strength;
         finish.useMask = maskNeeded;
         finish.clipLevel = s.rawClipLevel;
-        s.passes.compute({s.image.x, rows}, finish, Finish::InputBuffer(s.rgb), Finish::EstimateBuffer(estimate),
-                         Finish::MaskBuffer(b.ratio), Finish::LocalMaskBuffer(b.original),
-                         Finish::OutputBuffer(output));
+        auto finishProgram = s.passes.useProgram<Finish>({s.image.x, rows});
+        finishProgram.setVars(finish);
+        finishProgram
+            .bindInputs(Finish::InputBuffer(s.rgb), Finish::EstimateBuffer(estimate), Finish::MaskBuffer(b.ratio),
+                        Finish::LocalMaskBuffer(b.original))
+            .writeTo(Finish::OutputBuffer(output));
     }
     s.rgb = output;
 }
@@ -178,3 +227,4 @@ void DeconvolutionSharpening::run(PostState& s) {
         renderBands<false>(s, kernel, tuning_, strength_);
 }
 } // namespace photon::post
+#endif // PHOTON_DISCOVER_TUNABLES

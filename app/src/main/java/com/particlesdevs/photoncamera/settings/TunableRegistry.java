@@ -21,6 +21,7 @@ public final class TunableRegistry {
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.Bayer2Float.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.LocalLaplacian2.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.Initial.class,
+        com.particlesdevs.photoncamera.processing.opengl.postpipeline.ModernInitial.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.LinearExposure.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.HeadroomRender.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.Amaze.class,

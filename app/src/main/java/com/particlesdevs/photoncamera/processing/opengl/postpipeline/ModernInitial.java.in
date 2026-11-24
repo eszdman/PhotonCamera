@@ -30,13 +30,7 @@ public class ModernInitial extends Node {
         super("", "ModernInitial");
     }
 
-    @Tunable(title = "Highlight Range", category = "Color & Tone", min = 1.0f, max = 4.0f, defaultValue = 1.0f,
-            description = "Reinhard white point scale over the lens-shading gain map; higher = later highlight rolloff")
-    float highlightRange = 1.0f;
-
-    @Tunable(title = "Base Contrast", category = "Color & Tone", min = 0.0f, max = 1.0f, defaultValue = 0.0f,
-            description = "Extra S-curve on top of the contrast slider; 0 (default) keeps the raw-editor linear match")
-    float baseContrast = 0.0f;
+@FIELDS@
 
     GLTexture HSVTexture;
     GLTexture LookupTexture;

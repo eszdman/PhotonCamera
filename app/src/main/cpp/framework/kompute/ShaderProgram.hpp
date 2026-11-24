@@ -15,9 +15,9 @@ class BoundProgram {
     BoundProgram(Recorder recorder, const typename Shader::Parameters& vars, Inputs... inputs)
         : recorder_(recorder), vars_(vars), inputs_(std::move(inputs)...) {}
 
-    template <class Output> void writeTo(const Output& output) const {
+    template <class... Outputs> void writeTo(const Outputs&... outputs) const {
         std::apply([&](const auto&... inputs) {
-            recorder_.template record<Shader>(vars_, output, inputs...);
+            recorder_.template record<Shader>(vars_, std::tie(outputs...), inputs...);
         }, inputs_);
     }
 

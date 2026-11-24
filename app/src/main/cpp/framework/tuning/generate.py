@@ -95,6 +95,8 @@ class Field:
     step: float
     choices: list
     labels: list
+    enumerators: list
+    png_sizes: tuple = ()
     default: float = 0
 
 
@@ -132,26 +134,33 @@ def discover(clang, source_file, allow_empty=False):
         if name.lower() in keys:
             raise ValueError(f"{name}: duplicate case-insensitive preference key")
         keys.add(name.lower())
-        if len(args) < 2:
-            raise ValueError(f"{name}: expected category and title")
-        category, title, *bounds = args
-        description = bounds.pop(0) if bounds and isinstance(bounds[0], str) else ""
-        if not all(isinstance(s, str) for s in [category, title]):
-            raise ValueError(f"{name}: expected category and title strings")
+        category, title, description, *bounds = args
+        if not all(isinstance(s, str) for s in (category, title, description)):
+            raise ValueError(f"{name}: expected category and title strings and an optional description")
         kind = node["type"].get("desugaredQualType", node["type"]["qualType"]).replace("(anonymous namespace)::", "")
         local_type = group.rpartition("::")[0] + "::" + kind
         if local_type in decls:
             kind = local_type
         if group + "::" + kind in decls:
             kind = group + "::" + kind
-        choices, labels = [], []
+        choices, labels, enumerators = [], [], []
+        if kind == "photon::tuning::FilePath":
+            if any(type(size) != int or size <= 0 for size in bounds):
+                raise ValueError(f"{name}: expected positive PNG dimensions")
+            fields.append(Field(name, kind, category, title, description, 0, 0, 0,
+                                [], [], [], tuple(bounds)))
+            continue
         if kind in decls and decls[kind]["kind"] == "EnumDecl":
             entries = children(decls[kind], "EnumConstantDecl")
             if not entries:
                 raise ValueError(f"{name}: a choice needs at least one enumerator")
             for index, entry in enumerate(entries):
                 choice = entry["name"]
-                choices.append(choice)
+                enumerators.append(choice)
+                stored, = metadata(entry, "value") or [choice]
+                if not isinstance(stored, str) or not stored or stored in choices:
+                    raise ValueError(f"{name}: invalid or duplicate choice value")
+                choices.append(stored)
                 label = metadata(entry, "label")
                 labels.append(label[0] if label else choice)
                 probe.append(f'static_assert(static_cast<int>(::{kind}::{choice}) == {index}, '
@@ -175,20 +184,21 @@ def discover(clang, source_file, allow_empty=False):
         # Have the compiler evaluate the initializer, including constexpr expressions.
         # Extract its IEEE bits rather than Clang's rounded diagnostic float text.
         probe.append(f'static constexpr double value_{name} = static_cast<double>(Group{{}}.{name});')
-        field = Field(name, kind, category, title, description, low, high, step, choices, labels)
+        field = Field(name, kind, category, title, description, low, high, step, choices, labels, enumerators)
         probe.append(check_default("Group", field))
         fields.append(field)
     if not fields:
         raise ValueError(f"{group}: no annotated fields")
     probe += ["}; }", "namespace photon_tuning_defaults {", f"using S = ::photon::tuning::Schema<::{group}>;"]
-    for field in fields:
+    numeric_fields = [field for field in fields if field.kind != "photon::tuning::FilePath"]
+    for field in numeric_fields:
         probe.append(f'[[clang::annotate("value", __builtin_bit_cast(unsigned long long, S::value_{field.name}))]] '
                      f'extern int {field.name};')
     probe.append("}")
     evaluated = parse(clang, "\n".join(probe), "photon_tuning_defaults")
     values = {v["name"]: int(children(v, "AnnotateAttr")[0]["inner"][0]["value"])
               for v in children(evaluated, "VarDecl") if children(v, "AnnotateAttr")}
-    for field in fields:
+    for field in numeric_fields:
         field.default = struct.unpack(">d", values[field.name].to_bytes(8, "big"))[0]
     return group, java_name, fields
 
@@ -198,10 +208,17 @@ def java_number(value):
 
 
 def java_source(template, group, fields, tag):
+    source = template.read_text()
     declarations, packed = [], [f"            {tag}L,"]
     for f in fields:
         meta = [f"{k} = {json.dumps(getattr(f, k))}" for k in ("title", "category", "description")]
         value = f.name
+        if f.kind == "photon::tuning::FilePath":
+            if "@WIRE@" in source:
+                raise ValueError("File preferences require a named post reader")
+            meta.append("allowedPngSizes = {" + ", ".join(map(str, f.png_sizes)) + "}")
+            declarations.append("    @Tunable(" + ", ".join(meta) + f")\n    public java.io.File {f.name};")
+            continue
         if f.choices:
             kind = "String"
             options = ", ".join(map(json.dumps, f.choices))
@@ -220,7 +237,7 @@ def java_source(template, group, fields, tag):
                 initial = str(int(f.default))
         declarations.append("    @Tunable(" + ", ".join(meta) + f")\n    public {kind} {f.name} = {initial};")
         packed.append(f"            {value},")
-    return (template.read_text().replace("@GROUP@", group).replace("@FIELDS@", "\n\n".join(declarations))
+    return (source.replace("@GROUP@", group).replace("@FIELDS@", "\n\n".join(declarations))
             .replace("@WIRE@", "\n".join(packed)))
 
 
@@ -228,12 +245,21 @@ def binding_checks(fields):
     lines = []
     # Cross-compilation can see different platform constants than discovery.
     # Verify the target compiler agrees with the contract used by Java.
+    has_file = any(f.kind == "photon::tuning::FilePath" for f in fields)
     for f in fields:
         lines.append(f'    static_assert(std::is_same_v<decltype(Group::{f.name}), {f.kind}>, '
                      f'"{f.name}: binding type mismatch");')
-        lines.append(f'    static_assert(static_cast<double>(Group{{}}.{f.name}) == {f.default!r}, '
-                     f'"{f.name}: binding default mismatch");')
-        for index, choice in enumerate(f.choices):
+        if f.kind == "photon::tuning::FilePath":
+            continue
+        if has_file:
+            # std::string makes the group non-literal in C++17. The post reader
+            # receives a freshly default-constructed group before applying preferences.
+            lines.append(f'    if (static_cast<double>(obj.{f.name}) != {f.default!r}) '
+                         f'throw std::logic_error("{f.name}: binding default mismatch");')
+        else:
+            lines.append(f'    static_assert(static_cast<double>(Group{{}}.{f.name}) == {f.default!r}, '
+                         f'"{f.name}: binding default mismatch");')
+        for index, choice in enumerate(f.enumerators):
             lines.append(f'    static_assert(static_cast<int>(::{f.kind}::{choice}) == {index}, '
                          f'"{f.name}: binding choice mismatch");')
     return lines
@@ -252,6 +278,8 @@ def post_reader(group, java_name, fields):
 
 
 def cpp_source(group, fields, tag):
+    if any(f.kind == "photon::tuning::FilePath" for f in fields):
+        raise ValueError("File preferences require a named post reader")
     lines = ["// Generated from annotated C++ members.", "#pragma once", "namespace photon::tuning {",
              f"template<> struct Schema<::{group}> {{", f"    static constexpr double tag = {tag}.0;",
              f"    static constexpr std::size_t packedSize = {len(fields) + 1};",
