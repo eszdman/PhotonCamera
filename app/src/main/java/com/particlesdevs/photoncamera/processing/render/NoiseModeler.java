@@ -102,9 +102,9 @@ public class NoiseModeler {
         computeStackingNoiseModel(FrameNumberSelector.frameCount);
     }
     public void computeStackingNoiseModel(int FrameCnt){
-        computeModel[0] = new Pair<>(adaptiveMpy * baseModel[0].first/ (FrameCnt*0.9),adaptiveMpy * baseModel[0].second/ (FrameCnt*0.9));
-        computeModel[1] = new Pair<>(adaptiveMpy * baseModel[1].first/ (FrameCnt*0.9),adaptiveMpy * baseModel[1].second/ (FrameCnt*0.9));
-        computeModel[2] = new Pair<>(adaptiveMpy * baseModel[2].first/ (FrameCnt*0.9),adaptiveMpy * baseModel[2].second/ (FrameCnt*0.9));
+        computeModel[0] = new Pair<>(adaptiveMpy * baseModel[0].first/ (FrameCnt),adaptiveMpy * baseModel[0].second/ (FrameCnt));
+        computeModel[1] = new Pair<>(adaptiveMpy * baseModel[1].first/ (FrameCnt),adaptiveMpy * baseModel[1].second/ (FrameCnt));
+        computeModel[2] = new Pair<>(adaptiveMpy * baseModel[2].first/ (FrameCnt),adaptiveMpy * baseModel[2].second/ (FrameCnt));
     }
     private double computeNoiseModelS(double Sensitivity,Pair<Double,Double> sGenerator) {
         double returning = sGenerator.first * Sensitivity + sGenerator.second;
