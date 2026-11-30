@@ -14,8 +14,28 @@ import java.nio.file.Path;
 public final class UltraHdrHeicEncoder {
 
     private static final String TAG = "UltraHdrHeicEncoder";
+    /** QTI still HEIC encoder input padding grid. */
+    private static final int HEIC_GRID = 512;
+    /** Platform release with the HEIC Ultra HDR/tmap gain-map stack. */
+    private static final int MIN_API_10BIT_GAINMAP = 36;
 
     private UltraHdrHeicEncoder() {}
+
+    /**
+     * True when an exact-size Main10 base can carry a visible HEIF gain map.
+     * The QTI encoder pads non-grid frames and adds a clap; some Android HEIF
+     * readers then report Ultra HDR but never apply the boost. Keep 10-bit
+     * only for grid-exact sizes on API 36+.
+     */
+    static boolean tenBitBaseKeepsGainMap(int width, int height, int api) {
+        return width > 0 && height > 0
+                && width % HEIC_GRID == 0 && height % HEIC_GRID == 0
+                && api >= MIN_API_10BIT_GAINMAP;
+    }
+
+    static boolean tenBitBaseKeepsGainMap(int width, int height) {
+        return tenBitBaseKeepsGainMap(width, height, Build.VERSION.SDK_INT);
+    }
 
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif) throws Exception {
