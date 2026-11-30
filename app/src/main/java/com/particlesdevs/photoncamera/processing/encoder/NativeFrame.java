@@ -89,8 +89,8 @@ public final class NativeFrame implements AutoCloseable {
             // file as Ultra HDR but never apply the boost. Keep a Main10 base
             // only for exact-grid sizes on platform releases with the HEIC
             // gain-map/tmap support; otherwise encode the base 8-bit.
-            boolean main10 = tenBit && width % 512 == 0 && height % 512 == 0
-                    && Build.VERSION.SDK_INT >= 36;
+            boolean main10 = tenBit
+                    && UltraHdrHeicEncoder.tenBitBaseKeepsGainMap(width, height);
             if (tenBit && !main10) {
                 Log.d(TAG, "10-bit Ultra HDR base " + width + "x" + height
                         + " downgraded to 8-bit to keep the gain map visible");
