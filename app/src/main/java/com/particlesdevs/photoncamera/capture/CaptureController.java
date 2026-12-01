@@ -315,6 +315,15 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     )
     public int captureSessionFpsQuadBayer = 0;
 
+    @SensorConfig(
+            title = "ADRC",
+            description = "Disable Qualcomm ADRC for this sensor. Camera default leaves the request untouched",
+            entries = {"Camera default", "ADRC disabled"},
+            entryValues = {"0", "1"},
+            defaultValue = 0
+    )
+    public int adrcDisabled = 0;
+
     private static int mTargetFormat = RAW_FORMAT;
     private ManualModeConsole manualModeConsole;
     private final ParamController paramController;
@@ -3073,7 +3082,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                         resetPreviewAEMode();
                         applyAeMeteringRegions(mPreviewRequestBuilder);
                         Camera2ApiAutoFix.applyPrev(mPreviewRequestBuilder);
-                        VendorTagUtils.builderSessionApply(mPreviewRequestBuilder, false, useMaximumResolutionKey, getTunablePhysicalId());
+                        VendorTagUtils.builderSessionApply(mPreviewRequestBuilder, false, useMaximumResolutionKey,
+                                getTunablePhysicalId(), adrcDisabled != 0);
                         // Video-only tunable keys: global list, applied in VIDEO mode only
                         // (preview + recording share this repeating builder).
                         // HDR recordings get the HDR list, everything else the
@@ -4479,7 +4489,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             } else {
                 applyAeMeteringRegions(captureBuilder);
             }
-            VendorTagUtils.builderSessionApply(captureBuilder, true, useMaximumResolutionKey, physicalID);
+            VendorTagUtils.builderSessionApply(captureBuilder, true, useMaximumResolutionKey,
+                    physicalID, adrcDisabled != 0);
             applyIszIfActive(captureBuilder, physicalID);
             try {
                 captureBuilder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON);
