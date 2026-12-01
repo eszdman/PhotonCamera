@@ -242,7 +242,19 @@ public class VendorTagUtils {
     }
 
     @SuppressLint({"NewApi", "LocalSuppress"})
-    public static void builderSessionApply(CaptureRequest.Builder builder, boolean burst, boolean useMaximumResolutionKey, String physicalId) {
+    public static void builderSessionApply(CaptureRequest.Builder builder, boolean burst,
+            boolean useMaximumResolutionKey, String physicalId) {
+        builderSessionApply(builder, burst, useMaximumResolutionKey, physicalId, false);
+    }
+
+    /**
+     * Applies the common request keys, optionally disabling Qualcomm ADRC for
+     * the active physical sensor. The four-argument overload above keeps the
+     * camera default untouched for every existing caller.
+     */
+    @SuppressLint({"NewApi", "LocalSuppress"})
+    public static void builderSessionApply(CaptureRequest.Builder builder, boolean burst,
+            boolean useMaximumResolutionKey, String physicalId, boolean adrcDisabled) {
         try {
             byte enable = 1;
              var clientName = new CaptureRequest.Key<>("com.xiaomi.sessionparams.clientName", String.class);
@@ -271,10 +283,51 @@ public class VendorTagUtils {
         } catch (Exception e){
             Log.w(TAG, "Error applying vendor tags to CaptureRequest.Builder", e);
         }
+        applyAdrc(builder, adrcDisabled);
         if(useMaximumResolutionKey) {
             builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
         }
         TunableKeyManager.applyTunableKeys(builder, physicalId);
+    }
+
+    /**
+     * Qualcomm ADRC is disabled per request with one of two vendor keys,
+     * depending on the HAL. Only add the tag when the sensor configuration
+     * asks for it; when the setting is turned back off, clear a value left on
+     * the persistent preview builder. Default requests are untouched.
+     */
+    private static void applyAdrc(CaptureRequest.Builder builder, boolean disabled) {
+        CaptureRequest.Key<Byte> key = new CaptureRequest.Key<>(
+                "org.codeaurora.qcamera3.adrc.disable", Byte.class);
+        if (!isSupported(builder, key)) {
+            key = new CaptureRequest.Key<>(
+                    "com.qti.stats.internal.perFrame.disableADRC", Byte.class);
+            if (!isSupported(builder, key)) {
+                return;
+            }
+        }
+        applyBooleanTag(builder, key, disabled);
+        CaptureRequest.Key<Byte> sinkKey = new CaptureRequest.Key<>(
+                "org.quic.camera.pipelineControl.isDisableSinkNoBuffer", Byte.class);
+        if (isSupported(builder, sinkKey)) {
+            applyBooleanTag(builder, sinkKey, disabled);
+        }
+    }
+
+    private static void applyBooleanTag(CaptureRequest.Builder builder,
+                                        CaptureRequest.Key<Byte> key, boolean disable) {
+        try {
+            Object current = builder.get(key);
+            if (disable) {
+                builder.set(key, (byte) 1);
+                Log.d(TAG, "ADRC disabled via " + key.getName());
+            } else if (current instanceof Byte && ((Byte) current) != 0) {
+                builder.set(key, (byte) 0);
+                Log.d(TAG, "ADRC re-enabled via " + key.getName());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to set " + key.getName(), e);
+        }
     }
 
     /**
