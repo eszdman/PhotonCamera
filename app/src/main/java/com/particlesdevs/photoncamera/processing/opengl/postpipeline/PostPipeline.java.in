@@ -1484,18 +1484,13 @@ public class PostPipeline extends GLBasePipeline {
                 break;
             }
             default: {
-                if (PhotonCamera.getSettings().hdrxNR) {
-                }
-
-                if (mSettings.alignAlgorithm != 2) {
-                    switch (demosaicingMethod) {
-                        case 0:
-                            add(new Demosaic());
-                            break;
-                        default:
-                            add(new Amaze());
-                            break;
-                    }
+                switch (demosaicingMethod) {
+                    case 0:
+                        add(new Demosaic());
+                        break;
+                    default:
+                        add(new Amaze());
+                        break;
                 }
                 if (PhotonCamera.getSettings().hdrxNR) {
                     add(new ESD3D2(true));

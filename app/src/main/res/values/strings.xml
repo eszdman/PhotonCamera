@@ -73,7 +73,6 @@
     <string name="import_settings">Import Settings</string>
     <string name="pref_show_grid_title">Show Grid</string>
     <string name="cfa">Bayer Filter Pattern</string>
-    <string name="align_method">Align Method</string>
     <string name="color_method">Color Method</string>
     <string name="focus_peaking">Focus Peaking</string>
     <string name="focus_peaking_auto">Auto</string>

@@ -50,7 +50,6 @@
     <string name="import_settings">Імпортувати налаштування</string>
     <string name="pref_show_grid_title">Показати сітку</string>
     <string name="cfa">Фільтр Байєра</string>
-    <string name="align_method">Метод вирівнювання</string>
     <string name="pref_save_per_lens_string">Налаштування окремого об’єктива</string>
     <string name="compressor">Компресор</string>
     <string name="about">Про нас</string>

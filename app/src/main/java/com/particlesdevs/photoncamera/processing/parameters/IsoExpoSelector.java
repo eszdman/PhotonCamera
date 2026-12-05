@@ -84,20 +84,6 @@ public class IsoExpoSelector {
             //if(step%3 == 2) mpy = 1.1;
             //mpy = mpy*1.5;
         } else {
-             /*else if(PhotonCamera.getSettings().alignAlgorithm == 1){
-                if(step%3 == 1) {
-                    pair.curlayer = ExpoPair.exposureLayer.High;
-                    mpy = 1.0/1.5;
-                }
-                if(step%3 == 2) {
-                    pair.curlayer = ExpoPair.exposureLayer.Normal;
-                    mpy = 1.0;
-                }
-                if(step%3 == 0) {
-                    pair.curlayer = ExpoPair.exposureLayer.Low;
-                    mpy = 1.5;
-                }
-            }*/
             mpy1 = 3000.0;
         }
         if(PhotonCamera.getSettings().selectedMode == CameraMode.RAWVIDEO){

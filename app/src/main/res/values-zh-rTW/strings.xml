@@ -50,7 +50,6 @@
     <string name="import_settings">匯入設定</string>
     <string name="pref_show_grid_title">顯示網格</string>
     <string name="cfa">拜爾濾色鏡</string>
-    <string name="align_method">對齊方式</string>
     <string name="pref_save_per_lens_string">每個鏡頭設定</string>
     <string name="compressor">Compressor</string>
     <string name="about">關於</string>

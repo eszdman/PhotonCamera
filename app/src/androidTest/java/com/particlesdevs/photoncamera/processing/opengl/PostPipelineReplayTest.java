@@ -122,7 +122,6 @@ public class PostPipelineReplayTest {
         p.noiseModeler.computeModel = new Pair[]{noise, noise, noise};
         Settings settings = PhotonCamera.getSettings();
         settings.hdrxNR = true;
-        settings.alignAlgorithm = 1;
         settings.cfaPattern = p.cfaPattern;
         settings.noiseRstr = settings.contrastMpy = settings.shadows = 0;
         settings.saturation = 1;

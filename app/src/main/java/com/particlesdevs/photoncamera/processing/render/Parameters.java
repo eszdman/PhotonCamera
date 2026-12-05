@@ -785,7 +785,6 @@ public class Parameters {
                 "\n Noise Merging=" + FltFormat(PhotonCamera.getSettings().mergeStrength) +
                 "\n Shadows=" + FltFormat(PhotonCamera.getSettings().shadows) +
                 "\n Compressor=" + FltFormat(PhotonCamera.getSettings().compressor) +
-                "\n Align=" + PhotonCamera.getSettings().alignAlgorithm +
                 "\n Color=" + PhotonCamera.getSettings().colorMethod +
                 "\n PreviewFormat=" + PhotonCamera.getSettings().previewFormat +
                 "\n FocalL=" + FltFormat(focalLength) +

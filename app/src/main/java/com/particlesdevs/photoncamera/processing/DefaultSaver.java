@@ -66,7 +66,6 @@ public class DefaultSaver extends SaverImplementation {
                 }
             }*/
         hdrxProcessor.configure(
-                PhotonCamera.getSettings().alignAlgorithm,
                 PhotonCamera.getSettings().rawSaver,
                 PhotonCamera.getSettings().selectedMode
         );

@@ -50,7 +50,6 @@
     <string name="import_settings">导入设置</string>
     <string name="pref_show_grid_title">显示网格</string>
     <string name="cfa">拜尔滤色镜</string>
-    <string name="align_method">对齐方式</string>
     <string name="pref_save_per_lens_string">调整每个镜头的设置</string>
     <string name="compressor">Compressor</string>
     <string name="about">关于</string>

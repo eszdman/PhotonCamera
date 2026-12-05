@@ -62,7 +62,6 @@
     <string name="pref_sharpness_seekbar_key" translatable="false">pref_sharpness_seekbar_key</string>
     <string name="pref_saturation_seekbar_key" translatable="false">pref_saturation_seekbar_key</string>
     <string name="pref_expocompensation_seekbar_key" translatable="false">pref_expocompensation_seekbar_key</string>
-    <string name="pref_align_method_key" translatable="false">pref_align_method_key</string>
     <string name="pref_color_method_key" translatable="false">pref_color_method_key</string>
     <string name="pref_peak_method_key" translatable="false">pref_peak_method_key</string>
     <string name="pref_horizon" translatable="false">pref_horizon</string>

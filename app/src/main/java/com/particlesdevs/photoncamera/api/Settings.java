@@ -40,7 +40,6 @@ public class Settings {
     public boolean remosaic;//TODO
     public boolean eisPhoto;
     public int fpsMode;
-    public int alignAlgorithm;
 
     public int colorMethod;
     public int focusPeak;
@@ -88,7 +87,6 @@ public class Settings {
         fpsMode = PreferenceKeys.getFpsMode();
         hdrxNR = PreferenceKeys.isHdrxNrOn();
         ultraHdr = PreferenceKeys.isUltraHdrOn();
-        alignAlgorithm = PreferenceKeys.getAlignMethodValue();
         colorMethod = PreferenceKeys.getColorMethodValue();
         focusPeak = PreferenceKeys.getFocusPeakValue();
         previewFormat = PreferenceKeys.getPreviewFormatValue();

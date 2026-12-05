@@ -60,8 +60,6 @@ public final class KernelNetPrep extends Node {
             if (pp.kernelParams != null || pp.kernelNetSingleThread != null) return;
             if (!basePipeline.mParameters.isCropped
                     || basePipeline.mParameters.fullRawSize == null) return;
-            // RGB layout carries no Bayer quads for the packed luma pass.
-            if (basePipeline.mSettings.alignAlgorithm == 2) return;
 
             Point rawSize = basePipeline.mParameters.rawSize;
             Point packed = new Point(rawSize.x / 2, rawSize.y / 2);

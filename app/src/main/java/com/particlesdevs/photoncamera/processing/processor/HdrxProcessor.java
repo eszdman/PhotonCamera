@@ -47,7 +47,6 @@ public class HdrxProcessor extends ProcessorBase {
     private HashMap<Long, Double> exposures;
     private int imageFormat;
     /* config */
-    private int alignAlgorithm;
     private int saveRAW;
     private CameraMode cameraMode;
     private ArrayList<GyroBurst> BurstShakiness;
@@ -57,8 +56,7 @@ public class HdrxProcessor extends ProcessorBase {
         super(processingEventsListener);
     }
 
-    public void configure(int alignAlgorithm, int saveRAW, CameraMode cameraMode) {
-        this.alignAlgorithm = alignAlgorithm;
+    public void configure(int saveRAW, CameraMode cameraMode) {
         this.saveRAW = saveRAW;
         this.cameraMode = cameraMode;
     }
@@ -442,7 +440,7 @@ public class HdrxProcessor extends ProcessorBase {
         PostPipeline pipeline = null;
         long postSetupNs, renderNs, gainMapNs = 0, overlayNs = 0;
         try {
-            if (ImageFormatConfig.savesRaw(saveMode) && alignAlgorithm != 2) {
+            if (ImageFormatConfig.savesRaw(saveMode)) {
                 // DNG carries uint16 raw counts: re-encode the fp16 merge back to
                 // the IncreasedWL scale (FAKE_WL, black 0) just for the save.
                 ByteBuffer dngOut = output;

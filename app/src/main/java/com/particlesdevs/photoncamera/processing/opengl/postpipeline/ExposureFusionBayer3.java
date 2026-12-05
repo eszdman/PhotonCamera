@@ -35,7 +35,6 @@ public class ExposureFusionBayer3 extends Node {
         //glProg.setDefine("STRHIGH",strHigh);
         glProg.setDefine("CURVE",true);
         glProg.setDefine("OVEREXPOSEMPY", 1.0f);
-        glProg.setDefine("RGBLAYOUT",basePipeline.mSettings.alignAlgorithm == 2);
         glProg.setDefine("COMPRESSOR", (float) basePipeline.mSettings.compressor);
         glProg.setDefine("UPPERLIM", overexposedUpperLimit);
         glProg.setDefine("GAMMAFACTOR", gammaFactor);
@@ -61,7 +60,6 @@ public class ExposureFusionBayer3 extends Node {
     GLTexture expose3(GLTexture in, float str){
         glProg.setDefine("DH","("+dehaze+")");
         glProg.setDefine("NEUTRALPOINT",basePipeline.mParameters.whitePoint);
-        glProg.setDefine("RGBLAYOUT",basePipeline.mSettings.alignAlgorithm == 2);
         glProg.setDefine("STRLOW",str);
         glProg.setDefine("STRHIGH",str);
         glProg.setDefine("OVEREXPOSEMPY", 1.0f);
