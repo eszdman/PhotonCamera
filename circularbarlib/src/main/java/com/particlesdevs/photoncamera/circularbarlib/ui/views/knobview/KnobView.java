@@ -24,15 +24,15 @@ import java.util.List;
  * The manual value wheel. Besides the ruler of the currently selected control
  * (drawn on the dome's arc, full size), it can also show the previously
  * selected control as a smaller ruler INSIDE it — same dome, same rotation
- * centre, scaled by {@link #INNER_WHEEL_SCALE} — so both controls stay
+ * centre and a radius fitted to the visible dome — so both controls stay
  * adjustable at once. Touches are routed to a wheel by their radial distance
  * from the shared centre.
  */
 public class KnobView extends View {
     private static final String TAG = KnobView.class.getSimpleName();
     private static final boolean dolog = false;
-    /** Radius of the remembered (inner) ruler relative to the current one's. */
-    private static final float INNER_WHEEL_SCALE = 0.75f;
+    private static final float MIN_INNER_WHEEL_SCALE = 0.75f;
+    private float innerWheelScale = MIN_INNER_WHEEL_SCALE;
     private final Rect m_DashBounds;
     private final int m_DashLength;
     private final int m_DashPadding;
@@ -43,7 +43,7 @@ public class KnobView extends View {
     private double m_InitRadius;
     private boolean m_IsTouching;
     private float m_KnobItemsSelfRotation;
-    private PointF m_RotationCenter;
+    private final PointF m_RotationCenter;
     private RotationState m_RotationState;
     private final Wheel m_Primary = new Wheel();
     private Wheel m_Secondary;
@@ -122,7 +122,7 @@ public class KnobView extends View {
         }
         if (this.m_Secondary != null && this.m_Secondary.info != null) {
             canvas.save();
-            canvas.scale(INNER_WHEEL_SCALE, INNER_WHEEL_SCALE, this.m_RotationCenter.x, this.m_RotationCenter.y);
+            canvas.scale(innerWheelScale, innerWheelScale, this.m_RotationCenter.x, this.m_RotationCenter.y);
             drawWheel(canvas, this.m_Secondary);
             canvas.restore();
         }
@@ -203,14 +203,6 @@ public class KnobView extends View {
         return Math.atan2(x - this.m_RotationCenter.x, -(y - this.m_RotationCenter.y));
     }
 
-    private PointF evaluateRotationCenter() {
-        log("evaluateRotationCenter");
-        int width = getWidth();
-        int height = getHeight();
-        double fanEdge = Math.sqrt(Math.pow(((float) width) / 2.0f, 2.0d) + Math.pow(height, 2.0d));
-        return new PointF(((float) width) / 2.0f, (float) ((fanEdge / 2.0d) / (((double) height) / fanEdge)));
-    }
-
     public KnobItemInfo getCurrentKnobItem() {
         return this.m_Primary.value;
     }
@@ -269,7 +261,7 @@ public class KnobView extends View {
     }
 
     private boolean isTooCloseToCenter(float x, float y) {
-        return Math.sqrt(Math.pow(x - this.m_RotationCenter.x, 2.0d) + Math.pow(y - this.m_RotationCenter.y, 2.0d)) < 50.0d;
+        return Math.hypot(x - m_RotationCenter.x, y - m_RotationCenter.y) < 50.0d;
     }
 
     /**
@@ -284,9 +276,9 @@ public class KnobView extends View {
         if (this.m_Secondary == null || this.m_Secondary.info == null) {
             return this.m_Primary;
         }
-        double d = Math.sqrt(Math.pow(x - this.m_RotationCenter.x, 2.0d) + Math.pow(y - this.m_RotationCenter.y, 2.0d));
+        double d = Math.hypot(x - m_RotationCenter.x, y - m_RotationCenter.y);
         double outerR = effectiveItemRadius(this.m_Primary);
-        double innerR = INNER_WHEEL_SCALE * effectiveItemRadius(this.m_Secondary);
+        double innerR = innerWheelScale * effectiveItemRadius(this.m_Secondary);
         double boundary = (outerR + innerR) / 2.0;
         return d < boundary ? this.m_Secondary : this.m_Primary;
     }
@@ -298,7 +290,7 @@ public class KnobView extends View {
         }
         double sum = 0;
         for (KnobItemInfo item : wheel.items) {
-            sum += this.m_RotationCenter.y - (this.m_IconPadding + item.drawable.getBounds().height() / 2.0);
+            sum += m_RotationCenter.y - item.drawable.getBounds().exactCenterY();
         }
         return sum / wheel.items.size();
     }
@@ -414,16 +406,20 @@ public class KnobView extends View {
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-        long startTime = System.nanoTime();
-        log("insSizeChanged");
         super.onSizeChanged(w, h, oldw, oldh);
-        this.m_RotationCenter = evaluateRotationCenter();
+        if (w <= 0 || h <= 0) return;
+
+        float halfWidth = w / 2f;
+        float radius = (halfWidth * halfWidth + (float) h * h) / (2f * h);
+        m_RotationCenter.set(halfWidth, radius);
+        // A wide, shallow dome can have its centre far below the view. Limit the
+        // inset between the two arcs to half the visible height.
+        innerWheelScale = Math.max(MIN_INNER_WHEEL_SCALE, 1f - h / (2f * radius));
         updateDashBounds();
         updateKnobItemsBounds(this.m_Primary);
         if (this.m_Secondary != null) {
             updateKnobItemsBounds(this.m_Secondary);
         }
-        log("onSizeChangedTime:" + (System.nanoTime() - startTime) + "ns");
     }
 
     @Override

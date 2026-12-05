@@ -373,22 +373,7 @@ public class CameraFragment extends Fragment {
         edgeBlurController.setEnabled(PreferenceKeys.isBlurViewfinderEdgesOn());
         textureView.setRoundCorners(PreferenceKeys.isRoundEdgeOn());
         mSwipe.setZoomGestureListener(lensZoomBarController::onPinchGesture);
-        cameraFragmentViewModel.getCameraFragmentModel().addOnPropertyChangedCallback(
-                new Observable.OnPropertyChangedCallback() {
-                    @Override
-                    public void onPropertyChanged(Observable sender, int propertyId) {
-                        if (lensZoomBarController == null) return;
-                        CameraFragmentModel model = (CameraFragmentModel) sender;
-                        if (propertyId == BR._all || propertyId == BR.zoomRatio) {
-                            lensZoomBarController.onZoomChanged(model.getZoomRatio());
-                        }
-                        if (propertyId == BR._all || propertyId == BR.settingsBarVisibility) {
-                            lensZoomBarController.setSettingsHidden(model.isSettingsBarVisibility());
-                            applyManualDomeHeight();
-                            updateBackIntercept();
-                        }
-                    }
-                });
+        cameraFragmentViewModel.getCameraFragmentModel().addOnPropertyChangedCallback(cameraModelObserver);
         var gyro = PhotonCamera.getGyro();
         if ((mHorizonIndicatorView != null) && (gyro != null)) {
             mHorizonIndicatorView.updateDisplayRotation(getCameraFragmentViewModel().getCameraFragmentModel().getOrientation());
@@ -584,7 +569,7 @@ public class CameraFragment extends Fragment {
     private View manualKnobContainer;
     private KnobView manualKnobView;
     /** Applied manual wheel dome height in px, -1 until the first layout. */
-    private float manualDomeHeightPx = -1f;
+    private int manualDomeHeightPx = -1;
     /** Current translation applied to the lens cluster to offset layout jumps. */
     private float lensClusterOffset = Float.NaN;
 
@@ -707,14 +692,14 @@ public class CameraFragment extends Fragment {
     }
 
     /**
-     * Sizes the manual palette's wheel dome to ~1/3 of the preview area, so
+     * Sizes the manual palette's wheel dome to the available preview height, so
      * the disc is proportionally the same on every device and mode. The
      * palette's reserved dome zone, the wheel's container and the bubble
      * background all take the same height; the blur region and the
      * lens-cluster lift read them back.
      */
     private void applyManualDomeHeight() {
-        if (manualPanelBar == null || manualKnobContainer == null) {
+        if (getView() == null || manualPanelBar == null || manualKnobContainer == null) {
             return;
         }
         int previewHeight = cameraFragmentBinding.dummyReferenceView.getHeight();
@@ -731,18 +716,18 @@ public class CameraFragment extends Fragment {
                 previewHeight = visibleTop;
             }
         }
-        float domePx = Math.max(previewHeight / 5.75f,
-                getResources().getDimension(R.dimen.manual_dome_min_height));
-        if (Math.abs(domePx - manualDomeHeightPx) < 1f) {
+        int domePx = Math.max(Math.round(previewHeight / 5.75f),
+                getResources().getDimensionPixelSize(R.dimen.manual_dome_min_height));
+        if (domePx == manualDomeHeightPx) {
             return;
         }
         manualDomeHeightPx = domePx;
         ViewGroup.LayoutParams params = manualKnobContainer.getLayoutParams();
         if (params != null) {
-            params.height = (int) domePx;
+            params.height = domePx;
             manualKnobContainer.setLayoutParams(params);
         }
-        manualPanelBar.setPadding(manualPanelBar.getPaddingLeft(), (int) domePx,
+        manualPanelBar.setPadding(manualPanelBar.getPaddingLeft(), domePx,
                 manualPanelBar.getPaddingRight(), manualPanelBar.getPaddingBottom());
         if (manualPanelBar.getBackground() instanceof ManualPaletteBackground) {
             ((ManualPaletteBackground) manualPanelBar.getBackground()).setDomeHeightPx(domePx);
@@ -972,10 +957,31 @@ public class CameraFragment extends Fragment {
         cameraBackCallback.setEnabled(intercept);
     }
 
+    private final Observable.OnPropertyChangedCallback cameraModelObserver = new Observable.OnPropertyChangedCallback() {
+        @Override
+        public void onPropertyChanged(Observable sender, int propertyId) {
+            if (lensZoomBarController == null) return;
+            CameraFragmentModel model = (CameraFragmentModel) sender;
+            if (propertyId == BR._all || propertyId == BR.zoomRatio) {
+                lensZoomBarController.onZoomChanged(model.getZoomRatio());
+            }
+            if (propertyId == BR._all || propertyId == BR.settingsBarVisibility) {
+                lensZoomBarController.setSettingsHidden(model.isSettingsBarVisibility());
+                applyManualDomeHeight();
+                updateBackIntercept();
+            }
+        }
+    };
     private Observer manualPanelObserver;
 
     @Override
     public void onDestroyView() {
+        cameraFragmentViewModel.getCameraFragmentModel().removeOnPropertyChangedCallback(cameraModelObserver);
+        settingsBarEntryProvider.removeObserver(mCameraUIEventsListener);
+        if (manualModeConsole != null && manualPanelObserver != null) {
+            ((ManualModeConsoleImpl) manualModeConsole).getManualModeModel().deleteObserver(manualPanelObserver);
+            manualPanelObserver = null;
+        }
         if (textureView != null) {
             textureView.removeCallbacks(panelBlurTracker);
             textureView.setPanelBlur(null);
@@ -983,6 +989,7 @@ public class CameraFragment extends Fragment {
         if (getView() != null) {
             getView().getViewTreeObserver().removeOnPreDrawListener(lensOffsetCorrection);
         }
+        manualDomeHeightPx = -1;
         super.onDestroyView();
     }
 
@@ -1000,11 +1007,6 @@ public class CameraFragment extends Fragment {
                 taskResult.get(); //wait for all tasks to complete
             } catch (ExecutionException | InterruptedException ignored) {
             }
-        }
-        settingsBarEntryProvider.removeObserver(mCameraUIEventsListener);
-        if (manualModeConsole != null && manualPanelObserver != null) {
-            ((ManualModeConsoleImpl) manualModeConsole).getManualModeModel().deleteObserver(manualPanelObserver);
-            manualPanelObserver = null;
         }
         cameraFragmentBinding = null;
         mCameraUIView.destroy();
