@@ -2,6 +2,9 @@ package com.particlesdevs.photoncamera.gallery.views;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.PointF;
 import android.graphics.Rect;
 import android.util.AttributeSet;
@@ -18,6 +21,42 @@ import static com.particlesdevs.photoncamera.gallery.helper.Constants.DOUBLE_TAP
 public class CustomSSIV extends SubsamplingScaleImageView {
 
     private TouchCallBack touchCallBack;
+    private Bitmap loadingPreview;
+    private boolean drewLoadedImage;
+    private final Paint previewPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final RectF previewBounds = new RectF();
+
+    public void setLoadingPreview(@Nullable Bitmap preview) {
+        loadingPreview = preview;
+        invalidate();
+    }
+
+    @Nullable
+    public Bitmap getLoadingPreview() {
+        return loadingPreview;
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        // Keep the preview underneath the first full-image draw, including decoder switches.
+        if (loadingPreview != null && (!drewLoadedImage || !isImageLoaded())) {
+            int w = loadingPreview.getWidth();
+            int h = loadingPreview.getHeight();
+            float scale = Math.min((float) getWidth() / w, (float) getHeight() / h);
+            float left = (getWidth() - w * scale) / 2f;
+            float top = (getHeight() - h * scale) / 2f;
+            previewBounds.set(left, top, left + w * scale, top + h * scale);
+            canvas.drawBitmap(loadingPreview, null, previewBounds, previewPaint);
+        }
+        super.onDraw(canvas);
+        drewLoadedImage = isReady() && isImageLoaded();
+    }
+
+    @Override
+    protected void onImageLoaded() {
+        super.onImageLoaded();
+        drewLoadedImage = false;
+    }
 
     public CustomSSIV(Context context) {
         super(context);

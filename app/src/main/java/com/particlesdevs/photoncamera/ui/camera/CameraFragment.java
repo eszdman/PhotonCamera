@@ -96,6 +96,7 @@ import com.particlesdevs.photoncamera.control.Swipe;
 import com.particlesdevs.photoncamera.control.TouchFocus;
 import com.particlesdevs.photoncamera.databinding.CameraFragmentBinding;
 import com.particlesdevs.photoncamera.gallery.ui.GalleryActivity;
+import com.particlesdevs.photoncamera.gallery.helper.Constants;
 import com.particlesdevs.photoncamera.pro.SupportedDevice;
 import com.particlesdevs.photoncamera.processing.ProcessingEventsListener;
 import com.particlesdevs.photoncamera.processing.parameters.ColorTemperatureConverter;
@@ -202,6 +203,7 @@ public class CameraFragment extends Fragment {
      * clears it after unlock.
      */
     private boolean secureSession = false;
+    private boolean openingGallery;
 
     public CameraFragment() {
         Log.v(TAG, "fragment created");
@@ -536,7 +538,8 @@ public class CameraFragment extends Fragment {
         textureView.onPause();
         surfaceView.clear();
         if (mViewfinderHudView != null) mViewfinderHudView.clear();
-        captureController.closeCamera();
+        captureController.closeCamera(openingGallery);
+        openingGallery = false;
 //        stopBackgroundThread();
         cameraFragmentViewModel.onPause();
         mCameraUIEventsListener.onPause();
@@ -1549,9 +1552,13 @@ public class CameraFragment extends Fragment {
         Intent galleryIntent = new Intent(activity, GalleryActivity.class);
         // Create gallery bundle
         galleryIntent.putExtra("CameraFragment", true);
+        galleryIntent.putExtra(Constants.CAMERA_THUMB_URI,
+                cameraFragmentViewModel.getGalleryThumbUri());
+        galleryIntent.putExtra(Constants.CAMERA_THUMB_CAPTION, cameraFragmentViewModel.getGalleryThumbCaption());
         if (unlockedJustNow) {
             galleryIntent.putExtra(SecureCameraHelper.EXTRA_UNLOCKED_JUST_NOW, true);
         }
+        openingGallery = true;
         startActivity(galleryIntent, null);
     }
 

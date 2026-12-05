@@ -24,8 +24,6 @@ public class CustomBinding {
      */
     @BindingAdapter("bindHistogram")
     public static void updateHistogram(Histogram histogram, Histogram.HistogramModel model) {
-        // null clears the view: keeping the previous image's model would show
-        // a histogram belonging to a different photo.
         histogram.setHistogramModel(model);
     }
 

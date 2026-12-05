@@ -15,8 +15,14 @@ import com.bumptech.glide.request.target.CustomTarget;
 import com.bumptech.glide.request.transition.Transition;
 import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
 import com.particlesdevs.photoncamera.gallery.files.ImageFile;
+import com.particlesdevs.photoncamera.gallery.viewmodel.GalleryExif;
 import com.particlesdevs.photoncamera.ui.camera.CustomOrientationEventListener;
 import com.particlesdevs.photoncamera.ui.camera.model.CameraFragmentModel;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Class get used to update the Models binded to the ui
@@ -27,6 +33,11 @@ public class CameraFragmentViewModel extends AndroidViewModel {
     private static final String TAG = CameraFragmentViewModel.class.getSimpleName();
     //Model binded to the ui
     private final CameraFragmentModel cameraFragmentModel;
+    private Uri galleryThumbUri;
+    private String galleryThumbName;
+    private CompletableFuture<String> galleryThumbCaption;
+    private final ExecutorService thumbnailMetadata = Executors.newSingleThreadExecutor();
+    private final AtomicInteger thumbnailGeneration = new AtomicInteger();
     //listen to device orientation changes
     private CustomOrientationEventListener mCustomOrientationEventListener;
 
@@ -83,14 +94,24 @@ public class CameraFragmentViewModel extends AndroidViewModel {
         };
     }
     public void updateGalleryThumb(@Nullable Uri uri) {
+        int generation = thumbnailGeneration.incrementAndGet();
         Uri lastImageUri = uri;
+        String displayName = uri != null && "file".equals(uri.getScheme()) ? uri.getLastPathSegment() : null;
         if (lastImageUri == null) {
             ImageFile lastImage = GalleryFileOperations.fetchLatestImage(getApplication().getContentResolver());
             if (lastImage != null) {
                 lastImageUri = lastImage.getFileUri();
+                displayName = lastImage.getDisplayName();
             }
         }
         if (lastImageUri != null) {
+            Uri displayedUri = lastImageUri;
+            String name = displayName;
+            CompletableFuture<String> caption = CompletableFuture.supplyAsync(() -> {
+                if (name == null || thumbnailGeneration.get() != generation) return name;
+                GalleryExif exif = GalleryExif.read(getApplication().getContentResolver(), displayedUri, null);
+                return exif == null ? name : exif.caption(name);
+            }, thumbnailMetadata);
             Glide.with(getApplication())
                     .asBitmap()
                     .load(lastImageUri)
@@ -98,6 +119,10 @@ public class CameraFragmentViewModel extends AndroidViewModel {
                     .into(new CustomTarget<Bitmap>() {
                         @Override
                         public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> transition) {
+                            if (thumbnailGeneration.get() != generation) return;
+                            galleryThumbUri = displayedUri;
+                            galleryThumbName = name;
+                            galleryThumbCaption = caption;
                             cameraFragmentModel.setBitmap(resource);
                         }
 
@@ -115,7 +140,20 @@ public class CameraFragmentViewModel extends AndroidViewModel {
      * (history query after unlock, or explicit session-capture Uri while locked).
      */
     public void clearGalleryThumb() {
+        thumbnailGeneration.incrementAndGet();
+        galleryThumbUri = null;
+        galleryThumbName = null;
+        galleryThumbCaption = null;
         cameraFragmentModel.setBitmap(null);
+    }
+
+    public Uri getGalleryThumbUri() {
+        return galleryThumbUri;
+    }
+
+    @Nullable
+    public String getGalleryThumbCaption() {
+        return galleryThumbCaption == null ? null : galleryThumbCaption.getNow(galleryThumbName);
     }
 
     public void setScreenAspectRatio(float aspectRatio){
@@ -144,6 +182,8 @@ public class CameraFragmentViewModel extends AndroidViewModel {
 
     @Override
     protected void onCleared() {
+        thumbnailGeneration.incrementAndGet();
+        thumbnailMetadata.shutdownNow();
         super.onCleared();
     }
 }

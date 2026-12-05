@@ -21,15 +21,18 @@ public class ExifDialogModel extends BaseObservable {
     private String fnum;
     private String focal;
     private String file_size;
+    private String description;
     private String miniText;
     private Histogram.HistogramModel histogramModel;
 
+    @Bindable
     public String getMiniText() {
         return miniText;
     }
 
     public void setMiniText(String miniText) {
         this.miniText = miniText;
+        notifyPropertyChanged(BR.miniText);
     }
 
     public String getTitle() {
@@ -110,6 +113,14 @@ public class ExifDialogModel extends BaseObservable {
 
     public void setFocal(String focal) {
         this.focal = focal;
+    }
+
+    public String getDescription() {
+        return description;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
     }
 
     @Bindable

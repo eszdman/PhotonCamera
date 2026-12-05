@@ -63,19 +63,13 @@ public class GalleryActivity extends BaseActivity {
         }
 
         getDelegate().setLocalNightMode(PreferenceKeys.getThemeValue());
-        activityGalleryBinding = DataBindingUtil.setContentView(this, R.layout.activity_gallery);
         viewModel = new ViewModelProvider(this).get(GalleryViewModel.class);
-        
-        // Check if this is a VIEW or REVIEW intent from another app (like HedgeCam2)
         String action = intent.getAction();
-        if ((Intent.ACTION_VIEW.equals(action) || Constants.ACTION_REVIEW.equals(action)) 
-                && intent.getData() != null) {
-            handleExternalViewIntent(intent.getData());
-        } else {
-            // Normal gallery mode - show all media
-            viewModel.fetchAllMedia();
-            viewModel.setCurrentFolderImages(viewModel.getAllSelectedImageFolder().getValue());
-        }
+        boolean openExternalImage = (Intent.ACTION_VIEW.equals(action) || Constants.ACTION_REVIEW.equals(action))
+                && intent.getData() != null;
+        if (!openExternalImage) viewModel.loadInitialMedia();
+        activityGalleryBinding = DataBindingUtil.setContentView(this, R.layout.activity_gallery);
+        if (openExternalImage) handleExternalViewIntent(intent.getData());
     }
     
     /**

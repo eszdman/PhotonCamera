@@ -1,6 +1,8 @@
 package com.particlesdevs.photoncamera.gallery.viewmodel;
 
 import android.app.Application;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.annotation.NonNull;
 import androidx.lifecycle.AndroidViewModel;
@@ -8,19 +10,20 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
 import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
-import com.particlesdevs.photoncamera.gallery.files.ImageFile;
+import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
-import java.util.stream.Collectors;
+import java.util.Comparator;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class GalleryViewModel extends AndroidViewModel {
     private final MutableLiveData<GalleryItem> allSelectedImagesFolder = new MutableLiveData<>(GalleryItem.createEmpty());
     private final MutableLiveData<List<GalleryItem>> selectedDisplayFolders = new MutableLiveData<>(new ArrayList<>(0));
 
-    private final MutableLiveData<List<GalleryItem>> currentFolderImages = new MutableLiveData<>(new ArrayList<>(0));
+    private final MutableLiveData<List<GalleryItem>> currentFolderImages = new MutableLiveData<>();
     private final MutableLiveData<Boolean> updatePendingLiveData=new MutableLiveData<>(false);
 
 
@@ -36,24 +39,68 @@ public class GalleryViewModel extends AndroidViewModel {
         super(application);
     }
 
-    public void fetchAllMedia() {
-        List<GalleryItem> allFolders=GalleryFileOperations._fetchSelectedFolders(getApplication().getContentResolver()).stream().map((Function<GalleryFileOperations.ImagesFolder, GalleryItem>) imagesFolder -> {
-            GalleryItem folder = new GalleryItem(imagesFolder.getTopImage());
-            imagesFolder.getAllImageFiles().forEach(imageFile -> folder.getFiles().add(new GalleryItem(imageFile)));
-            folder.setDisplayName(imagesFolder.getFolderName());
-            return folder;
-        }).collect(Collectors.toList());
-        
-        ArrayList<ImageFile> all = (ArrayList<ImageFile>) GalleryFileOperations.extractAllSelectedImages();
-        if (!all.isEmpty()) {
-            GalleryItem ALL_Folder = new GalleryItem(all.get(0));
-            ALL_Folder.setDisplayName("ALL");
-            ALL_Folder.getFiles().addAll(all.stream().map(GalleryItem::new).collect(Collectors.toList()));
-            allSelectedImagesFolder.setValue(ALL_Folder);
+    private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean initialLoadStarted;
+    private int generation;
 
-            allFolders.add(0, ALL_Folder);
+    public void loadInitialMedia() {
+        if (initialLoadStarted) return;
+        initialLoadStarted = true;
+        int request = ++generation;
+        loader.execute(() -> {
+            List<GalleryItem> folders;
+            try {
+                folders = readFolders();
+            } catch (RuntimeException e) {
+                Log.e("GalleryViewModel", "Cannot load gallery folders", e);
+                folders = new ArrayList<>();
+            }
+            List<GalleryItem> result = folders;
+            main.post(() -> {
+                if (request != generation) return;
+                publishFolders(result);
+                setCurrentFolderImages(allSelectedImagesFolder.getValue());
+            });
+        });
+    }
+
+    public void fetchAllMedia() {
+        generation++;
+        publishFolders(readFolders());
+    }
+
+    private List<GalleryItem> readFolders() {
+        List<GalleryItem> folders = new ArrayList<>();
+        List<GalleryItem> images = new ArrayList<>();
+        for (GalleryFileOperations.ImagesFolder source :
+                GalleryFileOperations.fetchSelectedFolders(getApplication().getContentResolver())) {
+            GalleryItem folder = new GalleryItem(source.getTopImage());
+            folder.setDisplayName(source.getFolderName());
+            source.getAllImageFiles().forEach(file -> folder.getFiles().add(new GalleryItem(file)));
+            images.addAll(folder.getFiles());
+            folders.add(folder);
         }
-        selectedDisplayFolders.setValue(allFolders);
+        if (!images.isEmpty()) {
+            images.sort(Comparator.comparingLong((GalleryItem item) -> item.getFile().getLastModified()).reversed());
+            GalleryItem all = new GalleryItem(images.get(0).getFile());
+            all.setDisplayName("ALL");
+            // Selection in an individual folder is independent of selection in ALL.
+            images.forEach(item -> all.getFiles().add(new GalleryItem(item.getFile())));
+            folders.add(0, all);
+        }
+        return folders;
+    }
+
+    private void publishFolders(List<GalleryItem> folders) {
+        allSelectedImagesFolder.setValue(folders.isEmpty() ? GalleryItem.createEmpty() : folders.get(0));
+        selectedDisplayFolders.setValue(folders);
+    }
+
+    @Override
+    protected void onCleared() {
+        generation++;
+        loader.shutdownNow();
     }
 
     public LiveData<GalleryItem> getAllSelectedImageFolder() {

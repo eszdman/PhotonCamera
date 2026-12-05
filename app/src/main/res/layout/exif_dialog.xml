@@ -4,6 +4,9 @@
         xmlns:tools="http://schemas.android.com/tools">
 
     <data>
+        <import type="android.view.View"/>
+        <import type="android.text.TextUtils"/>
+        <variable name="descriptionExpanded" type="boolean"/>
 
         <variable
                 name="exifmodel"
@@ -161,26 +164,6 @@
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintTop_toBottomOf="@id/exif_container"
                 app:layout_constraintBottom_toTopOf="@id/file_info_container">
-            <com.google.android.material.progressindicator.CircularProgressIndicator
-                    android:id="@+id/histo_loading"
-                    style="@style/Widget.Material3.CircularProgressIndicator"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:indeterminate="true"
-                    android:visibility="invisible"
-                    tools:visibility="visible"
-                    app:trackThickness="3dp"
-                    app:indicatorColor="?attr/colorPrimary"
-                    app:trackColor="@color/cam_outline"
-                    android:layout_marginTop="3dp"
-                    android:layout_marginEnd="27dp"
-                    app:layout_constraintVertical_bias="0"
-                    app:layout_constraintHorizontal_bias="1"
-                    app:layout_constraintEnd_toEndOf="parent"
-                    app:layout_constraintStart_toStartOf="parent"
-                    app:layout_constraintBottom_toBottomOf="parent"
-                    app:layout_constraintTop_toTopOf="parent"/>
-
             <com.particlesdevs.photoncamera.gallery.views.Histogram
                     android:id="@+id/histogram_view"
                     android:layout_width="0dp"
@@ -205,7 +188,7 @@
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintTop_toBottomOf="@id/histogram_container"
-                app:layout_constraintBottom_toBottomOf="parent">
+                app:layout_constraintBottom_toTopOf="@id/exif_description_toggle">
 
             <TextView
                     android:id="@+id/value_res"
@@ -269,6 +252,52 @@
                     app:layout_constraintEnd_toEndOf="parent"/>
 
         </androidx.constraintlayout.widget.ConstraintLayout>
+
+        <ImageView
+                android:id="@+id/exif_description_toggle"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="@string/exif_show_description"
+                android:focusable="true"
+                android:padding="8dp"
+                android:visibility="@{TextUtils.isEmpty(exifmodel.description) ? View.GONE : View.VISIBLE}"
+                android:rotation="180"
+                android:scaleType="fitCenter"
+                app:layout_constraintBottom_toTopOf="@id/exif_description_scroll"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@id/file_info_container"
+                android:src="@drawable/chevron_up" />
+
+        <androidx.core.widget.NestedScrollView
+                android:id="@+id/exif_description_scroll"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_marginStart="20dp"
+                android:layout_marginEnd="20dp"
+                android:layout_marginBottom="4dp"
+                android:scrollbars="vertical"
+                android:visibility="@{descriptionExpanded &amp;&amp; !TextUtils.isEmpty(exifmodel.description) ? View.VISIBLE : View.GONE}"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintHeight_default="wrap"
+                app:layout_constraintHeight_max="@dimen/exif_description_max_height"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@id/exif_description_toggle"
+                tools:visibility="visible">
+
+            <TextView
+                    android:id="@+id/value_description"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:padding="5dp"
+                    android:text="@{exifmodel.description}"
+                    android:textColor="@color/cam_on_surface"
+                    android:textSize="13sp"
+                    tools:text="parameters:&#10;&#10; hasGainMap=true&#10; FrameCount=7&#10; CameraID=0" />
+        </androidx.core.widget.NestedScrollView>
     </androidx.constraintlayout.widget.ConstraintLayout>
 
     </androidx.constraintlayout.widget.ConstraintLayout>

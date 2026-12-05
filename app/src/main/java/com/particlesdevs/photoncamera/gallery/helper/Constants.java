@@ -7,6 +7,8 @@ public class Constants {
     public static final String IMAGE_POSITION_KEY = "imagePositon";
     public static final String IMAGE1_KEY = "image1";
     public static final String IMAGE2_KEY = "image2";
+    public static final String CAMERA_THUMB_URI = "cameraThumbUri";
+    public static final String CAMERA_THUMB_CAPTION = "cameraThumbCaption";
     public static final String EXTERNAL_URI_KEY = "externalUri";
     public static final int DOUBLE_TAP_ZOOM_DURATION_MS = 200;
 

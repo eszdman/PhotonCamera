@@ -1147,6 +1147,10 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      * Closes the current {@link CameraDevice}.
      */
     public void closeCamera() {
+        closeCamera(false);
+    }
+
+    public void closeCamera(boolean openingGallery) {
         mCameraOpening.set(false);
         isCameraResumed = false;
         cancelLogicalZoom();
@@ -1158,42 +1162,66 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         cycleStartRequestedMs = 0L;
         disconnectRecoveries.set(0);
         openToken.incrementAndGet();
+        boolean async = openingGallery && mState == STATE_PREVIEW && !isProcessing && !mIsRecordingVideo
+                && mCameraDevice != null && mCameraOpenCloseLock.tryAcquire();
+        if (!async) {
+            try {
+                mCameraOpenCloseLock.acquire();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+
+        // Detach this session before returning to the UI. A rapid reopen acquires the same
+        // permit on its worker and cannot reuse any of the handles being closed here.
+        boolean handedOff = false;
         try {
-            mCameraOpenCloseLock.acquire();
-            if (null != mCaptureSession) {
-                mCaptureSession.close();
-                mCaptureSession = null;
-            }
-            if (null != mCameraDevice) {
-                mCameraDevice.close();
-                mCameraDevice = null;
-            }
-            if (null != mImageReaderPreview) {
-                if (!isProcessing) {
-                    mImageReaderPreview.close();
-                    mImageReaderPreview = null;
-                }
-            }
-            if (null != mImageReaderRaw) {
-                if (!isProcessing) {
-                    mImageReaderRaw.close();
-                    mImageReaderRaw = null;
-                }
-            }
-            if (null != mMediaRecorder) {
-                mMediaRecorder.release();
-                mMediaRecorder = null;
-            }
-            if (surface != null) {
-                surface.release();
-                surface = null;
-            }
+            if (mIsRecordingVideo) finishVideoRecording(true);
+            CameraCaptureSession session = mCaptureSession;
+            CameraDevice device = mCameraDevice;
+            MediaRecorder recorder = mMediaRecorder;
+            Surface previewSurface = surface;
+            ImageReader preview = isProcessing ? null : mImageReaderPreview;
+            ImageReader raw = isProcessing ? null : mImageReaderRaw;
+            mCaptureSession = null;
+            mCameraDevice = null;
+            mMediaRecorder = null;
+            surface = null;
+            if (preview != null) mImageReaderPreview = null;
+            if (raw != null) mImageReaderRaw = null;
             mState = STATE_CLOSED;
-        } catch (InterruptedException e) {
-            Log.e(TAG, Log.getStackTraceString(e));
-            Thread.currentThread().interrupt();
+            Runnable release = () -> {
+                closeResource(session);
+                closeResource(device);
+                closeResource(preview);
+                closeResource(raw);
+                if (recorder != null) closeResource(recorder::release);
+                if (previewSurface != null) closeResource(previewSurface::release);
+            };
+            if (async) {
+                new Thread(() -> {
+                    try {
+                        release.run();
+                    } finally {
+                        mCameraOpenCloseLock.release();
+                    }
+                }, "CameraClose").start();
+                handedOff = true;
+            } else {
+                release.run();
+            }
         } finally {
-            mCameraOpenCloseLock.release();
+            if (!handedOff) mCameraOpenCloseLock.release();
+        }
+    }
+
+    private static void closeResource(AutoCloseable resource) {
+        if (resource == null) return;
+        try {
+            resource.close();
+        } catch (Exception e) {
+            Log.e(TAG, "Closing camera resource", e);
         }
     }
 

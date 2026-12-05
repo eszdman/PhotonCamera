@@ -1,6 +1,11 @@
 package com.particlesdevs.photoncamera.gallery.ui.fragments;
 
 import android.app.Activity;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.TimeInterpolator;
+import android.animation.ValueAnimator;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
@@ -18,10 +23,12 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.MimeTypeMap;
+import android.widget.ImageView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.view.OneShotPreDrawListener;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.particlesdevs.photoncamera.util.BlurSupport;
 import androidx.databinding.DataBindingUtil;
@@ -32,10 +39,15 @@ import androidx.navigation.Navigation;
 import androidx.navigation.fragment.NavHostFragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.transition.ChangeBounds;
+import androidx.transition.TransitionManager;
 import androidx.viewpager2.widget.ViewPager2;
 
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.RequestManager;
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView;
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.circularbarlib.util.Motion;
 import com.particlesdevs.photoncamera.databinding.FragmentGalleryImageViewerBinding;
 import com.particlesdevs.photoncamera.gallery.adapters.ImageAdapter;
 import com.particlesdevs.photoncamera.gallery.adapters.ImageGridAdapter;
@@ -70,6 +82,13 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private NavController navController;
     private FragmentGalleryImageViewerBinding fragmentGalleryImageViewerBinding;
     private boolean isExifVisible;
+    /** Whether the scrollable EXIF description inside the panel is expanded. */
+    private boolean isDescriptionExpanded;
+    /**
+     * Clock animating alongside the panel's bounds toggle so the backdrop
+     * snapshot can be recaptured while the panel grows or shrinks.
+     */
+    private ValueAnimator descriptionBlurClock;
     /** Blur radius applied to the EXIF panel backdrop, in dp. */
     private static final float EXIF_BLUR_RADIUS_DP = 32f;
     /** 40% dark scrim blended into the backdrop for text legibility. */
@@ -146,12 +165,20 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         }
         @Override public void onTouched(int id) {}
     };
+    private Uri launchPreviewUri;
+    private GalleryItem captionItem;
+    private RequestManager imageRequests;
     private int indexToDelete = -1;
     private GalleryViewModel viewModel;
     private ViewPager2.OnPageChangeCallback pageCallback;
-    // Deferred EXIF refresh after swipes: must be cancellable so it never
-    // fires on a detached fragment (requireContext() would throw).
-    private final Runnable exifUpdateRunnable = this::updateExif;
+    // Wait for a swipe to settle before starting histogram analysis.
+    private final Runnable histogramUpdate = () -> {
+        if (!isAdded() || !fragmentGalleryImageViewerBinding.getExifDialogVisible()) return;
+        int position = viewPager.getCurrentItem();
+        if (galleryItems != null && position < galleryItems.size() && !isCurrentArchive()) {
+            exifDialogViewModel.updateHistogramView((ImageFile) galleryItems.get(position).getFile());
+        }
+    };
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -188,11 +215,15 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     @Override
     public void onDestroyView() {
+        clearLaunchPreview();
         super.onDestroyView();
-        // The deferred EXIF runnable must not outlive the view: it touches
-        // requireContext() and would crash on a detached fragment.
         if (viewPager != null) {
-            viewPager.removeCallbacks(exifUpdateRunnable);
+            viewPager.removeCallbacks(histogramUpdate);
+        }
+        if (descriptionBlurClock != null) {
+            ValueAnimator clock = descriptionBlurClock;
+            descriptionBlurClock = null;
+            clock.cancel();
         }
         exifBlurHandler.removeCallbacks(exifBlurShowRunnable);
         exifBlurHandler.removeCallbacks(exifBlurSettleRunnable);
@@ -205,7 +236,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (viewPager != null && pageCallback != null) {
             viewPager.unregisterOnPageChangeCallback(pageCallback);
         }
-        if (adapter != null) adapter.clearPreviewCaches();
         getParentFragmentManager().beginTransaction().remove((Fragment) ImageViewerFragment.this).commitAllowingStateLoss();
         fragmentGalleryImageViewerBinding = null;
     }
@@ -227,7 +257,33 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                         scheduleExifBlurShow();
                     }
                 });
+        imageRequests = Glide.with(this);
+        if (!isCompareMode()) {
+            Intent intent = requireActivity().getIntent();
+            launchPreviewUri = androidx.core.content.IntentCompat.getParcelableExtra(intent, Constants.CAMERA_THUMB_URI, Uri.class);
+            String caption = intent.getStringExtra(Constants.CAMERA_THUMB_CAPTION);
+            intent.removeExtra(Constants.CAMERA_THUMB_URI);
+            intent.removeExtra(Constants.CAMERA_THUMB_CAPTION);
+            if (launchPreviewUri != null) {
+                exifDialogViewModel.getExifDataModel().setMiniText(caption);
+                fragmentGalleryImageViewerBinding.setMiniExifVisible(true);
+                fragmentGalleryImageViewerBinding.executePendingBindings();
+                ImageView preview = fragmentGalleryImageViewerBinding.launchPreview;
+                preview.setVisibility(View.VISIBLE);
+                // Reuse the camera button's active Glide resource while the folder scan runs.
+                imageRequests.asBitmap().load(launchPreviewUri).override(200).dontTransform()
+                        .onlyRetrieveFromCache(true).into(preview);
+            }
+        }
         viewModel.getCurrentFolderImages().observe(getViewLifecycleOwner(),this::initImageAdapter);
+    }
+
+    private void clearLaunchPreview() {
+        if (launchPreviewUri == null) return;
+        launchPreviewUri = null;
+        ImageView preview = fragmentGalleryImageViewerBinding.launchPreview;
+        preview.setVisibility(View.GONE);
+        imageRequests.clear(preview);
     }
 
     private void initImageAdapter(List<GalleryItem> galleryItems) {
@@ -235,13 +291,36 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             this.galleryItems = galleryItems;
             if (seek_position >= galleryItems.size()) seek_position = Math.max(0, galleryItems.size()-1);
             if (seek_position < 0) seek_position = 0;
+            if (launchPreviewUri != null) {
+                GalleryItem first = galleryItems.isEmpty() ? null : galleryItems.get(seek_position);
+                if (first == null || !(launchPreviewUri.equals(first.getFile().getFileUri())
+                        || ("file".equals(launchPreviewUri.getScheme())
+                        && launchPreviewUri.getPath().equals(first.getFile().getAbsolutePath())))) {
+                    clearLaunchPreview();
+                    exifDialogViewModel.getExifDataModel().setMiniText(null);
+                } else if (exifDialogViewModel.getExifDataModel().getMiniText() != null) {
+                    captionItem = first;
+                }
+            }
             adapter = new ImageAdapter(this.galleryItems);
-            adapter.setAppContext(requireContext().getApplicationContext());
+            adapter.setImageLoader(requireContext(), imageRequests);
             adapter.setImageViewClickListener(ImageViewerFragment.this::onImageViewClicked);
             adapter.setHdrStateListener(this);
             if (ssivListener != null) adapter.setSsivListener(ssivListener);
             adapter.setImageEventListener(new SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 @Override public void onReady() {
+                    if (launchPreviewUri != null) {
+                        CustomSSIV page = getCurrentSSIV();
+                        if (page != null && page.isReady()) {
+                            // Ready can fire before the first draw. Retire the camera thumbnail
+                            // on the following frame, after this page has painted over it.
+                            OneShotPreDrawListener.add(page, () -> page.postOnAnimation(() -> {
+                                if (launchPreviewUri != null && page == getCurrentSSIV() && page.isReady()) {
+                                    clearLaunchPreview();
+                                }
+                            }));
+                        }
+                    }
                     updateScaleText();
                     if (isCompareMode() && ssivListener != null) ssivListener.onImageReady();
                     // The image just became ready: (re)anchor the backdrop tracking
@@ -291,7 +370,9 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         fragmentGalleryImageViewerBinding.topControlsContainer.setOnGallery(this::onGalleryButtonClick);
         fragmentGalleryImageViewerBinding.topControlsContainer.setOnBack(this::onBack);
         fragmentGalleryImageViewerBinding.topControlsContainer.setOnQuickCompare(this::onQuickCompare);
-        fragmentGalleryImageViewerBinding.exifLayout.histogramView.setHistogramLoadingListener(this::isHistogramLoading);
+        fragmentGalleryImageViewerBinding.exifLayout.setDescriptionExpanded(isDescriptionExpanded);
+        updateDescriptionToggleUi();
+        fragmentGalleryImageViewerBinding.exifLayout.exifDescriptionToggle.setOnClickListener(this::onDescriptionToggleClicked);
         fragmentGalleryImageViewerBinding.setOnclickempty(this::onEmptyViewClicked);
     }
 
@@ -316,12 +397,15 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         try {
             RecyclerView rv = (RecyclerView) viewPager.getChildAt(0);
             if (rv != null) {
+                // A photo page must be opaque on its first draw over the launch thumbnail.
+                rv.setItemAnimator(null);
                 rv.setHasFixedSize(true);
                 rv.setItemViewCacheSize(1);
             }
         } catch (Exception ignored) {}
         pageCallback = new ViewPager2.OnPageChangeCallback() {
             @Override public void onPageSelected(int position) {
+                if (position != seek_position) clearLaunchPreview();
                 seek_position = position;
                 updateScaleText();
                 if (isCompareMode() && ssivListener != null) ssivListener.onPageSwitched();
@@ -330,10 +414,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 viewPager.setUserInputEnabled(true);
                 // Re-arm preview preload for the new window so neighbors remain instant.
                 if (adapter != null) adapter.preloadPreviews(position);
-                // Defer heavy Exif/Histogram off critical swipe jank (saves ~48ms).
-                // Re-post (not pile up) so only the settled page refreshes.
-                viewPager.removeCallbacks(exifUpdateRunnable);
-                viewPager.postDelayed(exifUpdateRunnable, 120);
+                updateExif(true);
             }
             @Override public void onPageScrollStateChanged(int state) {
                 if (state == ViewPager2.SCROLL_STATE_IDLE && deferredReleasePos != -1) {
@@ -385,7 +466,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             deferredReleasePos = -1;
         }
         // C: trim caches when backgrounded to drop baseline quickly on 4GB
-        if (adapter != null) adapter.trimCaches(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
     }
 
     private void onPageHdrSelected(int position) {
@@ -551,6 +631,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     @Override public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == Constants.REQUEST_EDIT_IMAGE) {
+            if (resultCode == Activity.RESULT_OK) exifDialogViewModel.invalidateAfterEdit();
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
                 String savedFilePath = data.getData().getPath();
                 Toast.makeText(getContext(), "Saved : " + savedFilePath, Toast.LENGTH_LONG).show();
@@ -591,6 +672,66 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         updateExif();
     }
 
+    private void onDescriptionToggleClicked(View view) {
+        if (fragmentGalleryImageViewerBinding == null || fragmentGalleryImageViewerBinding.exifLayout == null) return;
+        View panel = fragmentGalleryImageViewerBinding.exifLayout.getRoot();
+        Context context = view.getContext();
+        isDescriptionExpanded = !isDescriptionExpanded;
+        int duration = Motion.durationMedium1(context);
+        TimeInterpolator interpolator = Motion.emphasized(context);
+        // Animate the panel's bounds so the description is revealed downwards;
+        // ChangeBounds interpolates the panel and every child below the toggle.
+        ViewGroup parent = panel.getParent() instanceof ViewGroup ? (ViewGroup) panel.getParent() : null;
+        TransitionManager.beginDelayedTransition(parent != null ? parent : (ViewGroup) panel,
+                new ChangeBounds().setDuration(duration).setInterpolator(interpolator));
+        fragmentGalleryImageViewerBinding.exifLayout.setDescriptionExpanded(isDescriptionExpanded);
+        fragmentGalleryImageViewerBinding.exifLayout.executePendingBindings();
+        startDescriptionBlurClock(panel, duration, interpolator);
+        updateDescriptionToggleUi();
+    }
+
+    /**
+     * The backdrop is a snapshot of the image behind the panel, so it has to be
+     * recaptured at the panel's current, animated size every frame -- otherwise
+     * the stale capture only stretches over the new area and the blur visibly
+     * lands after the text. A clock with the transition's duration/interpolator
+     * keeps the captures aligned with the bounds animation, then posts one last
+     * capture a frame after the panel settles.
+     */
+    private void startDescriptionBlurClock(View panel, int duration, TimeInterpolator interpolator) {
+        if (descriptionBlurClock != null) {
+            descriptionBlurClock.cancel();
+        }
+        ValueAnimator clock = ValueAnimator.ofFloat(0f, 1f).setDuration(duration);
+        clock.setInterpolator(interpolator);
+        clock.addUpdateListener(animation -> showExifBackdrop());
+        clock.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                boolean finished = descriptionBlurClock == clock;
+                if (finished) descriptionBlurClock = null;
+                if (finished && getView() != null) {
+                    panel.post(ImageViewerFragment.this::showExifBackdrop);
+                }
+            }
+        });
+        descriptionBlurClock = clock;
+        clock.start();
+    }
+
+    private void updateDescriptionToggleUi() {
+        if (fragmentGalleryImageViewerBinding == null || fragmentGalleryImageViewerBinding.exifLayout == null) return;
+        ImageView toggle = fragmentGalleryImageViewerBinding.exifLayout.exifDescriptionToggle;
+        if (toggle == null) return;
+        Context context = toggle.getContext();
+        toggle.animate()
+                .rotation(isDescriptionExpanded ? 0f : 180f)
+                .setDuration(Motion.durationShort4(context))
+                .setInterpolator(Motion.emphasized(context))
+                .start();
+        toggle.setContentDescription(context.getString(isDescriptionExpanded
+                ? R.string.exif_hide_description : R.string.exif_show_description));
+    }
+
     private void onImageViewClicked(View view) {
         if (isCompareMode()) {
             onExifButtonClick(null);
@@ -627,17 +768,32 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     public void resetScaleText() { if (fragmentGalleryImageViewerBinding!=null) fragmentGalleryImageViewerBinding.setScale(""); }
 
     private void updateExif() {
-        // May run from a delayed post after navigation; never touch
-        // requireContext() when detached.
+        updateExif(false);
+    }
+
+    private void updateExif(boolean pageChanged) {
         if (!isAdded() || viewPager == null) return;
+        if (pageChanged) exifDialogViewModel.invalidatePendingHistogram();
         updateFileActions();
         if (isCurrentArchive()) return;
         int position = viewPager.getCurrentItem();
         if (galleryItems != null && !galleryItems.isEmpty() && position < galleryItems.size()) {
             GalleryItem galleryItem = galleryItems.get(position);
-            exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem.getFile());
+            if (captionItem != galleryItem) {
+                captionItem = galleryItem;
+                exifDialogViewModel.getExifDataModel().setDescription(null);
+                exifDialogViewModel.getExifDataModel().setMiniText(galleryItem.getFile().getDisplayName());
+            }
+            CustomSSIV page = getCurrentSSIV();
+            android.graphics.Point dimensions = page != null && page.isReady()
+                    ? new android.graphics.Point(page.getSWidth(), page.getSHeight()) : null;
+            exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem, dimensions);
+            exifDialogViewModel.preloadNeighbors(position > 0 ? galleryItems.get(position - 1) : null,
+                    position + 1 < galleryItems.size() ? galleryItems.get(position + 1) : null);
+            viewPager.removeCallbacks(histogramUpdate);
             if (fragmentGalleryImageViewerBinding.getExifDialogVisible()) {
-                exifDialogViewModel.updateHistogramView((ImageFile) galleryItem.getFile());
+                if (pageChanged) viewPager.postDelayed(histogramUpdate, 120);
+                else histogramUpdate.run();
             }
         }
         syncExifBlur();
@@ -710,11 +866,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 ? adapter.getPreviewBitmap(viewPager.getCurrentItem()) : null;
         if (panel.getWidth() <= 0 || panel.getHeight() <= 0
                 || preview == null || preview.isRecycled()) {
-            // Panel not laid out yet or the preview is still decoding: nudge the
-            // decode and retry briefly.
-            if (adapter != null && viewPager != null && preview == null) {
-                adapter.requestPreview(viewPager.getCurrentItem());
-            }
             if (exifBlurRetries++ < EXIF_BLUR_MAX_RETRIES) {
                 exifBlurHandler.removeCallbacks(exifBlurShowRunnable);
                 exifBlurHandler.postDelayed(exifBlurShowRunnable, EXIF_BLUR_RETRY_MS);
@@ -975,14 +1126,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             }
         }
         exifBackdropShown = false;
-    }
-
-    private void isHistogramLoading(boolean loading) {
-        new Handler(Looper.getMainLooper()).post(() -> {
-            if (fragmentGalleryImageViewerBinding == null || fragmentGalleryImageViewerBinding.exifLayout == null) return;
-            if (loading) fragmentGalleryImageViewerBinding.exifLayout.histoLoading.setVisibility(View.VISIBLE);
-            else fragmentGalleryImageViewerBinding.exifLayout.histoLoading.setVisibility(View.INVISIBLE);
-        });
     }
 
     private boolean isCompareMode() { return mode != null && mode.equalsIgnoreCase(Constants.COMPARE); }
