@@ -31,9 +31,9 @@ def reflect(disassembler, path):
         return scalar(key), 4
 
     ports, fields, uniform = [], [], None
-    for var, ptr, storage in re.findall(r'(%\w+) = OpVariable (%\w+) (Uniform|PushConstant)\b', asm):
+    for var, ptr, storage in re.findall(r'(%\w+) = OpVariable (%\w+) (Uniform|StorageBuffer|PushConstant)\b', asm):
         block = types[ptr][-1]
-        if storage == 'Uniform' and f'OpDecorate {block} BufferBlock' in asm:
+        if storage == 'StorageBuffer' or (storage == 'Uniform' and f'OpDecorate {block} BufferBlock' in asm):
             words = set()
             for member in types[block][1:]:
                 while types[member][0] in ('RuntimeArray', 'Vector'):

@@ -27,7 +27,9 @@ bool usesRowShaders(kp::Manager& gpu);
 // Share one Vulkan device and queue across the stages of a burst.
 class ComputeContext {
   public:
-    explicit ComputeContext(const std::filesystem::path& pipelineCacheDirectory = {});
+    enum class QueuePriority { normal, background };
+    explicit ComputeContext(const std::filesystem::path& pipelineCacheDirectory = {},
+                            QueuePriority priority = QueuePriority::normal);
     ~ComputeContext();
     void checkMergeLimits(const Geometry&) const;
     kp::Manager& device() const;

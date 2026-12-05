@@ -1,0 +1,171 @@
+#
+# Created by eszdman on 24.11.2026.
+#
+
+--- a/src/include/kompute/Image.hpp
++++ b/src/include/kompute/Image.hpp
+@@ -20,6 +20,10 @@
+ class Image : public Memory
+ {
+   public:
++    // A one-channel binary16 texture with normalized linear, clamp-to-edge sampling.
++    Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
++          std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height);
++
+     /**
+      *  Constructor with data provided which would be used to create the
+      *  respective vulkan image and memory.
+@@ -314,6 +318,7 @@
+   protected:
+     // -------------- ALWAYS OWNED RESOURCES
+     uint32_t mNumChannels;
++    vk::UniqueSampler mLinearSampler;
+     vk::DescriptorImageInfo mDescriptorImageInfo;
+     vk::ImageLayout mPrimaryImageLayout = vk::ImageLayout::eUndefined;
+     vk::ImageLayout mStagingImageLayout = vk::ImageLayout::eUndefined;
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -293,6 +293,13 @@
+ 
+         return image;
+     }
++    std::shared_ptr<Image> sampledR16f(uint32_t width, uint32_t height)
++    {
++        auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height);
++        if (mManageResources) mManagedMemObjects.push_back(image);
++        return image;
++    }
++
+     std::shared_ptr<ImageT<float>> image(
+       const std::vector<float>& data,
+       uint32_t width,
+--- a/src/Image.cpp
++++ b/src/Image.cpp
+@@ -3,6 +3,17 @@
+ #include "kompute/Image.hpp"
+ 
+ namespace kp {
++
++Image::Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
++             std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height)
++  : Memory(physicalDevice, device, DataTypes::eUnsignedShort, MemoryTypes::eStorage, width, height)
++{
++    vk::SamplerCreateInfo info;
++    info.magFilter = info.minFilter = vk::Filter::eLinear;
++    info.addressModeU = info.addressModeV = info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
++    mLinearSampler = device->createSamplerUnique(info);
++    init(nullptr, 0, 1, vk::ImageTiling::eOptimal);
++}
+ 
+ void
+ Image::init(void* data,
+@@ -43,7 +54,8 @@
+     }
+ 
+     this->mNumChannels = numChannels;
+-    this->mDescriptorType = vk::DescriptorType::eStorageImage;
++    this->mDescriptorType = mLinearSampler ? vk::DescriptorType::eCombinedImageSampler
++                                           : vk::DescriptorType::eStorageImage;
+     this->mTiling = tiling;
+     this->mSize = this->getX() * this->getY() * this->mNumChannels;
+ 
+@@ -157,6 +169,12 @@
+                                     this->mPrimaryImage,
+                                     this->mPrimaryImageLayout,
+                                     copyRegion);
++
++    if (mLinearSampler) {
++        recordPrimaryImageBarrier(commandBuffer, vk::AccessFlagBits::eTransferWrite,
++                                  vk::AccessFlagBits::eShaderRead, vk::PipelineStageFlagBits::eTransfer,
++                                  vk::PipelineStageFlagBits::eComputeShader, vk::ImageLayout::eGeneral);
++    }
+ }
+ 
+ void
+@@ -415,7 +433,8 @@
+     vk::DescriptorImageInfo descriptorInfo;
+ 
+     descriptorInfo.imageView = *(mImageView.get());
+-    descriptorInfo.imageLayout = this->mPrimaryImageLayout;
++    descriptorInfo.imageLayout = mLinearSampler ? vk::ImageLayout::eGeneral : mPrimaryImageLayout;
++    if (mLinearSampler) descriptorInfo.sampler = *mLinearSampler;
+     return descriptorInfo;
+ }
+ 
+@@ -431,7 +450,7 @@
+                                   binding, // Destination binding
+                                   0,       // Destination array element
+                                   1,       // Descriptor count
+-                                  vk::DescriptorType::eStorageImage,
++                                  mDescriptorType,
+                                   &mDescriptorImageInfo,
+                                   nullptr); // Descriptor buffer info
+ }
+@@ -439,6 +458,9 @@
+ vk::ImageUsageFlags
+ Image::getPrimaryImageUsageFlags()
+ {
++    if (mLinearSampler)
++        return vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
++
+     switch (this->mMemoryType) {
+         case MemoryTypes::eDevice:
+         case MemoryTypes::eHost:
+@@ -621,6 +643,13 @@
+         return;
+     }
+ 
++    if (this->mImageView) {
++        KP_LOG_DEBUG("Kompose Image freeing image view");
++        this->mDevice->destroyImageView(*this->mImageView);
++        this->mImageView = nullptr;
++    }
++
++    mLinearSampler.reset();
+     if (this->mFreePrimaryImage) {
+         if (!this->mPrimaryImage) {
+             KP_LOG_WARN("Kompose Image expected to destroy primary image "
+@@ -649,12 +678,6 @@
+         }
+     }
+ 
+-    if (this->mImageView) {
+-        KP_LOG_DEBUG("Kompose Image freeing image view");
+-        this->mDevice->destroyImageView(*this->mImageView);
+-        this->mImageView = nullptr;
+-    }
+-
+     Memory::destroy();
+ 
+     KP_LOG_DEBUG("Kompute Image successful destroy()");
+@@ -663,6 +686,7 @@
+ vk::Format
+ Image::getFormat()
+ {
++    if (mLinearSampler) return vk::Format::eR16Sfloat;
+     switch (this->mDataType) {
+         case Memory::DataTypes::eChar: {
+             switch (this->mNumChannels) {
+--- a/src/Algorithm.cpp
++++ b/src/Algorithm.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: Apache-2.0
++#include <algorithm>
+ #include <fstream>
+ 
+ #include "kompute/Algorithm.hpp"
+@@ -146,6 +147,14 @@
+ 
+     std::vector<vk::DescriptorPoolSize> descriptorPoolSizes;
+ 
++    const auto sampled = static_cast<uint32_t>(std::count_if(
++      mMemObjects.begin(), mMemObjects.end(), [](const std::shared_ptr<Memory>& memory) {
++          return memory->getDescriptorType() == vk::DescriptorType::eCombinedImageSampler;
++      }));
++    if (sampled) {
++        numTensors -= sampled;
++        descriptorPoolSizes.emplace_back(vk::DescriptorType::eCombinedImageSampler, sampled);
++    }
+     if (numTensors > 0) {
+         descriptorPoolSizes.push_back(vk::DescriptorPoolSize(
+           vk::DescriptorType::eStorageBuffer,

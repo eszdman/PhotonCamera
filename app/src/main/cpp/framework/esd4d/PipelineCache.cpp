@@ -118,11 +118,38 @@ void saveSnapshot(const std::filesystem::path &file, const Snapshot &s) {
     }
 }
 
-Snapshot initialize(kp::Manager &gpu, const std::filesystem::path &directory) {
+// A first capture can arrive while startup is compiling. Seed its separate device from
+// the entries already built, even before the final cache file has been published.
+class StartupCache {
+    static inline std::mutex mutex_;
+    static inline const StartupCache* active_ = nullptr;
+    const kp::Manager& gpu_;
+    const std::filesystem::path file_;
+public:
+    StartupCache(const kp::Manager& gpu, std::filesystem::path file) : gpu_(gpu), file_(std::move(file)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        active_ = this;
+    }
+    ~StartupCache() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        active_ = nullptr;
+    }
+    static Bytes copyFor(const std::filesystem::path& file) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!active_ || active_->file_ != file) return {};
+        // The driver's cache is internally synchronized. The lock protects the manager's lifetime.
+        return active_->gpu_.pipelineCacheData();
+    }
+};
+
+Snapshot initialize(kp::Manager &gpu, const std::filesystem::path &directory, bool capture) {
     const auto p = gpu.getDeviceProperties();
     Snapshot s;
-    if (!directory.empty())
-        s = readSnapshot(cacheFile(directory, p), p);
+    if (!directory.empty()) {
+        const auto file = cacheFile(directory, p);
+        if (capture) s.driver = StartupCache::copyFor(file);
+        if (s.driver.empty()) s = readSnapshot(file, p);
+    }
     try {
         gpu.initPipelineCache(s.driver);
     } catch (const vk::SystemError &) {
@@ -135,9 +162,10 @@ Snapshot initialize(kp::Manager &gpu, const std::filesystem::path &directory) {
 }
 } // namespace
 
-ComputeContext::ComputeContext(const std::filesystem::path &directory)
-    : manager_(std::make_unique<kp::Manager>()) {
-    initialize(*manager_, directory);
+ComputeContext::ComputeContext(const std::filesystem::path &directory, QueuePriority priority)
+    : manager_(std::make_unique<kp::Manager>(0, std::vector<uint32_t>{}, std::vector<std::string>{},
+                                             priority == QueuePriority::background)) {
+    initialize(*manager_, directory, true);
 }
 
 std::size_t preparePipelines(const std::filesystem::path &directory) {
@@ -146,7 +174,8 @@ std::size_t preparePipelines(const std::filesystem::path &directory) {
     static std::mutex preparation;
     const std::lock_guard<std::mutex> lock(preparation);
     kp::Manager gpu;
-    auto snapshot = initialize(gpu, directory);
+    auto snapshot = initialize(gpu, directory, false);
+    StartupCache active(gpu, cacheFile(directory, gpu.getDeviceProperties()));
     std::vector<uint64_t> current;
     std::shared_ptr<kp::Tensor> storage, uniform;
     const auto limits = gpu.getDeviceProperties().limits;

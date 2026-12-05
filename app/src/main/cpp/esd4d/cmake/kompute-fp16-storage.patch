@@ -1,0 +1,158 @@
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -22,4 +22,6 @@
+ {
+   public:
++    bool supportsHalfTexelBuffers() const { return mHalfTexelBuffers; }
++
+     /**
+         Base constructor and default used which creates the base resources
+@@ -562,4 +564,5 @@
+ 
+   private:
++    bool mHalfTexelBuffers = false;
+     // -------------- OPTIONALLY OWNED RESOURCES
+     std::shared_ptr<vk::Instance> mInstance = nullptr;
+--- a/src/Manager.cpp
++++ b/src/Manager.cpp
+@@ -518,4 +518,19 @@
+                                           validExtensions.data());
+ 
++    // Match the range of every storage buffer, including a one-component FP16 input.
++    const auto limits = physicalDevice.getProperties().limits;
++    vk::PhysicalDeviceFeatures enabled{};
++    const auto sampled = vk::FormatFeatureFlagBits::eUniformTexelBuffer;
++    const auto writable = sampled | vk::FormatFeatureFlagBits::eStorageTexelBuffer;
++    auto features = [&](vk::Format format) { return physicalDevice.getFormatProperties(format).bufferFeatures; };
++    mHalfTexelBuffers = physicalDevice.getFeatures().shaderStorageImageExtendedFormats &&
++      uint64_t(limits.maxTexelBufferElements) * 2 >= limits.maxStorageBufferRange &&
++      (features(vk::Format::eR16Sfloat) & sampled) == sampled &&
++      (features(vk::Format::eR16G16Sfloat) & writable) == writable &&
++      (features(vk::Format::eR16G16B16A16Sfloat) & writable) == writable;
++    if (mHalfTexelBuffers) {
++        enabled.shaderStorageImageExtendedFormats = VK_TRUE;
++        deviceCreateInfo.pEnabledFeatures = &enabled;
++    }
+     this->mDevice = std::make_shared<vk::Device>();
+     auto result = physicalDevice.createDevice(&deviceCreateInfo, nullptr, this->mDevice.get());
+--- a/src/include/kompute/Tensor.hpp
++++ b/src/include/kompute/Tensor.hpp
+@@ -175,4 +175,5 @@
+ 
+     std::shared_ptr<vk::Buffer> getPrimaryBuffer();
++    vk::BufferView texelView(vk::Format format);
+ 
+     Type type() override { return Type::eTensor; }
+@@ -183,4 +184,5 @@
+ 
+   private:
++    std::vector<std::pair<vk::Format, vk::BufferView>> mTexelViews;
+     // -------------- OPTIONALLY OWNED RESOURCES
+     std::shared_ptr<vk::Buffer> mPrimaryBuffer;
+--- a/src/Tensor.cpp
++++ b/src/Tensor.cpp
+@@ -298,10 +298,12 @@
+         case MemoryTypes::eHost:
+         case MemoryTypes::eDeviceAndHost:
+-            return vk::BufferUsageFlagBits::eStorageBuffer |
++            return vk::BufferUsageFlagBits::eUniformTexelBuffer |
++                   vk::BufferUsageFlagBits::eStorageTexelBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
+                    vk::BufferUsageFlagBits::eTransferSrc |
+                    vk::BufferUsageFlagBits::eTransferDst;
+             break;
+         case MemoryTypes::eStorage:
+-            return vk::BufferUsageFlagBits::eStorageBuffer |
++            return vk::BufferUsageFlagBits::eUniformTexelBuffer |
++                   vk::BufferUsageFlagBits::eStorageTexelBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
+                    // You can still copy buffers to/from storage memory
+                    // so set the transfer usage flags here.
+@@ -445,8 +447,25 @@
+ }
+ 
++vk::BufferView
++Tensor::texelView(vk::Format format)
++{
++    for (const auto& entry : mTexelViews)
++        if (entry.first == format) return entry.second;
++    const auto info = constructDescriptorBufferInfo();
++    vk::BufferViewCreateInfo createInfo({}, info.buffer, format, info.offset, info.range);
++    mTexelViews.emplace_back(format, vk::BufferView{});
++    if (mDevice->createBufferView(&createInfo, nullptr, &mTexelViews.back().second) != vk::Result::eSuccess) {
++        mTexelViews.pop_back();
++        throw std::runtime_error("Could not create formatted tensor view");
++    }
++    return mTexelViews.back().second;
++}
++
+ void
+ Tensor::destroy()
+ {
+     KP_LOG_DEBUG("Kompute Tensor started destroy()");
++    for (const auto& entry : mTexelViews) mDevice->destroyBufferView(entry.second);
++    mTexelViews.clear();
+ 
+     if (!this->mDevice) {
+--- a/src/include/kompute/Algorithm.hpp
++++ b/src/include/kompute/Algorithm.hpp
+@@ -22,4 +22,12 @@
+ {
+   public:
++    struct TexelBinding {
++        uint32_t slot;
++        vk::Format format;
++        vk::DescriptorType type;
++    };
++    // Set before rebuilding an algorithm to override selected storage-buffer bindings.
++    void setTexelBindings(const std::vector<TexelBinding>& bindings) { mTexelBindings = bindings; }
++
+     /**
+      *  Main constructor for algorithm with configuration parameters to create
+@@ -316,4 +324,5 @@
+ 
+   private:
++    std::vector<TexelBinding> mTexelBindings;
+     // -------------- ALWAYS OWNED RESOURCES
+     std::vector<uint32_t> mSpirv;
+--- a/src/Algorithm.cpp
++++ b/src/Algorithm.cpp
+@@ -173,4 +173,19 @@
+     };
+ 
++    if (!mTexelBindings.empty()) {
++        // These slots refer to the same tensors, with format-qualified descriptors.
++        auto buffers = std::find_if(descriptorPoolSizes.begin(), descriptorPoolSizes.end(),
++          [](const vk::DescriptorPoolSize& size) { return size.type == vk::DescriptorType::eStorageBuffer; });
++        if (buffers == descriptorPoolSizes.end() || buffers->descriptorCount < mTexelBindings.size())
++            throw std::invalid_argument("Formatted bindings require storage buffers");
++        buffers->descriptorCount -= static_cast<uint32_t>(mTexelBindings.size());
++        if (buffers->descriptorCount == 0) descriptorPoolSizes.erase(buffers);
++        for (auto type : {vk::DescriptorType::eUniformTexelBuffer, vk::DescriptorType::eStorageTexelBuffer}) {
++            const auto count = std::count_if(mTexelBindings.begin(), mTexelBindings.end(),
++              [type](const TexelBinding& binding) { return binding.type == type; });
++            if (count > 0) descriptorPoolSizes.emplace_back(type, static_cast<uint32_t>(count));
++        }
++    }
++
+     vk::DescriptorPoolCreateInfo descriptorPoolInfo(
+       vk::DescriptorPoolCreateFlags(),
+@@ -194,4 +209,6 @@
+     }
+ 
++    for (const auto& b : mTexelBindings) descriptorSetBindings.at(b.slot).descriptorType = b.type;
++
+     // This is the component that is fed into the pipeline
+     vk::DescriptorSetLayoutCreateInfo descriptorSetLayoutInfo(
+@@ -225,4 +242,13 @@
+                                                        i);
+ 
++        vk::BufferView view;
++        for (const auto& b : mTexelBindings) {
++            if (b.slot != i) continue;
++            view = std::static_pointer_cast<Tensor>(mMemObjects[i])->texelView(b.format);
++            descriptorSet.descriptorType = b.type;
++            descriptorSet.pBufferInfo = nullptr;
++            descriptorSet.pTexelBufferView = &view;
++            break;
++        }
+         computeWriteDescriptorSets.push_back(descriptorSet);
+ 

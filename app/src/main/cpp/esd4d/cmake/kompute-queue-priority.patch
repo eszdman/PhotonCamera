@@ -1,0 +1,107 @@
+--- a/src/Manager.cpp
++++ b/src/Manager.cpp
+@@ -51,7 +51,8 @@
+ 
+ Manager::Manager(uint32_t physicalDeviceIndex,
+                  const std::vector<uint32_t>& familyQueueIndices,
+-                 const std::vector<std::string>& desiredExtensions)
++                 const std::vector<std::string>& desiredExtensions,
++                 bool preferLowPriority)
+ {
+     this->mManageResources = true;
+ 
+@@ -66,7 +67,7 @@
+ 
+     this->createInstance();
+     this->createDevice(
+-      familyQueueIndices, physicalDeviceIndex, desiredExtensions);
++      familyQueueIndices, physicalDeviceIndex, desiredExtensions, preferLowPriority);
+ }
+ 
+ Manager::Manager(std::shared_ptr<vk::Instance> instance,
+@@ -341,7 +342,8 @@
+ void
+ Manager::createDevice(const std::vector<uint32_t>& familyQueueIndices,
+                       uint32_t physicalDeviceIndex,
+-                      const std::vector<std::string>& desiredExtensions)
++                      const std::vector<std::string>& desiredExtensions,
++                      bool preferLowPriority)
+ {
+ 
+     KP_LOG_DEBUG("Kompute Manager creating Device");
+@@ -475,6 +477,38 @@
+                      fmt::join(validExtensions, ", "));
+     }
+ 
++    // Priority is system-wide. Only request LOW when this queue family reports support.
++    VkDeviceQueueGlobalPriorityCreateInfoKHR priority{
++        VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR, nullptr,
++        VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR};
++    const auto originalExtensionCount = validExtensions.size();
++    if (preferLowPriority && deviceQueueCreateInfos.size() == 1 &&
++        uniqueExtensionNames.count(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME)) {
++        auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties2>(
++          mInstance->getProcAddr("vkGetPhysicalDeviceQueueFamilyProperties2"));
++        if (query) {
++            uint32_t count = 0;
++            query(physicalDevice, &count, nullptr);
++            std::vector<VkQueueFamilyProperties2> families(count);
++            VkQueueFamilyGlobalPriorityPropertiesKHR supported{
++                VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES_KHR, nullptr, 0, {}};
++            const auto family = deviceQueueCreateInfos.front().queueFamilyIndex;
++            for (auto& info : families)
++                info.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
++            if (family < count) {
++                families[family].pNext = &supported;
++                query(physicalDevice, &count, families.data());
++                const auto end = supported.priorities + supported.priorityCount;
++                if (std::find(supported.priorities, end, VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR) != end) {
++                    deviceQueueCreateInfos.front().pNext = &priority;
++                    if (std::find(desiredExtensions.begin(), desiredExtensions.end(),
++                                  VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME) == desiredExtensions.end())
++                        validExtensions.push_back(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
++                }
++            }
++        }
++    }
++
+     vk::DeviceCreateInfo deviceCreateInfo(vk::DeviceCreateFlags(),
+                                           deviceQueueCreateInfos.size(),
+                                           deviceQueueCreateInfos.data(),
+@@ -486,6 +520,12 @@
+     this->mDevice = std::make_shared<vk::Device>();
+-    physicalDevice.createDevice(
+-      &deviceCreateInfo, nullptr, this->mDevice.get());
++    auto result = physicalDevice.createDevice(&deviceCreateInfo, nullptr, this->mDevice.get());
++    if (result != vk::Result::eSuccess && deviceQueueCreateInfos.front().pNext == &priority) {
++        deviceQueueCreateInfos.front().pNext = nullptr;
++        deviceCreateInfo.enabledExtensionCount = originalExtensionCount;
++        result = physicalDevice.createDevice(&deviceCreateInfo, nullptr, this->mDevice.get());
++    }
++    if (result != vk::Result::eSuccess)
++        throw std::runtime_error("Could not create Vulkan compute device: " + vk::to_string(result));
+     KP_LOG_DEBUG("Kompute Manager device created");
+ 
+     for (const uint32_t& familyQueueIndex : this->mComputeQueueFamilyIndices) {
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -39,7 +39,8 @@
+      */
+     Manager(uint32_t physicalDeviceIndex,
+             const std::vector<uint32_t>& familyQueueIndices = {},
+-            const std::vector<std::string>& desiredExtensions = {});
++            const std::vector<std::string>& desiredExtensions = {},
++            bool preferLowPriority = false);
+ 
+     /**
+      * Manager constructor which allows your own vulkan application to integrate
+@@ -595,7 +596,8 @@
+     void createInstance();
+     void createDevice(const std::vector<uint32_t>& familyQueueIndices = {},
+                       uint32_t hysicalDeviceIndex = 0,
+-                      const std::vector<std::string>& desiredExtensions = {});
++                      const std::vector<std::string>& desiredExtensions = {},
++                      bool preferLowPriority = false);
+ };
+ 
+ } // End namespace kp

@@ -1,0 +1,232 @@
+diff --git a/src/Algorithm.cpp b/src/Algorithm.cpp
+index d00b424..3faa9ca 100644
+--- a/src/Algorithm.cpp
++++ b/src/Algorithm.cpp
+@@ -129,62 +129,15 @@ Algorithm::destroy()
+ void
+ Algorithm::createParameters()
+ {
+-    uint32_t numImages = 0;
+-    uint32_t numTensors = 0;
+-    uint32_t numUniforms = 0;
+-
+-    KP_LOG_DEBUG("Kompute Algorithm createParameters started");
+-
+-    for (const std::shared_ptr<Memory>& mem : this->mMemObjects) {
+-        if (mem->getDescriptorType() == vk::DescriptorType::eStorageImage) {
+-            numImages++;
+-        } else if (mem->getDescriptorType() == vk::DescriptorType::eUniformBuffer) {
+-            numUniforms++;
+-        } else {
+-            numTensors++;
+-        }
+-    }
+-
+     std::vector<vk::DescriptorPoolSize> descriptorPoolSizes;
+-
+-    const auto sampled = static_cast<uint32_t>(std::count_if(
+-      mMemObjects.begin(), mMemObjects.end(), [](const std::shared_ptr<Memory>& memory) {
+-          return memory->getDescriptorType() == vk::DescriptorType::eCombinedImageSampler;
+-      }));
+-    if (sampled) {
+-        numTensors -= sampled;
+-        descriptorPoolSizes.emplace_back(vk::DescriptorType::eCombinedImageSampler, sampled);
+-    }
+-    if (numTensors > 0) {
+-        descriptorPoolSizes.push_back(vk::DescriptorPoolSize(
+-          vk::DescriptorType::eStorageBuffer,
+-          static_cast<uint32_t>(numTensors) // Descriptor count
+-          ));
+-    }
+-
+-    if (numUniforms > 0)
+-        descriptorPoolSizes.emplace_back(vk::DescriptorType::eUniformBuffer, numUniforms);
+-
+-    if (numImages > 0) {
+-        descriptorPoolSizes.push_back(vk::DescriptorPoolSize(
+-          vk::DescriptorType::eStorageImage,
+-          static_cast<uint32_t>(numImages) // Descriptor count
+-          ));
+-    };
+-
+-    if (!mTexelBindings.empty()) {
+-        // These slots refer to the same tensors, with format-qualified descriptors.
+-        auto buffers = std::find_if(descriptorPoolSizes.begin(), descriptorPoolSizes.end(),
+-          [](const vk::DescriptorPoolSize& size) { return size.type == vk::DescriptorType::eStorageBuffer; });
+-        if (buffers == descriptorPoolSizes.end() || buffers->descriptorCount < mTexelBindings.size())
+-            throw std::invalid_argument("Formatted bindings require storage buffers");
+-        buffers->descriptorCount -= static_cast<uint32_t>(mTexelBindings.size());
+-        if (buffers->descriptorCount == 0) descriptorPoolSizes.erase(buffers);
+-        for (auto type : {vk::DescriptorType::eUniformTexelBuffer, vk::DescriptorType::eStorageTexelBuffer}) {
+-            const auto count = std::count_if(mTexelBindings.begin(), mTexelBindings.end(),
+-              [type](const TexelBinding& binding) { return binding.type == type; });
+-            if (count > 0) descriptorPoolSizes.emplace_back(type, static_cast<uint32_t>(count));
+-        }
++    std::vector<vk::DescriptorType> types;
++    for (const auto& memory : mMemObjects) types.push_back(memory->getDescriptorType());
++    for (const auto& binding : mTexelBindings) types.at(binding.slot) = binding.type;
++    for (const auto type : types) {
++        auto it = std::find_if(descriptorPoolSizes.begin(), descriptorPoolSizes.end(),
++          [type](const vk::DescriptorPoolSize& entry) { return entry.type == type; });
++        if (it == descriptorPoolSizes.end()) descriptorPoolSizes.emplace_back(type, 1);
++        else ++it->descriptorCount;
+     }
+ 
+     vk::DescriptorPoolCreateInfo descriptorPoolInfo(
+@@ -203,12 +156,12 @@ Algorithm::createParameters()
+     for (size_t i = 0; i < this->mMemObjects.size(); i++) {
+         descriptorSetBindings.push_back(
+           vk::DescriptorSetLayoutBinding(i, // Binding index
+-                                         mMemObjects[i]->getDescriptorType(),
++                                         types[i],
+                                          1, // Descriptor count
+                                          vk::ShaderStageFlagBits::eCompute));
+     }
+ 
+-    for (const auto& b : mTexelBindings) descriptorSetBindings.at(b.slot).descriptorType = b.type;
++
+ 
+     // This is the component that is fed into the pipeline
+     vk::DescriptorSetLayoutCreateInfo descriptorSetLayoutInfo(
+@@ -244,8 +197,12 @@ Algorithm::createParameters()
+         vk::BufferView view;
+         for (const auto& b : mTexelBindings) {
+             if (b.slot != i) continue;
+-            view = std::static_pointer_cast<Tensor>(mMemObjects[i])->texelView(b.format);
+             descriptorSet.descriptorType = b.type;
++            if (b.type == vk::DescriptorType::eCombinedImageSampler || b.type == vk::DescriptorType::eStorageImage) {
++                if (!descriptorSet.pImageInfo) throw std::invalid_argument("Expected a formatted image");
++                break;
++            }
++            view = std::static_pointer_cast<Tensor>(mMemObjects[i])->texelView(b.format);
+             descriptorSet.pBufferInfo = nullptr;
+             descriptorSet.pTexelBufferView = &view;
+             break;
+diff --git a/src/Image.cpp b/src/Image.cpp
+index 38a7842..c52be4c 100644
+--- a/src/Image.cpp
++++ b/src/Image.cpp
+@@ -5,14 +5,16 @@
+ namespace kp {
+ 
+ Image::Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
+-             std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height)
+-  : Memory(physicalDevice, device, DataTypes::eUnsignedShort, MemoryTypes::eStorage, width, height)
++             std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height,
++             uint32_t channels, bool storage, bool fullPrecision)
++  : Memory(physicalDevice, device, fullPrecision ? DataTypes::eFloat : DataTypes::eUnsignedShort, MemoryTypes::eStorage, width, height)
+ {
++    mHalfStorage = storage;
+     vk::SamplerCreateInfo info;
+-    info.magFilter = info.minFilter = vk::Filter::eLinear;
++    info.magFilter = info.minFilter = fullPrecision ? vk::Filter::eNearest : vk::Filter::eLinear;
+     info.addressModeU = info.addressModeV = info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+     mLinearSampler = device->createSamplerUnique(info);
+-    init(nullptr, 0, 1, vk::ImageTiling::eOptimal);
++    init(nullptr, 0, channels, vk::ImageTiling::eOptimal);
+ }
+ 
+ void
+@@ -458,6 +460,9 @@ Image::constructDescriptorSet(vk::DescriptorSet descriptorSet, uint32_t binding)
+ vk::ImageUsageFlags
+ Image::getPrimaryImageUsageFlags()
+ {
++    if (mHalfStorage)
++        return vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage |
++               vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+     if (mLinearSampler)
+         return vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+ 
+@@ -686,7 +691,12 @@ Image::destroy()
+ vk::Format
+ Image::getFormat()
+ {
+-    if (mLinearSampler) return vk::Format::eR16Sfloat;
++    if (mLinearSampler) {
++        if (mDataType == DataTypes::eFloat) return vk::Format::eR32Sfloat;
++        if (mNumChannels == 4) return vk::Format::eR16G16B16A16Sfloat;
++        if (mNumChannels == 2) return vk::Format::eR16G16Sfloat;
++        return vk::Format::eR16Sfloat;
++    }
+     switch (this->mDataType) {
+         case Memory::DataTypes::eChar: {
+             switch (this->mNumChannels) {
+diff --git a/src/Manager.cpp b/src/Manager.cpp
+index 4503e75..b029ef4 100644
+--- a/src/Manager.cpp
++++ b/src/Manager.cpp
+@@ -528,7 +528,14 @@ Manager::createDevice(const std::vector<uint32_t>& familyQueueIndices,
+       (features(vk::Format::eR16Sfloat) & sampled) == sampled &&
+       (features(vk::Format::eR16G16Sfloat) & writable) == writable &&
+       (features(vk::Format::eR16G16B16A16Sfloat) & writable) == writable;
+-    if (mHalfTexelBuffers) {
++    const auto imageFlags = vk::FormatFeatureFlagBits::eSampledImage |
++      vk::FormatFeatureFlagBits::eSampledImageFilterLinear | vk::FormatFeatureFlagBits::eStorageImage |
++      vk::FormatFeatureFlagBits::eTransferSrc | vk::FormatFeatureFlagBits::eTransferDst;
++    mHalfImages = physicalDevice.getFeatures().shaderStorageImageExtendedFormats &&
++      limits.maxPerStageDescriptorSamplers >= 8 && limits.maxDescriptorSetSamplers >= 8;
++    for (auto format : {vk::Format::eR16Sfloat, vk::Format::eR16G16Sfloat, vk::Format::eR16G16B16A16Sfloat})
++        mHalfImages &= (physicalDevice.getFormatProperties(format).optimalTilingFeatures & imageFlags) == imageFlags;
++    if (mHalfTexelBuffers || mHalfImages) {
+         enabled.shaderStorageImageExtendedFormats = VK_TRUE;
+         deviceCreateInfo.pEnabledFeatures = &enabled;
+     }
+diff --git a/src/include/kompute/Image.hpp b/src/include/kompute/Image.hpp
+index 35156e6..3f6c9ef 100644
+--- a/src/include/kompute/Image.hpp
++++ b/src/include/kompute/Image.hpp
+@@ -22,7 +22,8 @@ class Image : public Memory
+   public:
+     // A one-channel binary16 texture with normalized linear, clamp-to-edge sampling.
+     Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
+-          std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height);
++          std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height,
++          uint32_t channels = 1, bool storage = false, bool fullPrecision = false);
+ 
+     /**
+      *  Constructor with data provided which would be used to create the
+@@ -318,6 +319,7 @@ class Image : public Memory
+   protected:
+     // -------------- ALWAYS OWNED RESOURCES
+     uint32_t mNumChannels;
++    bool mHalfStorage = false;
+     vk::UniqueSampler mLinearSampler;
+     vk::DescriptorImageInfo mDescriptorImageInfo;
+     vk::ImageLayout mPrimaryImageLayout = vk::ImageLayout::eUndefined;
+diff --git a/src/include/kompute/Manager.hpp b/src/include/kompute/Manager.hpp
+index c0a0e52..3e04847 100644
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -21,6 +21,7 @@ namespace kp {
+ class Manager
+ {
+   public:
++    bool supportsHalfImages() const { return mHalfImages; }
+     bool supportsHalfTexelBuffers() const { return mHalfTexelBuffers; }
+ 
+     /**
+@@ -296,6 +297,16 @@ class Manager
+ 
+         return image;
+     }
++    std::shared_ptr<Image> halfImage(uint32_t width, uint32_t height, uint32_t channels) {
++        auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height, channels, true);
++        if (mManageResources) mManagedMemObjects.push_back(image);
++        return image;
++    }
++    std::shared_ptr<Image> sampledR32f(uint32_t width, uint32_t height) {
++        auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height, 1, false, true);
++        if (mManageResources) mManagedMemObjects.push_back(image);
++        return image;
++    }
+     std::shared_ptr<Image> sampledR16f(uint32_t width, uint32_t height)
+     {
+         auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height);
+@@ -563,6 +574,7 @@ class Manager
+     std::shared_ptr<vk::Instance> getVkInstance() const;
+ 
+   private:
++    bool mHalfImages = false;
+     bool mHalfTexelBuffers = false;
+     // -------------- OPTIONALLY OWNED RESOURCES
+     std::shared_ptr<vk::Instance> mInstance = nullptr;

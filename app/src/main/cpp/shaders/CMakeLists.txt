@@ -23,8 +23,8 @@ function(esd_shader_variant name source row)
     set(shader "${CMAKE_CURRENT_SOURCE_DIR}/esd4d/${source}")
     set(spv "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv")
     add_custom_command(OUTPUT "${spv}"
-        COMMAND "${GLSLC}" --target-env=vulkan1.0 "-I${shader_includes}" "-I${shared_glsl}" ${VARIANT_UNPARSED_ARGUMENTS} -MD -MT "${spv}" -MF "${spv}.d" "${shader}" -o "${spv}.tmp"
-        COMMAND "${SPIRV_VAL}" --target-env vulkan1.0 "${spv}.tmp"
+        COMMAND "${GLSLC}" --target-env=${photon_shader_target} "-I${shader_includes}" "-I${shared_glsl}" ${VARIANT_UNPARSED_ARGUMENTS} -MD -MT "${spv}" -MF "${spv}.d" "${shader}" -o "${spv}.tmp"
+        COMMAND "${SPIRV_VAL}" --target-env ${photon_shader_target} "${spv}.tmp"
         COMMAND "${CMAKE_COMMAND}" -E rename "${spv}.tmp" "${spv}"
         DEPENDS "${shader}"
         DEPFILE "${spv}.d" VERBATIM)

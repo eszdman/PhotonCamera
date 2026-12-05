@@ -1,0 +1,12 @@
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -544,4 +544,9 @@
+     vk::PhysicalDeviceProperties getDeviceProperties() const;
+ 
++    vk::Device timestampDevice() const { return *mDevice; }
++    uint32_t timestampValidBits(uint32_t queue) const {
++        return mPhysicalDevice->getQueueFamilyProperties().at(mComputeQueueFamilyIndices.at(queue)).timestampValidBits;
++    }
++
+     // Call before creating algorithms. The manager owns the cache until destroy().
+     void initPipelineCache(const std::vector<uint8_t>& data)

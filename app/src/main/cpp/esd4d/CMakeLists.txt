@@ -17,13 +17,17 @@ set(KOMPUTE_OPT_DISABLE_VULKAN_VERSION_CHECK ON CACHE BOOL "")
 # compute-only loader path as desktop (no Android surface extensions).
 find_package(Git REQUIRED)
 FetchContent_Declare(kompute
-    PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH_NAMES=uniform-buffer,pipeline-cache"
+    PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH_NAMES=uniform-buffer,pipeline-cache,linear-sampler,queue-priority,fp16-storage"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake"
     URL https://codeload.github.com/KomputeProject/kompute/tar.gz/267e019ec419ae57f634b341983b60972924b58f)
 FetchContent_Declare(cmrc URL https://codeload.github.com/vector-of-bool/cmrc/tar.gz/9a80e17c75fca503a55a38ea011dcfaf2a830cc9)
 FetchContent_MakeAvailable(kompute cmrc)
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH_NAMES=half-images,timestamp-device"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake" WORKING_DIRECTORY "${kompute_SOURCE_DIR}"
+    COMMAND_ERROR_IS_FATAL ANY)
 option(ESD4D_FLOWNET "Enable the ncnn dense motion provider" OFF)
 include(cmake/Ncnn.cmake)
+set(photon_shader_target vulkan1.1)
 add_subdirectory(../shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(model_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/models")
 cmrc_add_resource_library(esd4d_model NAMESPACE esdmodel WHENCE "${model_dir}"
