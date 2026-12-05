@@ -2,8 +2,7 @@
 // Created by eszdman on 21.11.2026.
 //
 
-#include "NormalizeFrames.hpp"
-#include "BurstState.hpp"
+#include "BurstPipeline.hpp"
 #include "framework/esd4d/ComputeContext.hpp"
 #include <algorithm>
 #include <cmath>
@@ -12,16 +11,14 @@
 namespace photon::esd4d {
 
 namespace {
-Geometry validateInputs(const BurstState& state) {
-    const auto& options = state.options;
-    if (!state.context) throw std::invalid_argument("Missing compute context");
-    if (options.tunables.alignDebugCompare || options.tunables.profileGpuSync)
+Geometry validateInputs(const BurstOptions& options, const std::vector<BurstFrame>& frames) {
+    if (options.tunables.profileGpuSync)
         throw std::invalid_argument("Selected ESD4D diagnostics require GLES");
     if (options.tunables.alignerSelect == AlignerSelect::flownet && !options.tunables.gyroOnly && !options.motion)
         throw std::invalid_argument("FlowNet alignment requires a motion provider");
     const auto& sensor = options.sensor;
     const auto geometry = geometryFor(sensor);
-    if (state.frames.empty() || !std::isfinite(sensor.white) || !std::isfinite(options.sensorNoise.s) ||
+    if (frames.empty() || !std::isfinite(sensor.white) || !std::isfinite(options.sensorNoise.s) ||
         options.sensorNoise.s < 0 || !std::isfinite(options.sensorNoise.o) || options.sensorNoise.o < 0)
         throw std::invalid_argument("Invalid burst or sensor noise model");
     if (!std::all_of(sensor.black.begin(), sensor.black.end(),
@@ -34,15 +31,23 @@ Geometry validateInputs(const BurstState& state) {
 } // namespace
 
 void NormalizeFrames::run(BurstState& state) {
-    state.result.geometry = validateInputs(state);
-    for (auto& frame : state.frames) {
+    const auto& options = state.options;
+    auto& frames = state.frames;
+    const auto geometry = validateInputs(options, frames);
+    const bool streamAlternates = !options.tunables.enableHotPixelCorrection && state.useHalide;
+    for (auto& frame : frames) {
         if (!std::isfinite(frame.layerMultiplier) || frame.layerMultiplier <= 0 ||
-            !std::isfinite(1 / frame.layerMultiplier))
+            !std::isfinite(frame.exposure()))
             throw std::invalid_argument("Invalid exposure multiplier");
-        normalizeBayer(state.options.sensor, frame.pixels, frame.format);
-        frame.format = SampleFormat::NormalizedF16;
+        if (!frame.packedRaw10.empty()) {
+            if (!streamAlternates || &frame == &frames.front()) frame.decodeRaw10(options.sensor);
+        } else {
+            normalizeBayer(options.sensor, frame.pixels, frame.format);
+            frame.format = SampleFormat::NormalizedF16;
+        }
     }
-    state.context->checkMergeLimits(state.result.geometry);
+    state.context.checkMergeLimits(geometry, options.tunables.mergeType == MergeType::cfaCoverage);
+    state.result.geometry = geometry;
 }
 
 } // namespace photon::esd4d

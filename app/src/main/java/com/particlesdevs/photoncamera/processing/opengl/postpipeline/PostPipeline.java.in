@@ -177,7 +177,10 @@ public class PostPipeline extends GLBasePipeline {
     // mid-pipeline (the same pixels runAll would stream into afterwards).
     Bitmap sinkBitmap = null;
 
-    private void computeNoise(Parameters parameters) {
+    public float kernelSigma;
+    public boolean singleSensorFrame;
+
+    void computeNoise(Parameters parameters) {
         NoiseModeler modeler = parameters.noiseModeler;
         noiseS = modeler.computeModel[0].first.floatValue() +
                 modeler.computeModel[1].first.floatValue() +

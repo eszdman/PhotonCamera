@@ -2,6 +2,10 @@ package com.particlesdevs.photoncamera.processing.opengl.postpipeline;
 
 import android.content.Context;
 import android.graphics.Point;
+import android.util.Pair;
+import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
+import com.particlesdevs.photoncamera.settings.TunableInjector;
+import com.particlesdevs.photoncamera.settings.merge.ESD4D;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ml.KernelNetNcnnProcessor;
@@ -88,7 +92,32 @@ public final class KernelNetPrep extends Node {
             final FloatBuffer lumaCPU = raw.asFloatBuffer();
             final Point lumaCPUSize = new Point(lumaTexSize.x * 4, lumaTexSize.y);
 
-            final float sigma = (float) (Math.sqrt(basePipeline.noiseS * 0.5 + basePipeline.noiseO) * singleSigmaMpy);
+            ESD4D tuning = new ESD4D();
+            TunableInjector.inject(tuning);
+            double shot = basePipeline.noiseS, offset = basePipeline.noiseO;
+            if (tuning.enableAdaptiveNoise) {
+                ImageNoiseEstimator.Prediction prediction = ImageNoiseEstimator.predict(lumaCPU, packed.x, packed.y, lumaCPUSize.x, 1f);
+                if (pp.singleSensorFrame) {
+                    var params = basePipeline.mParameters;
+                    double s = 0, o = 0;
+                    for (Pair<Double, Double> pair : params.noiseModeler.baseModel) {
+                        s += pair.first;
+                        o += pair.second;
+                    }
+                    Pair<Double, Double> applied = prediction.resolve(params,
+                            params.iso, params.exposureTime, tuning.enableNoiseStore, s / 3, o / 3);
+                    java.util.Arrays.fill(params.noiseModeler.baseModel, applied);
+                    params.noiseModeler.computeStackingNoiseModel(1);
+                    pp.computeNoise(params);
+                    shot = applied.first;
+                    offset = applied.second;
+                } else if (prediction.covered) {
+                    // A merged plane can supply its own kernel sigma, never a sensor-memory sample.
+                    shot = prediction.shot;
+                    offset = prediction.offset;
+                }
+            }
+            final float sigma = (float) (Math.sqrt(shot * 0.5 + offset) * singleSigmaMpy);
             pp.kernelNetSingleThread = new Thread(() -> {
                 try {
                     Context ctx = PhotonCamera.getAppContext();

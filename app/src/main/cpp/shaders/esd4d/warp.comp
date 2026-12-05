@@ -42,6 +42,9 @@ void writeWarp(ivec2 p,vec4 v) {
 #define baseTexture readRunning
 #define textureSize(resource,lod) motionSize()
 #define texelFetch(resource,p,lod) readMotion(p)
+#if CFA_COVERAGE
+#include "gather_cfa.glsl"
+#endif
 #if FLOW
 #include "merge/mergeAlignFlow.glsl"
 #else

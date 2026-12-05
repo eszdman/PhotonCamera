@@ -22,6 +22,27 @@ public class TunableSettingsManager {
     private static final List<Class<?>> REGISTERED_CLASSES = new ArrayList<>();
     private static boolean autoRegistered = false;
     
+    private static final String MERGE_TYPE_KEY = "pref_tunable_esd4d_mergetype";
+
+    private static String migrateOption(String key, String value) {
+        return MERGE_TYPE_KEY.equals(key) && "cfaCoverageLanczos".equals(value) ? "cfaCoverage" : value;
+    }
+
+    public static void migrateTunables(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        String mergeType = prefs.getString(MERGE_TYPE_KEY, null);
+        String migrated = migrateOption(MERGE_TYPE_KEY, mergeType);
+        if (mergeType != null && !mergeType.equals(migrated)) {
+            prefs.edit().putString(MERGE_TYPE_KEY, migrated).apply();
+        }
+        String oldKey = "pref_tunable_esd4d_haliderefineflow";
+        if (!prefs.contains(oldKey)) return;
+        String newKey = "pref_tunable_esd4d_refinenet";
+        SharedPreferences.Editor editor = prefs.edit();
+        if (!prefs.contains(newKey)) editor.putInt(newKey, prefs.getInt(oldKey, 0));
+        editor.remove(oldKey).apply();
+    }
+
     /**
      * Register a class for tunable management
      */
@@ -225,7 +246,7 @@ public class TunableSettingsManager {
                             // String type (list selector / free text)
                             String strValue = value != null ? value.toString() : "";
                             if (!strValue.isEmpty()) {
-                                editor.putString(prefKey, strValue);
+                                editor.putString(prefKey, migrateOption(prefKey, strValue));
                             }
                         } else {
                             float step = annotation.step();

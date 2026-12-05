@@ -1,66 +1,88 @@
-//
-// Created by eszdman on 22.11.2026.
-//
-
 #pragma once
+
 #include "esd4d/Merge.hpp"
 #include "TensorPass.hpp"
+#include "framework/kompute/GpuTimings.hpp"
 
 namespace photon::esd4d {
-struct RobustMerge::State {
-    std::shared_ptr<ComputeContext> context;
+
+enum class CombineMode { robust, scheduled, coverage };
+inline CombineMode combineMode(bool robust, bool coverage) {
+    if (coverage) return CombineMode::coverage;
+    return robust ? CombineMode::robust : CombineMode::scheduled;
+}
+
+using QuadBuffer = std::shared_ptr<kp::TensorT<std::uint32_t>>;
+using FloatBuffer = std::shared_ptr<kp::TensorT<float>>;
+
+// One sequence per alternate. Each slot owns its host writes and fence.
+class MergeQueue {
+  public:
+    MergeQueue(ComputeContext&, Geometry, const PackedQuads& reference, const PackedQuads& kernelMap,
+               CombineMode, bool mappedInput, bool trackDenoiseSupport = false);
+    ~MergeQueue();
+    MergeQueue(const MergeQueue&) = delete;
+    MergeQueue& operator=(const MergeQueue&) = delete;
+
+    void packBayer(const Sensor&, const std::vector<std::uint16_t>&, SampleFormat, float referenceExposure,
+                   CaptureTimings*);
+    void stagePacked(const PackedQuads&);
+    struct Recording {
+        kp::Manager& gpu;
+        const Geometry& geometry;
+        std::shared_ptr<kp::Sequence> sequence;
+        std::unique_ptr<GpuTimings> timestamps;
+        TensorPass& warpPass;
+        TensorPass& combinePass;
+        QuadBuffer source, previous, next, aligned, kernelMap;
+        FloatBuffer motion, support;
+        std::uint32_t frameIndex;
+        std::uint32_t& exposureCount;
+
+        template <class Shader>
+        auto useProgram(TensorPass& pass, ShaderAsset<Shader> asset) {
+            return pass.useProgram(gpu, *sequence, asset, geometry.rawHalfWidth + geometry.shiftX,
+                                   geometry.rawHalfHeight + geometry.shiftY);
+        }
+        void mark(const char* stage) { if (timestamps) timestamps->begin(stage); }
+        void makeReadable(const QuadBuffer& written);
+    };
+
+    Recording beginFrame(const Warp*, float noiseS, float noiseO, float exposure, CaptureTimings* gpuTimings);
+    void submit(Recording&);
+    void wait();
+    std::vector<float> effectiveCounts();
+    kp::TensorT<std::uint32_t>& readAccumulator(CaptureTimings* timings = nullptr);
+    std::vector<std::uint16_t> normalizedBayer(CaptureTimings*);
+
+  private:
+    struct Slot {
+        TensorPass warpPass, combinePass;
+        QuadBuffer upload;
+        FloatBuffer motion;
+        std::shared_ptr<kp::Sequence> pending;
+        std::unique_ptr<GpuTimings> timestamps;
+        void wait();
+    };
+
     kp::Manager& gpu;
     Geometry geometry;
-    const bool residualRobustness;
-    std::shared_ptr<kp::TensorT<std::uint32_t>> kernelMap;
-    std::array<std::shared_ptr<kp::TensorT<std::uint32_t>>, 2> accumulator;
-    std::shared_ptr<kp::TensorT<std::uint32_t>> alignedFrame;
-    std::shared_ptr<kp::TensorT<float>> supportWeights;
-    std::shared_ptr<kp::TensorT<std::uint32_t>> sourceFrame;
+    bool mappedBayerInput;
+    std::array<QuadBuffer, 2> accumulator;
+    QuadBuffer aligned, kernelMap;
+    FloatBuffer support;
+    QuadBuffer sourceFrame;
+    std::array<Slot, 2> slots;
     std::uint32_t frames = 0;
-    // The reference already contributes one long exposure to the running average.
+    // The reference already contributes one long exposure.
     std::uint32_t longCount = 2, shortCount = 1;
 
-    // Each slot owns the host writes and descriptors for one accumulator parity.
-    // Both slots submit to the same compute queue in exposure order.
-    struct Slot {
-        std::shared_ptr<kp::TensorT<std::uint32_t>> upload;
-        std::shared_ptr<kp::TensorT<float>> motion;
-        TensorPass warp, combine;
-        std::shared_ptr<kp::Sequence> pending;
-
-        void wait() {
-            if (pending) {
-                pending->evalAwait();
-                pending.reset();
-            }
-        }
-    };
-    std::array<Slot, 2> slots;
-
-    void wait() {
-        for (auto& slot : slots) slot.wait();
-    }
-    ~State() {
-        // A later frame can fail after either slot has submitted.
-        for (auto& slot : slots) {
-            try { slot.wait(); } catch (...) { /* Device lost during teardown. */ }
-        }
-    }
-    std::uint32_t* sourceForUpload() {
-        auto& slot = slots[frames % slots.size()];
-        slot.wait();
-        if (!slot.upload)
-            slot.upload = gpu.tensorT<std::uint32_t>(alignedFrame->size(), kp::Memory::MemoryTypes::eHost);
-        return slot.upload->data();
-    }
+    std::uint32_t* inputData(CaptureTimings* = nullptr);
     void uploadMotion(kp::Sequence&, Slot&, const Warp&);
-    void recordWarp(kp::Sequence&, Slot&, unsigned current, const Warp&, float exposure);
-    void recordInputUpload(kp::Sequence&, Slot&, unsigned current, const Warp*);
-    void recordWarpBarrier(kp::Sequence&);
-    void submitCombine(const Warp* warp, float noiseS, float noiseO, float exposure);
-
-    State(std::shared_ptr<ComputeContext>, Geometry, const PackedQuads& base,
-          const PackedQuads& kernels, bool robust);
+    QuadBuffer recordInputUpload(kp::Sequence&, Slot&, unsigned current, const Warp*);
 };
+
+void mergeStagedFrame(MergeQueue&, CombineMode, const Warp*, float noiseS, float noiseO, float exposure,
+                      CaptureTimings* gpuTimings = nullptr);
+
 } // namespace photon::esd4d

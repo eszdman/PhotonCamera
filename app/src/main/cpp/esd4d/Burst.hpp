@@ -3,7 +3,9 @@
 //
 
 #pragma once
+#include "framework/CaptureTimings.hpp"
 #include "Bayer.hpp"
+#include "framework/DenoiseSupport.hpp"
 #include "tuning/Esd4dTunables.hpp"
 #include <functional>
 #include <filesystem>
@@ -19,27 +21,24 @@ struct BurstFrame {
     bool binned = false;
     // Column-major raw-pixel homography from reference to this frame.
     std::optional<std::array<float, 9>> homography;
+    // Owned until the first consumer needs a normalized Bayer plane.
+    std::vector<std::uint8_t> packedRaw10;
+    float exposure() const { return 1.f / layerMultiplier; }
+    void decodeRaw10(const Sensor& sensor) {
+        pixels = unpackNormalizedRaw10(sensor, packedRaw10.data(), packedRaw10.size());
+        format = SampleFormat::NormalizedF16;
+        std::vector<std::uint8_t>().swap(packedRaw10);
+    }
 };
 struct NoiseModel {
     double s = 0, o = 0;
 };
-struct NoiseEstimate {
-    NoiseModel model;
-    bool higherIsoReference = false;
-};
 struct NoiseCalibration {
     // The caller owns storage and binds the camera/ISO key for this burst.
-    std::optional<NoiseEstimate> prior;
-    std::function<std::optional<NoiseEstimate>(NoiseModel)> commit;
+    std::optional<NoiseModel> prior;
+    std::function<std::optional<NoiseModel>(NoiseModel, float confidence)> commit;
 };
 using MotionProvider = std::function<Warp(std::size_t, const BurstFrame&, const BurstFrame&)>;
-struct PyramidOptions {
-    enum class Precision { Half, SqrtU8, LinearU8 } precision = Precision::Half;
-    float sharpness = 1;
-    // Mean of the four lens-shading gains per map entry, sampled bilinearly.
-    int gainWidth = 1, gainHeight = 1;
-    std::vector<float> gains{1};
-};
 struct BurstOptions {
     Sensor sensor{};
     Esd4dTunables tunables;
@@ -47,20 +46,26 @@ struct BurstOptions {
     NoiseCalibration calibration;
     float mergeStrength = 0;
     bool binned = false;
-    int analogIso = 100;
     // Optional external matcher (gyro, dense flow, or an existing atlas).
     // The callback receives normalized half-float Bayer pixels.
     MotionProvider motion;
-    PyramidOptions pyramid;
     std::filesystem::path pipelineCacheDirectory;
+    CaptureTimings* timings = nullptr;
+    CaptureTimings* mergeGpuTimings = nullptr;
+    CaptureTimings* alignmentWorkerTimings = nullptr;
 };
+bool usesHalideAlignment(const BurstOptions&, std::size_t frameCount);
+
 struct BurstResult {
     std::vector<std::uint16_t> normalizedBayer;
     PackedQuads kernelMap;
+    std::shared_ptr<DenoiseSupport> denoiseSupport;
     Geometry geometry;
     std::vector<std::size_t> hotPixelSites;
     NoiseModel appliedNoise;
     std::optional<NoiseModel> measuredNoise;
+    float noiseConfidence = 0;
+    float kernelSigma = 0; // Noise standard deviation supplied to the reference-frame KernelNet.
 };
 BurstResult processBurst(const BurstOptions&, std::vector<BurstFrame> frames);
 BurstResult processBurst(const BurstOptions&, std::vector<BurstFrame> frames,

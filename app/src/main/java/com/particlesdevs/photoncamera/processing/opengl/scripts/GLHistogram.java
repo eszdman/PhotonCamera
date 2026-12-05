@@ -34,9 +34,6 @@ public class GLHistogram implements AutoCloseable{
      * Leave 0 for legacy behavior (ABL uses it to resolve the sub-black
      * noise tail). */
     public float binOffset = 0.f;
-    /** Optional row-major 3x3 kernel pre-filter for custom shaders that
-     * support it (merge/noisehist with SPATIAL_KERNEL): null = identity. */
-    public float[] customKernel;
     public GLHistogram(int size) {
         this(new GLContext(1,1),size);
     }
@@ -79,7 +76,7 @@ public class GLHistogram implements AutoCloseable{
         return out;
     }
     public int[][] Compute(GLTexture input){
-        // Custom shaders (noisehist) run the full-grid dispatch; the standard
+        // Custom shaders run the full-grid dispatch; the standard
         // shader covers a 2x2 lattice patch per invocation (bit-identical
         // bins, proven by in-run A/B during development).
         return computeWithSpt(input, Custom ? 1 : 4);
@@ -97,7 +94,6 @@ public class GLHistogram implements AutoCloseable{
         glProg.setDefine("COL_A", Ac);
         glProg.setDefine("COL_CUSTOM", Custom);
         glProg.setDefine("CUSTOM_PROGRAM", CustomProgram);
-        glProg.setDefine("SPATIAL_KERNEL", customKernel != null);
 
         glProg.setLayout(tile,tile,1);
         if(CustomShader.isEmpty())
@@ -105,8 +101,6 @@ public class GLHistogram implements AutoCloseable{
         else {
             glProg.useAssetProgram(CustomShader, true);
         }
-        if (customKernel != null)
-            glProg.setVarFloats("spatialKernel", customKernel);
         glProg.setTexture("inTexture",input);
         float histMpy = (float)(histSize-1);
         glProg.setVar("exposure", exposure[0] * histMpy, exposure[1] * histMpy, exposure[2] * histMpy, exposure[3] * histMpy);

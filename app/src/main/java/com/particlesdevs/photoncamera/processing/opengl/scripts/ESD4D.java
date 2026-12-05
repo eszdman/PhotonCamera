@@ -21,10 +21,8 @@ import com.particlesdevs.photoncamera.processing.opengl.GLTexture;
 import com.particlesdevs.photoncamera.processing.opengl.GLUtils;
 import com.particlesdevs.photoncamera.processing.render.NoiseModeler;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
-import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
+import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
 import com.particlesdevs.photoncamera.util.Allocator;
-import com.particlesdevs.photoncamera.util.AdaptiveNoiseModel;
-import com.particlesdevs.photoncamera.util.NoiseHistogramCalibration;
 import com.particlesdevs.photoncamera.util.BufferUtils;
 import com.particlesdevs.photoncamera.util.BurstHotPixelFilter;
 import com.particlesdevs.photoncamera.util.Math2;
@@ -46,8 +44,6 @@ public class ESD4D extends GLOneScript {
     private final com.particlesdevs.photoncamera.settings.merge.ESD4D tuning =
             new com.particlesdevs.photoncamera.settings.merge.ESD4D();
     public Parameters parameters;
-    /** Raw spatial estimate before sensor-prior limits or persistent storage. */
-    public AdaptiveNoiseModel.Model measuredNoiseModel;
     ArrayList<ImageFrame> images;
     //ByteBuffer alignment;
     GLProg glProg;
@@ -163,6 +159,20 @@ public class ESD4D extends GLOneScript {
                 + " proposal_ms=" + (verifyStart - proposalStart) / 1e6
                 + " verify_correct_ms=" + (System.nanoTime() - verifyStart) / 1e6);
         if (hotPixelResult.sites.length == 0) return;
+        // Keep the prepared KernelNet plane in sync with repaired interior quads.
+        int width = parameters.rawSize.x;
+        float exposure = 1f / reference.pair.layerMpy;
+        for (int site : hotPixelResult.sites) {
+            int x = (site % width + cfaShift.x) / 2, y = (site / width + cfaShift.y) / 2;
+            int top = (2 * y - cfaShift.y) * width + 2 * x - cfaShift.x;
+            float sum = 0;
+            for (int c = 0; c < 4; c++) {
+                float value = frames[0].get(top + (c / 2) * width + c % 2) * exposure;
+                sum += android.util.Half.toFloat(android.util.Half.toHalf(value));
+            }
+            float luma = (float)Math.sqrt(sum * .25f);
+            brightMapCPU.put(y * brightMapCPUSize.x + x, android.util.Half.toFloat(android.util.Half.toHalf(luma)));
+        }
         // Correct every frame before any alignment/warp. Refresh the already
         // uploaded reference; alter uploads later consume the repaired buffers.
         inputBase.loadRawHalf(images.get(0).buffer);
@@ -218,6 +228,7 @@ public class ESD4D extends GLOneScript {
     public ByteBuffer kernelsMapBase;
     /** Noise sigma fed to KernelNet (captured pre-merge-inflation). */
     float kernelSigma;
+    public float kernelGenerationSigma;
     GLTexture result;
     GLTexture inputAlter;
     GLTexture alter;
@@ -225,109 +236,6 @@ public class ESD4D extends GLOneScript {
     private HalideAlignment frameAlignment;
     /** Dense optical-flow alignment (FlowNet); non-null when useNcnnFlow ran. */
     FlowNetAlignment flowNetAlignment;
-
-    /** Progressive noise-blend grid, must match BLEND_GRID in
-     * tools/noise-blend-calibration/mc.py: center first, then edges, then
-     * corners, so the first f slots give the temporal kernel shape for f
-     * frames (9 -> full 3x3 Gaussian, 5 -> plus, 2 -> two-tap, 1 -> identity). */
-    private static final int[][] BLEND_GRID = {
-            {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-    /**
-     * Builds the noise-estimation input: up to {@code noiseBlendMaxFrames}
-     * frames (spaced across the burst) each sampled at its own slot of the
-     * progressive 3x3 grid (one packed texel = one 2x2 Bayer quad = 2 raw px,
-     * CFA-periodic so channels stay aligned) with normalized Gaussian
-     * weights (sigma_g = 1 texel). Scene detail is correlated across frames,
-     * so the fixed offsets convolve it with the kernel (fine texture
-     * suppressed), while frame-independent noise only drops by the known
-     * factor sum(w_i^2). noisehist.glsl then applies the luma difference
-     * operator |quad luma - kernel mean| with a FIXED full 3x3 Gaussian
-     * (sigma_g = 1, filled into spatialKernel, independent of frame count -
-     * the temporal kernel is the only f-adaptive part): chroma structure
-     * is reduced in the luma mean, and independent Bayer-channel noise has
-     * luma variance (S*b + O)/4 under the shared per-channel model. The
-     * symmetric kernel annihilates planes (gradients) precisely. Only frames
-     * matching the reference exposure and ISO participate: HDR layers have
-     * different brightness and noise weights and invalidate this calibration.
-     * The fitting domain remains sensor RAW, independent of ETTR metering. Reuses
-     * {@code alter} as the per-frame conversion target and ping-pongs
-     * between {@code baseAlter} and one new texture (both unused until the
-     * merge loop) - returns the accumulator, which may be either of the
-     * two; close it only if it is not baseAlter.
-     */
-    private GLTexture buildNoiseBlendFrame(int tile, float[] spatialKernel, int[] frameIndices) {
-        int frameCnt = frameIndices.length;
-        double[] weights = new double[frameCnt];
-        double wSum = 0;
-        for (int k = 0; k < frameCnt; k++) {
-            weights[k] = Math.exp(-(BLEND_GRID[k][0] * BLEND_GRID[k][0]
-                    + BLEND_GRID[k][1] * BLEND_GRID[k][1]) / 2.0);
-            wSum += weights[k];
-        }
-        java.util.Arrays.fill(spatialKernel, 0.0f);
-        double opSum = 0;
-        double[] opW = new double[BLEND_GRID.length];
-        for (int k = 0; k < BLEND_GRID.length; k++) {
-            opW[k] = Math.exp(-(BLEND_GRID[k][0] * BLEND_GRID[k][0]
-                    + BLEND_GRID[k][1] * BLEND_GRID[k][1]) / 2.0);
-            opSum += opW[k];
-        }
-        for (int k = 0; k < frameCnt; k++) {
-            weights[k] /= wSum;
-        }
-        for (int k = 0; k < BLEND_GRID.length; k++) {
-            int dx = BLEND_GRID[k][0], dy = BLEND_GRID[k][1];
-            spatialKernel[(dy + 1) * 3 + (dx + 1)] = (float) (opW[k] / opSum);
-        }
-
-        // P2 (H9): borrow baseDiff as the blend accumulator instead of a
-        // dedicated texture (-24 MB). Safe: noiseblend uses imageLoad/Store
-        // only (filter-agnostic), geometry is identically packedSize, and
-        // baseDiff is dead until the merge loop fully overwrites it. Owned by
-        // the ESD4D lifecycle - never closed here (see guards below).
-        GLTexture blendAcc = baseDiff;
-        GLTexture tempFloat = alter;
-        GLTexture tempRaw = frameCnt > 1
-                ? new GLTexture(parameters.rawSize, new GLFormat(GLFormat.DataType.FLOAT_16, 1), null, GL_NEAREST, GL_CLAMP_TO_EDGE)
-                : null;
-        GLTexture blendCurrent = baseAlter;
-        GLTexture blendNext = blendAcc;
-        for (int k = 0; k < frameCnt; k++) {
-            int idx = frameIndices[k];
-            GLTexture rawSrc = (idx == 0) ? inputBase : tempRaw;
-            if (idx > 0) tempRaw.loadRawHalf(images.get(idx).buffer);
-
-            // Convert raw Bayer -> normalized rgba16f vec4 (one texel per 2x2 quad)
-            glProg.setLayout(tile, tile, 1);
-            glProg.useAssetProgram("merge/merge00", true);
-            glProg.setVar("exposure", 1.0f / images.get(0).pair.layerMpy);
-            glProg.setVar("createDiff", 0);
-            glProg.setVar("cfaShift", cfaShift);
-            glProg.setTexture("inTexture", rawSrc);
-            glProg.setTextureCompute("outTexture", tempFloat, true);
-            glProg.computeAuto(packedSize, 1);
-
-            // Progressive temporal blend accumulate at this frame's grid slot
-            glProg.setLayout(tile, tile, 1);
-            glProg.useAssetProgram("merge/noiseblend", true);
-            glProg.setTextureCompute("currentTexture", blendCurrent, false);
-            glProg.setTextureCompute("newTexture", tempFloat, false);
-            glProg.setTextureCompute("outTexture", blendNext, true);
-            glProg.setVar("weight", (float) weights[k]);
-            glProg.setVar("offset", BLEND_GRID[k][0], BLEND_GRID[k][1]);
-            glProg.setVar("firstPass", k == 0 ? 1 : 0);
-            glProg.computeAuto(packedSize, 1);
-
-            GLTexture swap = blendCurrent;
-            blendCurrent = blendNext;
-            blendNext = swap;
-        }
-        // Borrowed baseDiff must survive (see above); nothing to free here.
-        if (tempRaw != null) tempRaw.close();
-        Log.d(Name, "Noise blend: " + frameCnt + " frame(s), sum(w^2)="
-                + String.format(java.util.Locale.ROOT, "%.4f", java.util.stream.DoubleStream.of(weights).map(w -> w * w).sum()));
-        return blendCurrent;
-    }
 
     /**
      * Profiling aid: drains the command queue so the enclosing Stage[merge:*]
@@ -357,7 +265,6 @@ public class ESD4D extends GLOneScript {
     }
 
     private void runBurst() {
-        measuredNoiseModel = null;
         com.particlesdevs.photoncamera.settings.TunableInjector.inject(tuning);
         if (tuning.profileGpuSync)
             Log.d("ESD4D", "GPU sync profiling ON: Stage[merge:*] times now include GPU execution");
@@ -519,164 +426,6 @@ public class ESD4D extends GLOneScript {
         //Log.d(Name, "Buffer first:" + buff.byteBuffer.get(0) + " " + buff.byteBuffer.get(1));
         //glUtils.Result(base.mSize, "noiseInput", buff.byteBuffer);
 
-        double adaptiveNMpy = 1.0;
-        final double baselineNoiseS = noiseS;
-        final double baselineNoiseO = noiseO;
-        if (tuning.enableAdaptiveNoise) {
-            // Load independently of this capture's fit: a scene with too
-            // little brightness variation must still use learned calibration.
-            DynamicNoiseStore.NoiseEstimate storedNoise = tuning.enableNoiseStore
-                    ? DynamicNoiseStore.dynamicNoiseStore.getEstimate(parameters.physicalID,
-                            parameters.iso, modeler.AnalogueISO, parameters.binned) : null;
-            if (storedNoise != null) {
-                AdaptiveNoiseModel.Model prior = new AdaptiveNoiseModel.Model(storedNoise.s, storedNoise.o, 0);
-                if (AdaptiveNoiseModel.isLowIso(parameters.iso, modeler.AnalogueISO)
-                        && !storedNoise.higherIsoReference) {
-                    prior = AdaptiveNoiseModel.limitToBaseline(prior, baselineNoiseS,
-                            baselineNoiseO, tuning.lowIsoNoiseVarianceLimit);
-                }
-                noiseS = (float) prior.s;
-                noiseO = (float) Math.max(prior.o, 0.05 * baselineNoiseO);
-            }
-            float[] exposureLayers = new float[images.size()];
-            int[] frameIsos = new int[images.size()];
-            for (int i = 0; i < images.size(); i++) {
-                exposureLayers[i] = images.get(i).pair.layerMpy;
-                frameIsos[i] = images.get(i).pair.iso;
-            }
-            int[] noiseFrames = AdaptiveNoiseModel.selectFrames(exposureLayers, frameIsos,
-                    parameters.iso, Math.min(tuning.noiseBlendMaxFrames, BLEND_GRID.length));
-            if (noiseFrames.length > 0) {
-                // 2D histogram: (brightness_bin * NUM_VARIANCE_BINS + variance_bin) -> count
-                // Model: variance = NoiseS * brightness + NoiseO  =>  sigma = sqrt(NoiseS*b + NoiseO)
-                final int numBrightnessBins = 64;
-                final int numVarianceBins = 64;
-                final int noiseScanBins = numBrightnessBins * numVarianceBins; // 4096
-                // Estimation input: progressive misaligned Gaussian blend of the
-                // burst (see buildNoiseBlendFrame). The blend blurs scene detail
-                // - the root cause of the old overestimation - while noise only
-                // drops by the analytical residual response below.
-                int blendFrames = noiseFrames.length;
-                final double residualResponse = NoiseHistogramCalibration.residualStdResponse(
-                        blendFrames, parameters.binned, parameters.cfaPattern) * tuning.noiseBlendCalMpy;
-                float maxBlack = Math.max(Math.max(parameters.blackLevel[0], parameters.blackLevel[1]),
-                        Math.max(parameters.blackLevel[2], parameters.blackLevel[3]));
-                final double rawStep = 1.0 / Math.max(1.0, parameters.whiteLevel - maxBlack);
-                // The old fixed 0.12-sigma axis left low-ISO noise in 1-3 bins.
-                // The prior sets measurement resolution only; it does not set
-                // the row estimates or their fitted coefficients.
-                final float varianceScale = (float) NoiseHistogramCalibration.varianceScale(
-                        numVarianceBins, residualResponse, noiseS, noiseO, rawStep, tuning.noiseHistogramRange);
-                // Concentrate bins on the lower RAW signal range. Mobile RAWs
-                // remain dark with the exposure metering used here; the sqrt(3)
-                // factor intentionally excludes the upper range from calibration.
-                final float brightnessScale = numBrightnessBins * (float) Math.sqrt(3.0);
-                float[] spatialKernel = new float[9];
-                long blendT = System.currentTimeMillis();
-                GLTexture noiseInput = buildNoiseBlendFrame(8, spatialKernel, noiseFrames);
-                Log.d("ESD4D", "Stage[noiseblend] elapsed:" + (System.currentTimeMillis() - blendT) + " ms");
-                GLHistogram noiseHist = new GLHistogram(glProg, noiseScanBins);
-                noiseHist.Custom = true;
-                noiseHist.Rc = true;
-                noiseHist.Gc = false;
-                noiseHist.Bc = false;
-                noiseHist.Ac = false;
-                noiseHist.exposure[0] = 1.0f;
-                noiseHist.exposure[1] = 1.0f;
-                noiseHist.exposure[2] = 1.0f;
-                noiseHist.exposure[3] = 1.0f;
-                noiseHist.CustomShader = "merge/noisehist";
-                noiseHist.input1 = brightnessScale;
-                noiseHist.input2 = varianceScale;
-                int scanStride = Math.max(1, tuning.noiseScanSubsample);
-                // Small or strongly reduced inputs otherwise leave too few
-                // observations in each lower-RAW row for a reliable median.
-                while (scanStride > 1 && (long) packedSize.x * packedSize.y
-                        / (scanStride * scanStride) < 16384) scanStride--;
-                noiseHist.resize = scanStride;
-                noiseHist.customKernel = spatialKernel;
-                long histT = System.currentTimeMillis();
-                int[][] noiseRes = noiseHist.Compute(noiseInput);
-                // The accumulator may be the borrowed baseDiff (odd frame counts):
-                // it must survive for the merge loop, which fully overwrites it.
-                if (noiseInput != baseAlter && noiseInput != baseDiff) noiseInput.close();
-                noiseHist.close();
-                Log.d("ESD4D", "Stage[noise-histogram] elapsed:" + (System.currentTimeMillis() - histT) + " ms");
-                int[] hist = noiseRes[0];
-                long fitT = System.currentTimeMillis();
-                AdaptiveNoiseModel.Model fitted = AdaptiveNoiseModel.fitSpatialHistogram(hist,
-                        numBrightnessBins, numVarianceBins, brightnessScale, varianceScale,
-                        residualResponse, tuning.noiseBrightnessTextureGate);
-                measuredNoiseModel = fitted;
-                if (fitted != null) {
-                    Log.d("DynamicNoise", "Noise histogram fit: S=" + fitted.s + " O=" + fitted.o
-                            + " rows=" + fitted.rows + " textureRows=" + fitted.textureRows);
-                    // Scene texture is a positive variance bias, especially when
-                    // daylight sensor noise is below the histogram resolution.
-                    // Use the sensor prior until the persistent store can project
-                    // a reliable model down from higher-ISO measurements.
-                    if (AdaptiveNoiseModel.isLowIso(parameters.iso, modeler.AnalogueISO)
-                            && (storedNoise == null || !storedNoise.higherIsoReference)) {
-                        fitted = AdaptiveNoiseModel.limitToBaseline(fitted, baselineNoiseS,
-                                baselineNoiseO, tuning.lowIsoNoiseVarianceLimit);
-                    }
-                    double fitS = Math.max(fitted.s, 1e-10);
-                    double fitO = Math.max(fitted.o, 0.05 * baselineNoiseO);
-                    if (tuning.enableNoiseStore) {
-                        DynamicNoiseStore.NoiseEstimate blended =
-                                DynamicNoiseStore.dynamicNoiseStore.commitAndGet(
-                                        parameters.physicalID, parameters.iso, modeler.AnalogueISO,
-                                        fitS, fitO, parameters.exposureTime, parameters.binned);
-                        if (blended != null) {
-                            AdaptiveNoiseModel.Model resolved = new AdaptiveNoiseModel.Model(blended.s, blended.o, 0);
-                            if (AdaptiveNoiseModel.isLowIso(parameters.iso, modeler.AnalogueISO)
-                                    && !blended.higherIsoReference) {
-                                resolved = AdaptiveNoiseModel.limitToBaseline(resolved, baselineNoiseS,
-                                        baselineNoiseO, tuning.lowIsoNoiseVarianceLimit);
-                            }
-                            fitS = resolved.s;
-                            fitO = Math.max(resolved.o, 0.05 * baselineNoiseO);
-                        }
-                    }
-                    if (tuning.enableFitOCorrection) fitO += fitS * fitS * 3.0 / 8.0;
-                    noiseS = (float) fitS;
-                    noiseO = (float) fitO;
-                    Log.d("DynamicNoise", "Fitted noise model: NoiseS=" + noiseS
-                            + " NoiseO=" + noiseO + " Half=" + Math.sqrt(noiseS * 0.5 + noiseO)
-                            + " (points=" + fitted.points + ")");
-                } else {
-                    // A flat/narrow scene or clipped histogram cannot identify
-                    // S and O. Keep the stored/sensor model; averaging residuals
-                    // here previously promoted scene texture to extra denoising.
-                    Log.d("DynamicNoise", "Insufficient noise fit coverage; retaining "
-                            + (storedNoise == null ? "sensor" : "stored") + " noise model");
-                }
-                Log.d("ESD4D", "Stage[noise-fit] elapsed:" + (System.currentTimeMillis() - fitT) + " ms");
-            } else {
-                Log.d("DynamicNoise", "No matching sensor-domain calibration frames; retaining prior");
-            }
-            parameters.noiseModeler.baseModel = new Pair[] {
-                    new Pair<>((double) noiseS, (double) noiseO),
-                    new Pair<>((double) noiseS, (double) noiseO),
-                    new Pair<>((double) noiseS, (double) noiseO)};
-        }
-        parameters.noiseModeler.setAdaptiveMpy(adaptiveNMpy);
-        double noisempy = Math.pow(2.0, PhotonCamera.getSettings().mergeStrength);
-        //double noiseMin = 1.0/(double)parameters.whiteLevel;
-        double noiseMin = 1e-10;
-        kernelSigma = (float) Math.sqrt(noiseS * 0.5 + noiseO);
-        // Pre-inflation noise model for the optical-flow significance gate
-        // (noiseS/noiseO below are merge-strength inflated).
-        float rawNoiseS = noiseS;
-        float rawNoiseO = noiseO;
-        noiseS = (float)Math.max(noiseS * noisempy * adaptiveNMpy * adaptiveNMpy,noiseMin);
-        noiseO = (float)Math.max(noiseO * noisempy * adaptiveNMpy * adaptiveNMpy,noiseMin);
-        if(tuning.enableHotPixelCorrection) {
-            long hotT = System.currentTimeMillis();
-            hotPixels(rawNoiseS, rawNoiseO);
-            Log.d("ESD4D", "Stage[hotpixels] elapsed:" + (System.currentTimeMillis() - hotT) + " ms");
-        }
-
         long brightT = System.currentTimeMillis();
         glProg.setLayout(tile,tile,1);
         glProg.useAssetProgram("merge/mergeGrayscale",true);
@@ -691,6 +440,35 @@ public class ESD4D extends GLOneScript {
         // the merge loop. Nulled; AfterRun null-guards it.
         brightMap.close();
         brightMap = null;
+        if (tuning.enableAdaptiveNoise) {
+            ImageNoiseEstimator.Prediction prediction = ImageNoiseEstimator.predict(brightMapCPU, packedSize.x, packedSize.y,
+                    brightMapCPUSize.x, images.get(0).pair.layerMpy);
+            Pair<Double, Double> applied = prediction.resolve(parameters,
+                    images.get(0).pair.iso, images.get(0).pair.exposure / 1e9,
+                    tuning.enableNoiseStore, noiseS, noiseO);
+            java.util.Arrays.fill(modeler.baseModel, applied);
+            noiseS = applied.first.floatValue();
+            noiseO = applied.second.floatValue();
+            Log.d("DynamicNoise", "Image estimate S=" + prediction.shot + " O=" + prediction.offset
+                    + " confidence=" + prediction.confidence + " applied=" + applied);
+        }
+        modeler.setAdaptiveMpy(1);
+        double noisempy = Math.pow(2.0, PhotonCamera.getSettings().mergeStrength);
+        //double noiseMin = 1.0/(double)parameters.whiteLevel;
+        double noiseMin = 1e-10;
+        kernelSigma = (float) Math.sqrt(noiseS * 0.5 + noiseO);
+        // Pre-inflation noise model for the optical-flow significance gate
+        // (noiseS/noiseO below are merge-strength inflated).
+        float rawNoiseS = noiseS;
+        float rawNoiseO = noiseO;
+        noiseS = (float)Math.max(noiseS * noisempy,noiseMin);
+        noiseO = (float)Math.max(noiseO * noisempy,noiseMin);
+        if(tuning.enableHotPixelCorrection) {
+            long hotT = System.currentTimeMillis();
+            hotPixels(rawNoiseS, rawNoiseO);
+            Log.d("ESD4D", "Stage[hotpixels] elapsed:" + (System.currentTimeMillis() - hotT) + " ms");
+        }
+
         // KernelNet's input derives from the reference frame only, so its
         // inference is independent of the alignment/merge loop below. Run it
         // on a worker thread concurrently with alignment (merge00 / FlowNet /
@@ -698,6 +476,7 @@ public class ESD4D extends GLOneScript {
         // kernelsMap. The inference (and the model load inside it) touches no
         // GL state; the kernelsMap build/upload must rejoin the GL thread.
         final float kernelSigmaArg = kernelSigma * tuning.noiseMpy;
+        kernelGenerationSigma = kernelSigmaArg;
         final AtomicReference<KernelNetResult> kernelNetResult = new AtomicReference<>();
         Thread kernelNetThread = new Thread(() -> {
             try {
@@ -722,8 +501,8 @@ public class ESD4D extends GLOneScript {
         inputAlter = new GLTexture(parameters.rawSize, new GLFormat(GLFormat.DataType.FLOAT_16, 1), null, GL_NEAREST, GL_MIRRORED_REPEAT);
         if (tuning.gyroOnly) tuning.alignerSelect = "off";
         if (Objects.equals(tuning.alignerSelect, "halide") && !HalideAlignment.isAvailable()) {
-            Log.w("ESD4D", "Halide unavailable; using GL alignment");
-            tuning.alignerSelect = "gl";
+            Log.w("ESD4D", "Halide unavailable; disabling local alignment");
+            tuning.alignerSelect = "off";
         }
         float[][] gyroHomographies = new float[images.size()][];
         int gyroFrames = 0;
@@ -745,8 +524,6 @@ public class ESD4D extends GLOneScript {
         Point alignmentOutputSize = new Point(parameters.alignmentSize.x * parameters.tilesX,
                 parameters.alignmentSize.y * ((images.size()-1)/parameters.tilesX + 1));
         Log.d("Alignment", "alignment pipeline size: " + alignmentOutputSize.x + " " + alignmentOutputSize.y);
-        // Aligner selector: 0 = GL pyramid (disables FlowNet), 1 = FlowNet,
-        // 2 = Halide CPU. FlowNet keeps its init fallback to the pyramid.
         if (Objects.equals(tuning.alignerSelect, "flownet")) {
             FlowNetAlignment flowNetAlignmentTmp = new FlowNetAlignment(alignmentOutputSize, images, glProg, glUtils, this, minExpIdx);
             flowNetAlignmentTmp.parameters = parameters;
@@ -766,15 +543,7 @@ public class ESD4D extends GLOneScript {
         if (Objects.equals(tuning.alignerSelect, "halide")) {
             // CPU/NEON Halide path; identical Result
             // atlas format, so the merge below is unchanged.
-            boolean halideRefine = tuning.halideRefineFlow;
-            if (!halideRefine && tuning.alignDebugCompare == 1) {
-                // The aligner debug compare indexes both aligners' atlases
-                // cell-by-cell on the shared raw/16 grid; the level-1-native
-                // atlas does not match it. Force the refined field for this
-                // run so the comparison stays meaningful.
-                Log.d("ESD4D", "alignDebugCompare: forcing Halide flow refinement on (raw/16 grid)");
-                halideRefine = true;
-            }
+            boolean halideRefine = tuning.refineNet;
             if (!halideRefine) {
                 // Plain level-1 field: one vector per 32 raw px. Resize the
                 // atlas to that native density so every vector is packed 1:1
@@ -797,7 +566,7 @@ public class ESD4D extends GLOneScript {
             halideAlignment.noiseS = rawNoiseS * alignmentNoiseModelScale;
             halideAlignment.noiseO = rawNoiseO * alignmentNoiseModelScale;
             halideAlignment.gyroHomographies = gyroHomographies;
-            if (alignmentObserver != null || tuning.alignDebugCompare == 1) {
+            if (alignmentObserver != null) {
                 try (HalideAlignment batch = halideAlignment) {
                     batch.Run();
                 }
@@ -806,25 +575,6 @@ public class ESD4D extends GLOneScript {
                 frameAlignment.startStreaming();
             }
             alignmentTex = halideAlignment.Result;
-            if (tuning.alignDebugCompare == 1 && gyroFrames == 0) {
-                logAlignerCompare(alignmentOutputSize, images);
-            } else if (tuning.alignDebugCompare == 1) {
-                Log.d("ESD4D", "Aligner comparison skipped: Halide vectors are gyro-space residuals");
-            }
-        } else if (Objects.equals(tuning.alignerSelect, "gl")) {
-            PyramidAlignment pyramidAlignment = new PyramidAlignment(alignmentOutputSize, images, glProg, glUtils, this);
-            pyramidAlignment.parameters = parameters;
-            pyramidAlignment.startLevel = tuning.alignmentStartLevel;
-            pyramidAlignment.shareInputTextures(inputBase, inputAlter);
-            // P2 (H2): lend baseDiff as pyramid scratch. Valid only when the
-            // packed grid matches rawHalf exactly (cfaShift==0); otherwise the
-            // 1-px size mismatch would diverge border texels.
-            if (cfaShift.x == 0 && cfaShift.y == 0) pyramidAlignment.borrowTempTexture(baseDiff);
-            long startTime = System.currentTimeMillis();
-            pyramidAlignment.Run();
-            Log.d("ESD4D", "Alignment time: " + (System.currentTimeMillis() - startTime) + "ms");
-            alignmentTex = pyramidAlignment.Result;
-            pyramidAlignment.close();
         } else if (Objects.equals(tuning.alignerSelect, "off")) {
             alignmentTex = new GLTexture(alignmentOutputSize, new GLFormat(GLFormat.DataType.FLOAT_16, 4),
                     BufferUtils.getFrom(new float[alignmentOutputSize.x * alignmentOutputSize.y * 4]),
@@ -878,7 +628,7 @@ public class ESD4D extends GLOneScript {
                 frameAlignment.alignFrame(ind);
                 shift = new Point(0, 0);
             } else {
-                shift = PyramidAlignment.alignmentShift(parameters, ind);
+                shift = parameters.alignmentShift(ind);
             }
             //int f = 1;
             Log.d("ESD4D", "load:"+frame.pair.curlayer.name() + " " + frame.pair.layerMpy);
@@ -1210,87 +960,5 @@ public class ESD4D extends GLOneScript {
         }
         if(kernelsMap != null) kernelsMap.close();
         GLTexture.notClosed();
-    }
-
-    /**
-     * Debug: runs the GL block-pyramid aligner in addition to the already
-     * computed Halide atlas (alignmentTex) and logs per-frame differences
-     * between the two vector fields. A constant offset reveals a packing or
-     * sign-convention bug; scene-scaled differences reveal a grid/phase
-     * mismatch; random differences are matcher noise.
-     */
-    private void logAlignerCompare(Point atlasSize, ArrayList<ImageFrame> images) {
-        try {
-            long t0 = System.currentTimeMillis();
-            PyramidAlignment pyramidAlignment = new PyramidAlignment(atlasSize, images, glProg, glUtils, this);
-            pyramidAlignment.parameters = parameters;
-            pyramidAlignment.startLevel = tuning.alignmentStartLevel;
-            pyramidAlignment.Run();
-            Log.d("AlignerCompare", "GL pyramid reference computed in "
-                    + (System.currentTimeMillis() - t0) + "ms");
-
-            Point rawHalf = new Point(parameters.rawSize.x / 2, parameters.rawSize.y / 2);
-            float[] halide = readAtlasFloats(alignmentTex, atlasSize);
-            float[] glpyr = readAtlasFloats(pyramidAlignment.Result, atlasSize);
-            pyramidAlignment.close();
-            if (halide == null || glpyr == null) return;
-
-            for (int f = 1; f < images.size(); f++) {
-                Point shift = PyramidAlignment.alignmentShift(parameters, f);
-                ArrayList<Float> dxs = new ArrayList<>();
-                ArrayList<Float> dys = new ArrayList<>();
-                float sdx = 0, sdy = 0;
-                for (int ty = 0; ty < parameters.alignmentSize.y; ty++) {
-                    for (int tx = 0; tx < parameters.alignmentSize.x; tx++) {
-                        int o = ((shift.y + ty) * atlasSize.x + shift.x + tx) * 4;
-                        if (o + 3 >= glpyr.length) continue;
-                        float hdx = decodeDx(halide, o, rawHalf.x), hdy = decodeDy(halide, o, rawHalf.y);
-                        float gdx = decodeDx(glpyr, o, rawHalf.x), gdy = decodeDy(glpyr, o, rawHalf.y);
-                        dxs.add(hdx - gdx);
-                        dys.add(hdy - gdy);
-                        sdx += hdx - gdx;
-                        sdy += hdy - gdy;
-                    }
-                }
-                int n = dxs.size();
-                // A few sample cells: center + four corners of the grid.
-                StringBuilder samples = new StringBuilder();
-                int[][] probe = {
-                        {parameters.alignmentSize.x / 2, parameters.alignmentSize.y / 2},
-                        {2, 2}, {parameters.alignmentSize.x - 3, 2},
-                        {2, parameters.alignmentSize.y - 3},
-                        {parameters.alignmentSize.x - 3, parameters.alignmentSize.y - 3}};
-                for (int[] pc : probe) {
-                    int o = ((shift.y + pc[1]) * atlasSize.x + shift.x + pc[0]) * 4;
-                    if (o + 3 >= glpyr.length) continue;
-                    samples.append(String.format(" [(%d,%d) h(%+.1f,%+.1f) g(%+.1f,%+.1f)]",
-                            pc[0], pc[1],
-                            decodeDx(halide, o, rawHalf.x), decodeDy(halide, o, rawHalf.y),
-                            decodeDx(glpyr, o, rawHalf.x), decodeDy(glpyr, o, rawHalf.y)));
-                }
-                Log.d("AlignerCompare", String.format(
-                        "frame %d: mean diff (%+.2f,%+.2f) rawHalf texels over %d cells%s",
-                        f, sdx / n, sdy / n, n, samples));
-            }
-        } catch (Throwable tr) {
-            Log.w("AlignerCompare", "comparison failed", tr);
-        }
-    }
-
-    private static float decodeDx(float[] atlas, int o, float rawHalf) {
-        return (float) Math.floor(atlas[o] * rawHalf + 0.5f) + atlas[o + 2];
-    }
-
-    private static float decodeDy(float[] atlas, int o, float rawHalf) {
-        return (float) Math.floor(atlas[o + 1] * rawHalf + 0.5f) + atlas[o + 3];
-    }
-
-    private static float[] readAtlasFloats(GLTexture tex, Point size) {
-        java.nio.ByteBuffer buf = tex.textureBuffer(tex.mFormat);
-        buf.order(java.nio.ByteOrder.nativeOrder());
-        java.nio.FloatBuffer fb = buf.asFloatBuffer();
-        float[] out = new float[size.x * size.y * 4];
-        fb.get(out);
-        return out;
     }
 }

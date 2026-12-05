@@ -87,8 +87,12 @@ void main() {
     // Preserve that translation before the legacy integer lookup truncates it.
     vec2 nearest = round(flowOut);
     flowOut = mix(flowOut, nearest, lessThan(abs(flowOut-nearest), vec2(1e-5)));
+#ifdef CFA_COVERAGE
+    vec4 bayerAlter = gatherCfa(xy, flowOut);
+#else
     ivec2 align = ivec2(flowOut);
     ivec2 aligned = clamp(xy + align, ivec2(0), outSize - ivec2(1));
     vec4 bayerAlter = imageLoad(alterTexture, aligned);
+#endif
     imageStore(outTexture, xy, clamp(bayerAlter*vec4(exposure), vec4(0.0), vec4(1.0)));
 }

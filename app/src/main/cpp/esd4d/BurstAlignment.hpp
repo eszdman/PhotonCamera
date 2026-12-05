@@ -5,10 +5,14 @@
 #pragma once
 
 #include "Burst.hpp"
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+#include <atomic>
+#include <future>
+#endif
 
 namespace photon::esd4d {
 
-class BlockAlignment;
+struct BurstState;
 
 struct MatchedFrame {
     BurstFrame frame;
@@ -19,26 +23,25 @@ struct MatchedFrame {
 // outlive this object, including while the Halide producer is joining.
 class BurstAlignment {
   public:
-    BurstAlignment(const BurstOptions&, std::vector<BurstFrame>&, NoiseModel);
+    BurstAlignment(BurstState&, std::vector<std::size_t> order);
     ~BurstAlignment();
+    BurstAlignment(const BurstAlignment&) = delete;
+    BurstAlignment& operator=(const BurstAlignment&) = delete;
 
-    void prepareForMerge(ComputeContext&);
+    void releaseReferenceForMerge();
     // Returns the next frame in exposure order once the matcher has finished reading it.
     // The consumer owns its pixels and may release them after staging the GPU upload.
     std::optional<MatchedFrame> awaitNextFrame();
 
   private:
-    Warp warpAt(std::size_t position);
-    const BurstOptions& options_;
+    const MotionProvider& motion_;
     std::vector<BurstFrame>& frames_;
-    NoiseModel noise_;
-    AlignerSelect matcher_;
     std::vector<std::size_t> order_;
     std::size_t nextPosition_ = 0;
-    std::unique_ptr<BlockAlignment> blocks_;
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
-    class HalideWorker;
-    std::unique_ptr<HalideWorker> halide_;
+    std::atomic<bool> stop_{false};
+    std::vector<std::future<Warp>> fields_;
+    std::future<void> worker_;
 #endif
 };
 

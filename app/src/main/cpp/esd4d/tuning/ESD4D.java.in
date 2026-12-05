@@ -14,7 +14,7 @@ public final class @GROUP@ {
 @FIELDS@
 
     public boolean supportsKomputeMerge() {
-        return (gyroOnly || !"flownet".equals(alignerSelect)) && alignDebugCompare == 0 && !profileGpuSync;
+        return (gyroOnly || !"flownet".equals(alignerSelect)) && !profileGpuSync;
     }
 
     public double[] pack() {

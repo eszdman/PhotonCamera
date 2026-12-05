@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
-Offline benchmark for Photon Camera's block-pyramid burst alignment
-(app/src/main/assets/shaders/alignment/align.glsl + the PyramidAlignment java loop).
+Offline benchmark for PhotonCamera's retired GPU block-pyramid burst alignment.
 
-Runs the *actual* app shader (unmodified, read from the app assets) inside a
+Runs the archived alignment shader inside a
 desktop OpenGL 4.3+ context via moderngl, on synthetic bursts with known
 ground-truth shifts, and measures:
   - robustness: tile alignment error vs. ground truth (median / p90 / % bad tiles)
@@ -26,11 +25,9 @@ import time
 
 import numpy as np
 
-APP_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-SHADER_PATH = os.path.join(APP_ROOT, "app", "src", "main", "assets",
-                           "shaders", "alignment", "align.glsl")
-NORMALIZE_PATH = os.path.join(APP_ROOT, "app", "src", "main", "assets",
-                              "shaders", "alignment", "normalize.glsl")
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHADER_PATH = os.path.join(HERE, "align.glsl")
+NORMALIZE_PATH = os.path.join(HERE, "normalize.glsl")
 
 # ---------------------------------------------------------------- shader port
 

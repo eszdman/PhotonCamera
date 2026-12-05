@@ -4,10 +4,15 @@
 
 package com.particlesdevs.photoncamera.processing.processor;
 
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.util.Pair;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.particlesdevs.photoncamera.BuildConfig;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.render.ColorCorrectionTransform;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
 import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
@@ -41,8 +46,20 @@ public class KomputeBurstDeviceTest {
         for (int i=0; i<width*height; i++) input.putShort(i*2,(short)544);
         ArrayList<ImageFrame> frames = new ArrayList<>();
         KomputeBurst result = null;
-        PostPipeline pipeline = new PostPipeline();
+        PostPipeline pipeline = new PostPipeline() {
+            @Override public Bitmap Run(ByteBuffer input, Parameters parameters) {
+                throw new AssertionError("Native burst post render fell back to GLES");
+            }
+        };
+        SharedPreferences prefs = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences();
+        String key = "pref_tunable_postpipeline_denoiser";
+        String saved = prefs.getString(key, null);
+        String refineKey = "pref_tunable_esd4d_refinenet";
+        boolean hadRefine = prefs.contains(refineKey);
+        int savedRefine = prefs.getInt(refineKey, 0);
+        boolean originalNr = PhotonCamera.getSettings().hdrxNR;
         try {
+            prefs.edit().putInt(refineKey, 1).commit();
             for (int i=0; i<3; i++) {
                 ImageFrame frame = new ImageFrame(input);
                 frames.add(frame);
@@ -68,13 +85,30 @@ public class KomputeBurstDeviceTest {
             assertEquals(82*48*4,pipeline.kernelParams.capacity());
             for (int i=3; i<pipeline.kernelParams.capacity(); i+=4)
                 assertEquals((short)0x3c00,pipeline.kernelParams.get(i));
+            assertTrue("Reference kernel sigma", pipeline.kernelSigma > 0);
+            p.whitePoint = new float[]{1, 1, 1};
+            p.sensorPix = new Rect(0, 0, width, height);
+            p.sensorToProPhoto = new float[]{1,0,0,0,1,0,0,0,1};
+            p.CCT = new ColorCorrectionTransform();
+            p.CCT.matrix = p.sensorToProPhoto.clone();
+            p.noiseModeler.computeStackingNoiseModel(frames.size());
+            prefs.edit().putString(key, "kernel_v3").commit();
+            PhotonCamera.getSettings().hdrxNR = true;
+            Bitmap bitmap = pipeline.runCapture(result.bayer, p);
+            assertTrue(bitmap.getWidth() > 0 && bitmap.getHeight() > 0);
+            bitmap.recycle();
         } finally {
+            SharedPreferences.Editor restore = prefs.edit().putString(key, saved);
+            if (hadRefine) restore.putInt(refineKey, savedRefine);
+            else restore.remove(refineKey);
+            restore.commit();
+            PhotonCamera.getSettings().hdrxNR = originalNr;
             for (ImageFrame f : frames) if (f.buffer != null) f.close();
             if (result != null) {
                 Allocator.free(result.bayer);
                 result.releaseKernels();
             }
-            if (pipeline.kernelParamsBase != null) Allocator.free(pipeline.kernelParamsBase);
+            pipeline.close();
         }
     }
 }

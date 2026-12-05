@@ -2,7 +2,37 @@
 // Created by eszdman on 19.11.2026.
 //
 
+#ifndef PHOTON_ESD4D_HALIDE_MATCHER_SETTINGS
+#define PHOTON_ESD4D_HALIDE_MATCHER_SETTINGS
+
+#include "framework/tuning/Annotations.hpp"
+
+namespace photon::esd4d {
+
+struct HalideMatcherSettings {
+    TUNABLE_OPTION("Alignment", "refineNet",
+            "Use the raw/2 guide and a small neural network to refine Halide subpixel motion. "
+            "Outputs one vector per 16 raw pixels. Off uses one per 32 raw pixels")
+    bool refineNet = false;
+
+    TUNABLE_OPTION("Alignment", "Halide accurate subpixel",
+            "Fit fractional motion on the existing Halide grid, with noise-aware shift scoring. Off "
+            "uses the faster original matcher. With refineNet, this selects the seed for the network")
+    bool halideAccurateSubpixel = true;
+
+    TUNABLE_OPTION("Alignment", "Halide global coarse seed",
+            "Experimental: ambiguous coarse tiles prefer a shift supported by the whole image; strong "
+            "local matches can override it. Keeps the existing grid. Requires accurate subpixel and refineNet off")
+    bool halideCoarseGlobal = false;
+};
+
+} // namespace photon::esd4d
+#endif
+
+#ifndef PHOTON_DISCOVER_TUNABLES
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include "Alignment.hpp"
+#include "Burst.hpp"
 #include "halfConvert.h"
 #include "HalideBuffer.h"
 #include "align_pads.h"
@@ -12,8 +42,10 @@
 #include "alignburst_f16_global.h"
 #include "alignburst_f16_precise.h"
 #include "alignburst_f16_reference.h"
-#include "alignflow_base.h"
-#include "alignflow_f16.h"
+#include "alignburst_f16_l0.h"
+#include "alignburst_f16_reference_l0.h"
+#include "alignburst_f16_precise_l0.h"
+#include "halide/refineNet/refine_net.h"
 #include <cmath>
 #include <stdexcept>
 
@@ -61,11 +93,11 @@ struct PreciseAlignment::State {
     bool precise, accurate, refine;
     std::array<Buffer<std::uint16_t>, 5> q3;
     std::array<Buffer<std::uint8_t>, 5> u8;
-    Buffer<std::int32_t> gradients;
+    RefineNetPtr network;
     State(int width, int height, const std::vector<std::uint16_t>& ref, bool accurateMode,
           bool refineMode, bool noiseAware)
-        : w(width), h(height), precise(accurateMode && !refineMode && noiseAware),
-          accurate(accurateMode && !refineMode), refine(refineMode) {
+        : w(width), h(height), precise(accurateMode && noiseAware),
+          accurate(accurateMode), refine(refineMode) {
         auto input = rawView(w, h, ref);
         int status;
         if (precise) {
@@ -78,15 +110,28 @@ struct PreciseAlignment::State {
         if (status)
             throw std::runtime_error("Halide reference pyramid failed");
         if (refine) {
-            gradients = Buffer<std::int32_t>(3, tileCount(w / 2), tileCount(h / 2));
-            if (alignflow_base(u8[0], gradients))
-                throw std::runtime_error("Halide flow gradients failed");
+            auto cache = [&](const auto& l0) {
+                network.reset(refine_net_create(w / 2, h / 2, l0.dim(1).stride(), &l0(0, 0), precise));
+            };
+            if (precise) cache(q3[0]); else cache(u8[0]);
+            if (!network) throw std::runtime_error("Could not initialize refineNet");
         }
     }
 };
 PreciseAlignment::PreciseAlignment(int w, int h, const std::vector<std::uint16_t>& base, bool accurate,
                                    bool refine, bool noiseAware)
     : state_(std::make_unique<State>(w, h, base, accurate, refine, noiseAware)) {}
+PreciseAlignment::PreciseAlignment(const BurstOptions& options, const std::vector<std::uint16_t>& base, NoiseModel noise)
+    : PreciseAlignment(options.sensor.width, options.sensor.height, base, options.tunables.halideAccurateSubpixel,
+                       options.tunables.refineNet, noise.s > 0 || noise.o > 0) {}
+
+Warp PreciseAlignment::estimate(const BurstFrame& frame, const BurstOptions& options, NoiseModel noise) const {
+    const auto prewarped = frame.homography ? prewarpBayer(options.sensor, frame.pixels, *frame.homography)
+                                            : std::vector<std::uint16_t>{};
+    return estimate(frame.homography ? prewarped : frame.pixels, frame.exposure(),
+                    float(noise.s), float(noise.o), options.tunables.halideCoarseGlobal);
+}
+
 PreciseAlignment::~PreciseAlignment() = default;
 
 Warp PreciseAlignment::estimate(const std::vector<std::uint16_t>& frame, float exposure, float noiseS,
@@ -96,7 +141,19 @@ Warp PreciseAlignment::estimate(const std::vector<std::uint16_t>& frame, float e
     int nx = tileCount(s.w / 4), ny = tileCount(s.h / 4);
     Buffer<float> motion(2, nx, ny);
     int status;
-    if (s.precise) {
+    Buffer<> guide;
+    if (s.refine && s.precise) {
+        auto& l = s.q3;
+        guide = Buffer<std::uint16_t>(s.w / 2, s.h / 2);
+        status = alignburst_f16_precise_l0(l[0], l[1], l[2], l[3], l[4], input, 1 / exposure,
+                                          noiseS * (1 + exposure), noiseO * (1 + exposure * exposure),
+                                          0, motion, guide);
+    } else if (s.refine) {
+        auto& l = s.u8;
+        guide = Buffer<std::uint8_t>(s.w / 2, s.h / 2);
+        auto kernel = s.accurate ? alignburst_f16_l0 : alignburst_f16_reference_l0;
+        status = kernel(l[0], l[1], l[2], l[3], l[4], input, 1 / exposure, motion, guide);
+    } else if (s.precise) {
         auto& l = s.q3;
         status = alignburst_f16_precise(l[0], l[1], l[2], l[3], l[4], input, 1 / exposure,
                                         noiseS * (1 + exposure), noiseO * (1 + exposure * exposure),
@@ -114,13 +171,14 @@ Warp PreciseAlignment::estimate(const std::vector<std::uint16_t>& frame, float e
         nx = tileCount(s.w / 2);
         ny = tileCount(s.h / 2);
         Buffer<float> dense(2, nx, ny);
-        if (alignflow_f16(s.u8[0], s.gradients, input, 1 / exposure, motion, dense))
-            throw std::runtime_error("Halide flow refinement failed");
-        motion = medianField(dense);
+        if (!refine_net_run(s.network.get(), guide.data(), guide.dim(1).stride(), motion.data(),
+                            motion.number_of_elements(), dense.data(), dense.number_of_elements()))
+            throw std::runtime_error("refineNet estimation failed");
+        motion = std::move(dense);
     }
     Warp warp;
     warp.tile = s.refine ? 16 : 32;
-    warp.sampling = Sampling::Lanczos2;
+    warp.sampling = HalideMergeSampling::lanczos2;
     warp.fieldWidth = nx;
     warp.fieldHeight = ny;
     warp.field.resize(std::size_t(nx) * ny * 4);
@@ -135,3 +193,5 @@ Warp PreciseAlignment::estimate(const std::vector<std::uint16_t>& frame, float e
     return warp;
 }
 } // namespace photon::esd4d
+#endif // ESD4D_HAS_PRECISE_ALIGNMENT
+#endif // PHOTON_DISCOVER_TUNABLES

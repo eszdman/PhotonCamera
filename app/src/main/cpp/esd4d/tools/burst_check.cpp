@@ -11,7 +11,6 @@
 #include "HotPixels.hpp"
 #include "KernelMap.hpp"
 #include "Noise.hpp"
-#include "Pyramid.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -33,7 +32,7 @@ void testTunables() {
     std::istringstream file("cfaResidualRobustness=false\n"
                             "halideMergeSampling=nearest\n"
                             "noiseMpy=1.25\n"
-                            "noiseScanSubsample=2\n");
+                            "MAX_REASONABLE_HOTPIXELS=1600\n");
     auto settings = loadTunables(file);
     std::vector<double> packed{Esd4dSchema::tag};
     Esd4dSchema::visit(settings, [&](const char*, auto value, double, double, std::initializer_list<std::string_view>) {
@@ -41,7 +40,7 @@ void testTunables() {
     });
     auto decoded = unpackTunables(packed.data(), packed.size());
     require(!decoded.cfaResidualRobustness && decoded.halideMergeSampling == HalideMergeSampling::nearest &&
-            decoded.noiseMpy == 1.25f && decoded.noiseScanSubsample == 2 && decoded.enableAdaptiveNoise,
+            decoded.noiseMpy == 1.25f && decoded.MAX_REASONABLE_HOTPIXELS == 1600 && decoded.enableAdaptiveNoise,
             "Tunable values changed in transit");
 
     auto rejects = [](auto action) {
@@ -51,7 +50,7 @@ void testTunables() {
     require(rejects([&] { unpackTunables(packed.data(), packed.size() - 1); }), "Accepted short snapshot");
     packed.front()++;
     require(rejects([&] { unpackTunables(packed.data(), packed.size()); }), "Accepted stale schema");
-    for (auto text : {"unknown=1", "noiseScanSubsample=1.5", "cfaResidualRobustness=2",
+    for (auto text : {"unknown=1", "MAX_REASONABLE_HOTPIXELS=1.5", "cfaResidualRobustness=2",
                       "noiseMpy=nan", "halideMergeSampling=unknown", "noiseMpy=2\nnoiseMpy=1"}) {
         std::istringstream invalid(text);
         require(rejects([&] { loadTunables(invalid); }), "Accepted invalid tunable");
@@ -95,6 +94,76 @@ void testBayer() {
     require(unpackSensorBits(small, bytes, sizeof(bytes), 10) ==
                 std::vector<std::uint16_t>({1023, 0, 1, 1022}),
             "Packed 10-bit decode mismatch");
+    // Include rows with a SIMD tail and rows beginning halfway through a byte.
+    std::mt19937 rng(310);
+    for (int width : {2, 16, 20, 34, 4096}) {
+        Sensor sensor{width, 8, 3, {60.25f, 63.5f, 72.f, 75.75f}, 893};
+        std::vector<std::uint8_t> packed(std::size_t(width) * sensor.height * 10 / 8);
+        for (auto& byte : packed) byte = static_cast<std::uint8_t>(rng());
+        auto reference = unpackSensorBits(sensor, packed.data(), packed.size(), 10);
+        normalizeBayer(sensor, reference, SampleFormat::SensorU16);
+        require(unpackNormalizedRaw10(sensor, packed.data(), packed.size()) == reference,
+                "Fused RAW10 decode changed normalized Bayer values");
+    }
+}
+
+void testPackedBurst() {
+    BurstOptions opt;
+    opt.sensor = {192, 64, 2, {63, 61.5f, 65.25f, 62}, 1023};
+    opt.tunables.enableAdaptiveNoise = false;
+    opt.tunables.alignerSelect = AlignerSelect::halide;
+    std::vector<BurstFrame> packed(3), decoded(3);
+    std::mt19937 rng(492);
+    for (std::size_t i = 0; i < packed.size(); ++i) {
+        auto& raw = packed[i].packedRaw10;
+        raw.resize(std::size_t(opt.sensor.width) * opt.sensor.height * 10 / 8);
+        for (auto& byte : raw) byte = static_cast<std::uint8_t>(rng());
+        decoded[i].pixels = unpackSensorBits(opt.sensor, raw.data(), raw.size(), 10);
+        packed[i].layerMultiplier = decoded[i].layerMultiplier = i == 2 ? 4.f : 1.f;
+    }
+    for (bool repair : {false, true}) {
+        opt.tunables.enableHotPixelCorrection = repair;
+        auto expected = processBurst(opt, decoded);
+        auto actual = processBurst(opt, packed);
+        require(actual.normalizedBayer == expected.normalizedBayer && actual.kernelMap == expected.kernelMap,
+                "Packed RAW10 burst changed the merge or reference kernels");
+    }
+}
+
+// Capture and the public packed-frame replay API must wire the same inputs to both shaders.
+void testMergeReplay() {
+    BurstOptions options;
+    options.sensor = {64, 48, 1, {}, 1023};
+    options.sensorNoise = {.002, .0001};
+    options.tunables.enableAdaptiveNoise = false;
+    Warp motion;
+    motion.sampling = HalideMergeSampling::bilinear;
+    motion.field = {1.f / 32.f, 0, .25f, 0};
+    motion.sensorNoiseS = float(options.sensorNoise.s);
+    motion.sensorNoiseO = float(options.sensorNoise.o);
+    options.motion = [&](std::size_t, const BurstFrame&, const BurstFrame&) { return motion; };
+
+    std::vector<BurstFrame> frames(4);
+    for (std::size_t n = 0; n < frames.size(); ++n) {
+        auto& frame = frames[n];
+        frame.format = SampleFormat::NormalizedF16;
+        frame.layerMultiplier = n == 2 ? 2.f : 1.f;
+        for (int i = 0; i < options.sensor.width * options.sensor.height; ++i)
+            frame.pixels.push_back(f32ToF16((32.f + (i + 3 * n) % 64) / (256.f * frame.layerMultiplier)));
+    }
+    auto context = std::make_shared<ComputeContext>();
+    const auto base = packBayer(options.sensor, frames[0].pixels, frames[0].format, 1);
+    for (bool coverage : {false, true}) {
+        options.tunables.mergeType = coverage ? MergeType::cfaCoverage : MergeType::current;
+        auto capture = processBurst(options, frames, context);
+        RobustMerge replay(context, capture.geometry, base, capture.kernelMap, true, false, coverage);
+        for (auto index : {2, 1, 3}) { // The shortest exposure merges first.
+            const auto& frame = frames[index];
+            auto packed = packBayer(options.sensor, frame.pixels, frame.format, 1);
+            replay.submitFrame(packed, motion, motion.sensorNoiseS, motion.sensorNoiseO, 1 / frame.layerMultiplier);
+        }
+        require(capture.normalizedBayer == replay.normalizedBayer(), "Capture and packed-frame replay differ");
+    }
 }
 
 void testHalfPacking() {
@@ -283,6 +352,7 @@ void testAlignment() {
     options.sensor = {256, 224, 0, {}, 4095};
     options.sensorNoise = {.0001, .000001};
     auto [ref, alt] = translatedPair(options.sensor);
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
     auto verify = [&](const Warp& warp, float tolerance) {
         std::vector<float> errors;
         for (int y = 1; y < warp.fieldHeight - 1; ++y)
@@ -297,10 +367,6 @@ void testAlignment() {
             throw std::runtime_error("Incorrect translation, median vector error " +
                                      std::to_string(*mid));
     };
-    ComputeContext ctx;
-    BlockAlignment blocks(ctx, options, ref, options.sensorNoise);
-    verify(blocks.estimate(alt), 1.0f);
-#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
     for (bool refine : {false, true}) {
         PreciseAlignment matcher(256, 224, ref.pixels, true, refine, true);
         verify(matcher.estimate(alt.pixels, 1, .0001f, .000001f, false), .65f);
@@ -310,7 +376,7 @@ void testAlignment() {
     auto shorter = alt;
     shorter.layerMultiplier = 1.5f;
     auto parallel = processBurst(options, {ref, alt, shorter});
-    PreciseAlignment sequential(256, 224, ref.pixels, options.tunables.halideAccurateSubpixel, options.tunables.halideRefineFlow, true);
+    PreciseAlignment sequential(256, 224, ref.pixels, options.tunables.halideAccurateSubpixel, options.tunables.refineNet, true);
     std::vector<std::size_t> visited;
     options.motion = [&, &expectedPixels = ref.pixels](std::size_t index, const BurstFrame& reference,
                                                        const BurstFrame& frame) {
@@ -354,23 +420,46 @@ void testNoiseCalibration() {
                 frame.pixels.push_back(f32ToF16(std::clamp(noisy, 0.f, 1.f)));
             }
     }
+    const auto geometry = geometryFor(opts.sensor);
+    auto guide = kernelLuma(geometry, packBayer(opts.sensor, frames[0].pixels, frames[0].format, 1));
     bool committed = false;
-    opts.calibration.commit = [&](NoiseModel model) {
+    opts.calibration.commit = [&](NoiseModel model, float confidence) {
+        require(confidence >= .8f, "Low confidence measurement reached memory");
         committed = true;
-        return std::optional<NoiseEstimate>{{model, true}};
+        return std::optional<NoiseModel>{model};
     };
-    ComputeContext ctx;
-    auto result = calibrateNoise(ctx, opts, frames);
-    require(result.measured && committed, "Identifiable noise model was not fitted");
-    double fit = result.applied.s * .15 + result.applied.o,
-           expected = opts.sensorNoise.s * .15 + opts.sensorNoise.o;
-    require(std::abs(fit / expected - 1) < .15, "Incorrect calibrated sensor noise");
-    opts.calibration.prior = NoiseEstimate{{.00023, .000008}, true};
-    frames.front().iso = 0;
+    auto result = calibrateNoise(opts, geometry, guide, 1);
+    require(result.measured && result.confidence > 0 && committed == (result.confidence >= .8f),
+            "Image estimate did not follow confidence policy");
+    const double predicted = result.applied.s * .15 + result.applied.o;
+    const double expected = opts.sensorNoise.s * .15 + opts.sensorNoise.o;
+    require(std::abs(std::sqrt(predicted / expected) - 1) < .25, "Incorrect guide noise sigma");
+    // A dim scene can span multiple shadow levels with no midtone tiles.
+    const int width = geometry.rawHalfWidth + geometry.shiftX;
+    const int height = geometry.rawHalfHeight + geometry.shiftY;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const float mean = x < width / 2 ? .003f : .018f;
+            const float deviation = std::sqrt((.0025f * mean + .000018f) / 4.f);
+            guide[y * kernelLumaWidth(geometry) + x] = std::sqrt(std::max(0.f, mean + normal(rng) * deviation));
+        }
     committed = false;
-    auto prior = calibrateNoise(ctx, opts, frames);
-    require(!committed && !prior.measured && prior.applied.s == .00023,
-            "Stored prior was lost on an ineligible burst");
+    auto dim = calibrateNoise(opts, geometry, guide, 1);
+    require(dim.measured && dim.confidence > 0 && committed == (dim.confidence >= .8f),
+            "Smooth shadow levels did not produce a scored image estimate");
+    opts.calibration.prior = NoiseModel{.00023, .000008};
+    std::fill(guide.begin(), guide.end(), 0.f);
+    committed = false;
+    auto prior = calibrateNoise(opts, geometry, guide, 1);
+    require(!committed && !prior.measured && prior.confidence == 0 && prior.applied.s == .00023,
+            "Black frame altered or discarded the stored model");
+    opts.calibration.prior.reset();
+    auto empty = calibrateNoise(opts, geometry, guide, 1);
+    require(!committed && !empty.measured && empty.applied.s == opts.sensorNoise.s &&
+            empty.applied.o == opts.sensorNoise.o, "Empty memory lost the black-frame fallback");
+    opts.tunables.enableAdaptiveNoise = false;
+    require(calibrateNoise(opts, geometry, guide, 1).applied.s == opts.sensorNoise.s,
+            "Disabled estimator did not retain the supplied model");
 }
 
 void testWarp() {
@@ -382,16 +471,7 @@ void testWarp() {
     PackedQuads kernels(std::size_t(g.kernelWidth) * g.kernelHeight * 2);
     for (std::size_t i = 0; i < kernels.size(); i += 2)
         kernels[i] = 0x3c003c00;
-    for (auto mode : {Sampling::Floor, Sampling::Nearest, Sampling::Bilinear, Sampling::Cubic,
-                      Sampling::Lanczos2, Sampling::Gyro, Sampling::FlowNet}) {
-        Warp warp;
-        warp.sampling = mode;
-        if (mode == Sampling::FlowNet)
-            warp.field = {2, -1, 0, 0};
-        else if (mode == Sampling::Gyro)
-            warp.homography = {1, 0, 0, 0, 1, 0, 4, -2, 1};
-        else
-            warp.field = {2.f / g.rawHalfWidth, -1.f / g.rawHalfHeight, 0, 0};
+    auto checkTranslation = [&](const Warp& warp) {
         for (bool robust : {false, true}) {
             RobustMerge merge(g, base, kernels, robust);
             merge.addFrame(source, warp, 0, 1, 1);
@@ -400,20 +480,41 @@ void testWarp() {
                 for (int x = 12; x < s.width - 12; ++x) {
                     auto i = y * s.width + x;
                     if (std::abs(halfValue(out[i]) - halfValue(ref.pixels[i])) >= .002f)
-                        throw std::runtime_error("Translated warp " + std::to_string(int(mode)) +
+                        throw std::runtime_error("Translated warp " + std::to_string(int(warp.motionModel)) +
+                                                 " sampler=" + std::to_string(int(warp.sampling)) +
                                                  " robust=" + std::to_string(robust) + " at " +
                                                  std::to_string(x) + "," + std::to_string(y) +
                                                  " produced " + std::to_string(halfValue(out[i])) +
                                                  " expected " + std::to_string(halfValue(ref.pixels[i])));
                 }
         }
+    };
+
+    Warp tiles;
+    tiles.field = {2.f / g.rawHalfWidth, -1.f / g.rawHalfHeight, 0, 0};
+    for (auto sampler : {HalideMergeSampling::texel, HalideMergeSampling::nearest, HalideMergeSampling::bilinear,
+                         HalideMergeSampling::cubic, HalideMergeSampling::lanczos2}) {
+        tiles.sampling = sampler;
+        checkTranslation(tiles);
     }
+
+    Warp gyro;
+    gyro.motionModel = MotionModel::gyro;
+    gyro.homography = {1, 0, 0, 0, 1, 0, 4, -2, 1};
+    checkTranslation(gyro);
+
+    Warp flow;
+    flow.motionModel = MotionModel::flowNet;
+    flow.field = {2, -1, 0, 0};
+    checkTranslation(flow);
 }
 } // namespace
 int main() try {
     testKernelNet(); // Exercise first-use warmup before any test submits a burst.
     testTunables();
     testBayer();
+    testPackedBurst();
+    testMergeReplay();
     testHalfPacking();
     testStagingAndLuma();
     testPackedRaw();

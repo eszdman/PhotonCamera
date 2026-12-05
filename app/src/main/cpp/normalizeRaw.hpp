@@ -17,13 +17,28 @@ static inline uint16_t normalizeSample(uint16_t v, float bl, float invScale) {
     return f32ToF16(f);
 }
 
+inline float inverseRawRange(float white, float black) {
+    const float range = white - black;
+    return 1.0f / (range > 1.0f ? range : 1.0f);
+}
+
+#if PHOTON_F16_NEON
+inline uint16x8_t normalizeRaw8(uint16x8_t samples, float32x4_t black, float32x4_t inv) {
+    auto half = [&](uint16x4_t values) {
+        const auto raw = vcvtq_f32_u32(vmovl_u16(values));
+        const auto norm = vmulq_f32(vsubq_f32(raw, black), inv);
+        return f32x4ToF16x4(vminq_f32(vmaxq_f32(norm, vdupq_n_f32(0)), vdupq_n_f32(1)));
+    };
+    return vcombine_u16(half(vget_low_u16(samples)), half(vget_high_u16(samples)));
+}
+#endif
+
 inline void normalizeRawPlane(const uint16_t* src, uint16_t* dst, int width, int height, float whiteLevel,
                               const float blackLevel[4]) {
     // Per-site inverse scale; guard against broken metadata (wl <= bl).
     float invScale[4];
     for (int c = 0; c < 4; c++) {
-        float range = whiteLevel - blackLevel[c];
-        invScale[c] = 1.0f / (range > 1.0f ? range : 1.0f);
+        invScale[c] = inverseRawRange(whiteLevel, blackLevel[c]);
     }
 
     for (int row = 0; row < height; row++) {
@@ -39,17 +54,10 @@ inline void normalizeRawPlane(const uint16_t* src, uint16_t* dst, int width, int
                                  invScale[siteRow + 1]};
         const float32x4_t blV = vld1q_f32(blPat);
         const float32x4_t invV = vld1q_f32(invPat);
-        const float32x4_t zeroV = vdupq_n_f32(0.0f);
-        const float32x4_t oneV = vdupq_n_f32(1.0f);
         int x = 0;
         for (; x + 8 <= width; x += 8) {
             uint16x8_t v = vld1q_u16(srcRow + x);
-            float32x4_t lo = vcvtq_f32_u32(vmovl_u16(vget_low_u16(v)));
-            float32x4_t hi = vcvtq_f32_u32(vmovl_u16(vget_high_u16(v)));
-            lo = vminq_f32(vmaxq_f32(vmulq_f32(vsubq_f32(lo, blV), invV), zeroV), oneV);
-            hi = vminq_f32(vmaxq_f32(vmulq_f32(vsubq_f32(hi, blV), invV), zeroV), oneV);
-            vst1_u16(dstRow + x, vreinterpret_u16_f16(vcvt_f16_f32(lo)));
-            vst1_u16(dstRow + x + 4, vreinterpret_u16_f16(vcvt_f16_f32(hi)));
+            vst1q_u16(dstRow + x, normalizeRaw8(v, blV, invV));
         }
         for (; x < width; x++) {
             int site = siteRow + (x & 1);

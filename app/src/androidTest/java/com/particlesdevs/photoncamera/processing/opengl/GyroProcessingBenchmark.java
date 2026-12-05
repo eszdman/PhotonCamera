@@ -73,7 +73,7 @@ public class GyroProcessingBenchmark {
         SharedPreferences prefs=settings.getDefaultPreferences();
         String burstKey=context.getString(R.string.pref_save_burst_dngs_key);
         String[] keys={PREFIX+"gyroprealignment",PREFIX+"gyroonly",PREFIX+"alignerselect",
-                PREFIX+"enablenoisestore",PREFIX+"profilegpusync",PREFIX+"aligndebugcompare",burstKey};
+                PREFIX+"enablenoisestore",PREFIX+"profilegpusync",burstKey};
         Map<String,?> saved=prefs.getAll();
         String savedCamera=PhotonCamera.getSettings().mCameraID;
         CameraCharacteristics savedCharacteristics=CaptureController.mCameraCharacteristics;
@@ -84,7 +84,7 @@ public class GyroProcessingBenchmark {
         try {
             settings.set(SettingsManager.SCOPE_GLOBAL,PreferenceKeys.Key.KEY_SAVE_BURST_DNGS,false);
             prefs.edit().putInt(PREFIX+"enablenoisestore",0).putInt(PREFIX+"profilegpusync",0)
-                    .putInt(PREFIX+"aligndebugcompare",0).putString(PREFIX+"alignerselect","halide").commit();
+                    .putString(PREFIX+"alignerselect","halide").commit();
             PhotonCamera.getSettings().mCameraID=cameraId;
             CaptureController controller=initializeController(context);
             PhotonCamera.setCaptureController(controller);
@@ -103,8 +103,8 @@ public class GyroProcessingBenchmark {
             controller.mSensorOrientation=camera.get(CameraCharacteristics.SENSOR_ORIENTATION);
             android.util.Log.i(TAG,"FIXTURE camera="+cameraId+" size="+originals.get(0).width+"x"+originals.get(0).height
                     +" frames="+frames+" gyroValid="+motion.stream().filter(g->g.orientationValid).count()
-                    +" halideRefine="+saved.get(PREFIX+"haliderefineflow")
-                    +" alignmentStartLevel="+saved.get(PREFIX+"alignmentstartlevel")+" fixedWhiteBalance=true");
+                    +" halideRefine="+saved.get(PREFIX+"refinenet")
+                    +" fixedWhiteBalance=true");
             for(int mode=0;mode<3;mode++) run(context,prefs,mode,-1);
             int[][] order={{0,1,2},{2,0,1},{1,2,0}};
             for(int round=0;round<rounds;round++) for(int mode:order[round%order.length]) run(context,prefs,mode,round);
@@ -197,7 +197,7 @@ public class GyroProcessingBenchmark {
             public void notifyImageSavedStatus(boolean success,Path path) { encoded.set(success); }
         };
         HdrxProcessor processor=new HdrxProcessor(listener);
-        processor.configure(0,0,CameraMode.MOTION);
+        processor.configure(0, CameraMode.MOTION);
         android.util.Log.i(TAG,"BEGIN mode="+name+" round="+round);
         long start=SystemClock.elapsedRealtimeNanos();
         try {

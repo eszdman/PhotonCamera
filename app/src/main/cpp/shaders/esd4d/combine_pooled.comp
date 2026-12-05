@@ -23,6 +23,57 @@ vec4 residualRobustWeight(vec4 penalty, float scale) {
 #define SIG_ABS 0.6027980    // sqrt(1 - 2/pi): std|X|
 #define SQRT2 1.41421356     // Var(r^2) = 2*sigma^4 for Gaussian r
 #define GATE_SENSITIVITY 2.5 // reject at this many statistic-sigmas (higher = merge more)
+#if CFA_COVERAGE
+// Keep the pooled motion gate unless a single Bayer lane disagrees with both neighborhoods.
+vec4 frameFraction(ivec2 p, float accept, vec4 baseValue, vec4 frame) {
+    ivec2 size = outputSize();
+    int count = size.x * size.y;
+    int k = indexOf(p);
+    vec4 mass = decodeQuad(aligned[count + k]);
+    vec4 laneAccept = vec4(accept);
+    vec4 recover = vec4(0.0);
+    vec4 sigma = sqrt(max(max(baseValue, frame) * noiseS + noiseO, vec4(NOISE_EPS)));
+    vec4 delta = abs(baseValue - frame) / sigma;
+    float agreeingLanes = dot(vec4(lessThan(delta, vec4(2.5))), vec4(1.0));
+    if (accept > 0.0 && agreeingLanes >= 3.0 && any(greaterThan(delta, vec4(4.0))) &&
+        all(greaterThan(p, cfaShift)) && all(lessThan(p + 1, rawHalf))) {
+        // Require same-phase spatial and temporal evidence. A shifted point or edge
+        // present in either neighborhood widens the envelope and keeps the normal gate.
+        vec4 lo = vec4(1.0), hi = vec4(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                if (x == 0 && y == 0) continue;
+                ivec2 at = p + ivec2(x, y);
+                vec4 ref = readBase(at), alt = readAligned(at);
+                lo = min(lo, min(ref, alt));
+                hi = max(hi, max(ref, alt));
+            }
+        }
+        // Texture raises the threshold even if the sensor noise model is very small.
+        sigma = max(sigma, 0.25 * (hi - lo));
+        vec4 refExcess = max(lo - baseValue, baseValue - hi) / sigma;
+        vec4 altExcess = max(lo - frame, frame - hi) / sigma;
+        recover = smoothstep(3.0, 6.0, refExcess) * (1.0 - smoothstep(1.0, 3.0, altExcess));
+        // A barely covered alternate carries little evidence about the reference.
+        recover *= smoothstep(0.0, 0.5, mass);
+        vec4 reject = smoothstep(3.0, 6.0, altExcess) * (1.0 - smoothstep(1.0, 3.0, refExcess));
+        laneAccept = mix(laneAccept, vec4(1.0), recover) * (1.0 - reject);
+    }
+    vec4 contribution = laneAccept * mass;
+    vec4 fraction;
+    for (int lane = 0; lane < 4; ++lane) {
+        int i = count + 4 * k + lane;
+        float prior = supportInitialized ? support[i] : 1.0;
+        // A stuck reference site must be able to recover after many rejected alternates.
+        prior = mix(prior, 1.0, recover[lane]);
+        float total = prior + contribution[lane];
+        support[i] = total;
+        fraction[lane] = contribution[lane] / total;
+    }
+    return fraction;
+}
+#endif
+
 // The edge path counts only valid sites and shares one tap weight between the two greens.
 void combine(bool masked) {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
@@ -98,7 +149,11 @@ void combine(bool masked) {
     }
     float updated = accepted + comb.r;
     imageStore(supportTexture, xy, vec4(updated));
+#if CFA_COVERAGE
+    imageStore(outTexture, xy, mix(base, diff, frameFraction(xy, comb.r, base, diff)));
+#else
     imageStore(outTexture, xy, mix(base, diff, comb / updated));
+#endif
 }
 
 const uint tileWidth = gl_WorkGroupSize.x + 10u;
@@ -171,7 +226,12 @@ void combineInterior() {
         accept = 0.0;
     float updated = accepted + accept;
     imageStore(supportTexture, xy, vec4(updated));
+#if CFA_COVERAGE
+    vec4 baseValue = imageLoad(inTexture, xy);
+    imageStore(outTexture, xy, mix(baseValue, frame, frameFraction(xy, accept, baseValue, frame)));
+#else
     imageStore(outTexture, xy, mix(imageLoad(inTexture, xy), frame, accept / updated));
+#endif
 }
 
 void main() {

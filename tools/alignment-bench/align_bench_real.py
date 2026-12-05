@@ -32,9 +32,7 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP_ROOT = os.path.join(HERE, "..", "..")
-SHADER_PATH = os.path.join(APP_ROOT, "app", "src", "main", "assets",
-                           "shaders", "alignment", "align.glsl")
+SHADER_PATH = os.path.join(HERE, "align.glsl")
 # pre-robust-cost shader (plain SAD), exported with
 #   git show cd7136d7^:app/src/main/assets/shaders/alignment/align.glsl
 LEGACY_SHADER_PATH = os.path.join(HERE, "legacy_align.glsl")

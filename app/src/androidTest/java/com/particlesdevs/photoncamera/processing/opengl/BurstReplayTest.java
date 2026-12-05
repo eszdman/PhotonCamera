@@ -45,7 +45,9 @@ public class BurstReplayTest {
         JSONObject manifest = new JSONObject(new String(Files.readAllBytes(new File(input, "manifest.json").toPath()), "UTF-8"));
         JSONArray entries = manifest.getJSONArray("frames");
         String variant = args.getString("variant", "accurate");
-        assertTrue(variant.equals("accurate") || variant.equals("legacy") || variant.equals("nearest") || variant.equals("bilinear") || variant.equals("motion") || variant.equals("lanczos2"));
+        assertTrue(variant.equals("refineNet") || variant.equals("accurate") || variant.equals("legacy") || variant.equals("nearest") || variant.equals("bilinear") || variant.equals("motion") || variant.equals("lanczos2"));
+        boolean accurateSeed = Boolean.parseBoolean(args.getString("accurateSubpixel",
+                variant.equals("legacy") ? "false" : "true"));
         String outputName = args.getString("outputName",variant);
         assertTrue(outputName.matches("[a-zA-Z0-9_-]+"));
         File output = new File(InstrumentationRegistry.getInstrumentation().getTargetContext().getExternalFilesDir(null), "burst-replay");
@@ -53,8 +55,8 @@ public class BurstReplayTest {
         PhotonCamera.getSettings().loadCache();
         SharedPreferences prefs = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences();
         Map<String, ?> saved = prefs.getAll();
-        String[] keys = {"alignerselect", "gyroprealignment", "gyroonly", "haliderefineflow", "halideaccuratesubpixel",
-                "halidemergesampling", "halideinterpolatemotion", "halidecoarseglobal", "cfaresidualfusion", "cfaresidualrobustness", "enablehotpixelcorrection", "enableadaptivenoise", "enablenoisestore", "profilegpusync", "aligndebugcompare"};
+        String[] keys = {"alignerselect", "gyroprealignment", "gyroonly", "refinenet", "halideaccuratesubpixel",
+                "mergetype", "halidemergesampling", "halideinterpolatemotion", "halidecoarseglobal", "cfaresidualfusion", "cfaresidualrobustness", "enablehotpixelcorrection", "enableadaptivenoise", "enablenoisestore", "profilegpusync"};
         int savedCount = FrameNumberSelector.frameCount;
         double savedStrength = PhotonCamera.getSettings().mergeStrength;
         ArrayList<ImageFrame> frames = new ArrayList<>();
@@ -62,18 +64,24 @@ public class BurstReplayTest {
         ByteBuffer encoded = null;
         try {
             SharedPreferences.Editor edit = prefs.edit();
-            edit.putString(PREFIX+"alignerselect", "halide")
+            String defaultSampling = variant.equals("nearest") || variant.equals("bilinear") || variant.equals("lanczos2")
+                    ? variant : "cubic";
+            String sampling = args.getString("sampling", defaultSampling);
+            assertTrue(java.util.Arrays.asList("cubic", "nearest", "bilinear", "lanczos2", "texel").contains(sampling));
+            String mergeType = args.getString("mergeType", "current");
+            assertTrue(mergeType.equals("current") || mergeType.equals("cfaCoverage"));
+            edit.putString(PREFIX+"mergetype", mergeType)
+                    .putString(PREFIX+"alignerselect", "halide")
                     .putInt(PREFIX+"gyroprealignment", 0).putInt(PREFIX+"gyroonly", 0)
-                    .putInt(PREFIX+"haliderefineflow", 0).putInt(PREFIX+"halideaccuratesubpixel", variant.equals("legacy") ? 0 : 1)
+                    .putInt(PREFIX+"refinenet", variant.equals("refineNet") ? 1 : 0).putInt(PREFIX+"halideaccuratesubpixel", accurateSeed ? 1 : 0)
                     .putInt(PREFIX+"halidecoarseglobal", Boolean.parseBoolean(args.getString("coarseGlobal","false")) ? 1 : 0)
                     .putInt(PREFIX+"halideinterpolatemotion", variant.equals("motion") ? 1 : 0)
                     .putFloat(PREFIX+"cfaresidualfusion", Float.parseFloat(args.getString("residualFusion","0")))
                     .putInt(PREFIX+"cfaresidualrobustness", Boolean.parseBoolean(args.getString("residualRobustness","true")) ? 1 : 0)
                     .putInt(PREFIX+"enablehotpixelcorrection", Boolean.parseBoolean(args.getString("hotPixels","false")) ? 1 : 0)
-                    .putString(PREFIX+"halidemergesampling", variant.equals("nearest") || variant.equals("bilinear") || variant.equals("lanczos2") ? variant : "cubic")
-                    .putInt(PREFIX+"enablenoisestore", 0)
-                    .putInt(PREFIX+"profilegpusync", Boolean.parseBoolean(args.getString("profileGpuSync","false")) ? 1 : 0)
-                    .putInt(PREFIX+"aligndebugcompare", 0).commit();
+                    .putString(PREFIX+"halidemergesampling", sampling)
+                    .putInt(PREFIX+"enablenoisestore", Boolean.parseBoolean(args.getString("noiseStore","false")) ? 1 : 0)
+                    .putInt(PREFIX+"profilegpusync", Boolean.parseBoolean(args.getString("profileGpuSync","false")) ? 1 : 0).commit();
             if (args.containsKey("noiseProfile")) prefs.edit().putInt(PREFIX+"enableadaptivenoise",0).commit();
             else if (args.containsKey("adaptiveNoise")) prefs.edit().putInt(PREFIX+"enableadaptivenoise",
                     Boolean.parseBoolean(args.getString("adaptiveNoise")) ? 1 : 0).commit();
@@ -132,14 +140,16 @@ public class BurstReplayTest {
             }
             if (args.containsKey("benchmarkBackend")) {
                 JSONObject timing = com.particlesdevs.photoncamera.processing.processor.BurstMergeBenchmark
-                        .measure(args.getString("benchmarkBackend"), frames, parameters);
+                        .measure(args.getString("benchmarkBackend"), frames, parameters,
+                                Boolean.parseBoolean(args.getString("dumpBackendMerge", "false"))
+                                        ? new File(output, outputName+".f16") : null);
                 Bundle metrics = new Bundle();
                 metrics.putString("burst_timing",timing.toString());
                 InstrumentationRegistry.getInstrumentation().sendStatus(0,metrics);
                 return;
             }
             if (args.getString("dumpAlignment", "false").equals("true")) {
-                dumpAlignment(frames, parameters, output, variant);
+                dumpAlignment(frames, parameters, output, variant, accurateSeed);
                 if (args.getString("onlyAlignment", "false").equals("true")) return;
             }
             JSONObject report = new JSONObject();
@@ -214,7 +224,7 @@ public class BurstReplayTest {
             assertTrue("alignmentNoiseScale must be finite and nonnegative", Float.isFinite(alignmentNoiseScale) && alignmentNoiseScale >= 0);
             pipeline.alignmentNoiseModelScale = alignmentNoiseScale;
             report.put("alignment_noise_scale",alignmentNoiseScale);
-            report.put("noise_aware_alignment", !variant.equals("legacy") && alignmentNoiseScale > 0);
+            report.put("noise_aware_alignment", accurateSeed && alignmentNoiseScale > 0);
             long start = SystemClock.elapsedRealtimeNanos();
             pipeline.Run();
             report.put("processing_ms", (SystemClock.elapsedRealtimeNanos()-start)/1e6);
@@ -311,9 +321,9 @@ public class BurstReplayTest {
         }
     }
 
-    private static void dumpAlignment(ArrayList<ImageFrame> frames, Parameters p, File output, String variant) throws Exception {
-        nativeCall("nSetRefineEnabled",new Class[]{boolean.class},false);
-        nativeCall("nSetAccurateSubpixelEnabled",new Class[]{boolean.class},!variant.equals("legacy"));
+    private static void dumpAlignment(ArrayList<ImageFrame> frames, Parameters p, File output, String variant, boolean accurateSeed) throws Exception {
+        nativeCall("nSetRefineEnabled",new Class[]{boolean.class},variant.equals("refineNet"));
+        nativeCall("nSetAccurateSubpixelEnabled",new Class[]{boolean.class},accurateSeed);
         nativeCall("nSetCoarseGlobalEnabled",new Class[]{boolean.class},false);
         long ctx=(Long)nativeCall("nInit",new Class[]{int.class,int.class},p.rawSize.x,p.rawSize.y);
         assertTrue(ctx!=0);

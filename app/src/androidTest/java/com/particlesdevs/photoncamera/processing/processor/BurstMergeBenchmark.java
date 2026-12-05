@@ -15,13 +15,15 @@ import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipelin
 import com.particlesdevs.photoncamera.processing.opengl.scripts.ESD4D;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.util.Allocator;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import org.json.JSONObject;
 
 public final class BurstMergeBenchmark {
-    public static JSONObject measure(String backend, ArrayList<ImageFrame> frames, Parameters p)
+    public static JSONObject measure(String backend, ArrayList<ImageFrame> frames, Parameters p, File mergeOutput)
         throws Exception {
         PowerManager power =
             (PowerManager) PhotonCamera.getAppContext().getSystemService(Context.POWER_SERVICE);
@@ -56,7 +58,15 @@ public final class BurstMergeBenchmark {
             result.put("process_cpu_ms", android.os.Process.getElapsedCpuTime() - cpu);
             assertEquals(p.rawSize.x * p.rawSize.y * 2, output.capacity());
             result.put("output_sha256", sha256(output));
+            if (mergeOutput != null) {
+                ByteBuffer pixels = output.duplicate();
+                pixels.clear();
+                try (FileOutputStream stream = new FileOutputStream(mergeOutput)) {
+                    while (pixels.hasRemaining()) stream.getChannel().write(pixels);
+                }
+            }
             if (nativeShot != null) {
+                result.put("merge_stages_ms", p.mergeStages.trim());
                 PostPipeline post = new PostPipeline();
                 nativeShot.handOffKernels(post);
                 try {
@@ -69,7 +79,9 @@ public final class BurstMergeBenchmark {
             }
             if (android.os.Build.VERSION.SDK_INT >= 29)
                 result.put("thermal_end", power.getCurrentThermalStatus());
-            return result.put("backend", backend)
+            return result.put("applied_s", p.noiseModeler.baseModel[0].first)
+                .put("applied_o", p.noiseModeler.baseModel[0].second)
+                .put("backend", backend)
                 .put("frames", frames.size())
                 .put("width", p.rawSize.x)
                 .put("height", p.rawSize.y);

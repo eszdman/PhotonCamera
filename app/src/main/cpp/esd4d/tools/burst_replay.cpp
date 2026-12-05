@@ -38,12 +38,10 @@ int main(int argc, char** argv) try {
     using photon::esd4d::AlignerSelect;
     if (motion == "0" || motion == "off")
         options.tunables.alignerSelect = AlignerSelect::off;
-    else if (motion == "1" || motion == "halide")
+    else if (motion == "1" || motion == "halide" || motion == "pyramid")
         options.tunables.alignerSelect = AlignerSelect::halide;
-    else if (motion == "lk")
-        options.tunables.halideRefineFlow = true;
-    else if (motion == "pyramid")
-        options.tunables.alignerSelect = AlignerSelect::gl;
+    else if (motion == "refineNet" || motion == "lk")
+        options.tunables.refineNet = true;
     else if (motion == "flownet") {
         options.tunables.alignerSelect = AlignerSelect::flownet;
         if (!(manifest >> std::quoted(flowParams) >> std::quoted(flowWeights)))

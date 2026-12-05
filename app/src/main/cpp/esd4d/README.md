@@ -10,37 +10,36 @@ parameter map and its dimensions, the applied and measured noise models, and any
 confirmed hot-pixel sites. Pass the frame vector with `std::move` to transfer
 ownership and release each alternate frame after upload.
 
-`buildDefaultPipeline` in `Burst.cpp` lists the native nodes in execution order,
-like `PostPipeline.java`. A stage is a `BurstNode` subclass in `nodes/` with
-a `run(BurstState&)` method. Register it with `pipeline.add<MyNode>()` where
-its inputs are ready and add its source to the CMake target. The pipeline owns
-the nodes for one burst. Desktop replay and Android capture use the same classes.
+Read `ESD4D.cpp` for the processing order. `buildBurstPipeline` registers the
+once-per-burst stages with the same `KomputePipeline` used by C++ PostPipeline.
+It selects noise estimation and hot-pixel repair from the capture settings.
+Alignment starts before KernelNet so the matcher can work while the reference
+kernel map is generated.
 
-Edit the ESD4D warp and combine in `nodes/Merge.cpp`. Both dispatches show the
-shader, parameters and buffers there. The two-slot queue, uploads, fences and
-readback live in `../framework/esd4d/MergeQueue.cpp` and its header.
-Post-processing stages live together in `../postpipeline/nodes/`; their graph is
-in `../postpipeline/PostPipeline.cpp`. Shared Kompute wrappers, post pass
-recording and tunable discovery live under `../framework/`.
+`MergeFrames::run` in `nodes/MergeFrames.cpp` generates the kernel map once
+from the reference guide and calibrated noise. It seeds the accumulator with
+the packed reference, takes each alternate and its motion
+field from the matcher and packs its Bayer samples. In the loop the warp reads
+the packed source, previous accumulator and motion field, then writes the aligned
+quads. The combine reads those quads, the previous accumulator, support weights
+and kernel map, then writes the next accumulator. The queue submits both operations
+together. After the final alternate the node reads back a normalized Bayer plane.
 
-`RepairHotPixels.hpp` and `RepairHotPixels.cpp` give a full shader-backed example.
-The node detects candidate Bayer sites on the reference, confirms persistent
-defects across sampled frames, then repairs each frame using the confirmed sites.
-`detectHotPixelCandidates` owns the shader bindings, dispatch and proposal readback.
-Its GPU buffers are local to the pass. Data needed
-by later nodes, such as the corrected Bayer frames, lives in `BurstState`.
-
-`StartAlignment` launches the Halide worker before KernelNet runs. During
-`MergeFrames`, `awaitNextFrame()` transfers each alternate and its warp in exposure
-order once the matcher has finished reading that frame. The merge stages the
-pixels in an upload slot before the alternate goes out of scope. A stage that submits GPU work controls
-its own synchronization.
+Shader variants, parameters and bindings live with the loop in
+`nodes/MergeFrames.cpp`. Packed-frame replay uses the same programs and can skip
+warp for aligned inputs. CFA coverage uses an identity warp for those inputs to
+generate per-site weights.
 
 Once burst calibration finishes, the merge feeds Vulkan through two reusable
 upload slots. The CPU can pack the next Bayer frame while the GPU warps and
 combines the previous one. Reusing a slot waits for its fence, and requesting
-the final Bayer plane drains the queue. Both slots share the device-side source
-and warp output, so the upload buffer count stays fixed as the burst grows.
+the final Bayer plane drains the queue. By default, both slots share the
+device-side source and warp output. Enable **ESD4D → Merge → Mapped Vulkan Bayer
+input** to let an integrated Vulkan GPU read each slot's coherent mapped Bayer
+buffer directly. Desktop replay accepts `mappedBayerInput=true` in its tunables.
+Other Vulkan devices use staged uploads. Android capture timings report
+`acquireMappedBayerInput` when the path is active. RAW collection, CPU Bayer
+preparation, motion uploads and merged-output readback still run as before.
 
 PostPipeline and ESD4D share the typed shader API. `setVar` supplies a reflected
 shader parameter. `setVars(params)` copies the full generated `Shader::Parameters`
@@ -49,9 +48,16 @@ the caller's Kompute sequence. The merge calls `evalAsync()` once per frame,
 after recording warp and combine. Each dispatch records its own push constants.
 Each slot owns its cached descriptors until its sequence completes.
 
-The pipeline normalizes RAW counts using per-site black levels, estimates noise
-from exposure- and ISO-matched frames, optionally verifies temporal hot pixels,
-and runs the embedded KernelNet model in overlapping tiles. It matches each
+The pipeline normalizes RAW counts using per-site black levels and builds the reference
+square-root quad luma once. The image-only noise network samples four sparse grids
+from its valid columns and returns RAW shot noise, read noise and confidence.
+The app loads `assets/models/noise_estimator_image.ncnn.param` and its companion
+`.ncnn.bin` once through ncnn. The files contain the FP32 prediction and confidence
+heads, feature normalization and black-frame fallback. Standalone replay embeds
+the same two assets.
+The capture resolves the pair against noise memory before KernelNet consumes the
+same guide and its noise sigma. Optional hot-pixel repair uses the resolved
+coefficients and refreshes the packed Bayer reference for merging. It matches each
 alternate to the reference, warps the CFA samples and accumulates on Vulkan.
 The warp, robust/scheduled merge and block-matcher scoring share GLSL with the
 GLES implementation. Packed FP16 storage buffers and explicit tap interpolation
@@ -68,10 +74,10 @@ dispatches exceeding the device's row-count limit use 8 × 8.
 ## Desktop
 
 Install Python 3, Clang for tunable discovery, CMake, a C++17 compiler, the Vulkan SDK/loader and a compute-capable
-driver. Put the host tools `glslc` and `spirv-val` on PATH. Install the Halide
+driver. Put the host tools `glslc`, `spirv-opt`, `spirv-val`, and `spirv-dis` on PATH. Install the Halide
 development package for the default precise matcher. With Halide available,
 CMake builds the included generator and caches its native kernels. Without
-Halide, the Kompute block matcher handles automatic alignment.
+Halide, bursts use supplied motion or identity alignment.
 
 From the app directory run
 
@@ -90,6 +96,32 @@ entry and its transitive includes have build-time dependencies. CMake compiles
 shader variants to Vulkan 1.0 SPIR-V, validates them and embeds them with CMakeRC.
 Editing a common include rebuilds its consumers. Shader compilation and model
 files for KernelNet are independent of the process working directory.
+
+Enable post-processing SPIR-V optimization with `-DPHOTON_OPTIMIZE_POST_SPIRV=ON`
+in CMake or `-PphotonOptimizePostSpirv=true` in Gradle. This opt-in build
+uses `spirv-opt` to remove dead branches, functions,
+and redundant local loads and stores. It preserves descriptor bindings and checks
+the host ABI against the optimized module. The general `-O` sequence changed
+FP16 results in the AMaZE Nyquist refinement and the ESD3D2 steered filter and
+guided upsampler on Adreno 740. The desktop tone pass also showed drift on RADV.
+
+To check a compiler change, configure `build/esd4d-pc` with optimization enabled
+and `build/post-reference` with the same toolchain and optimization disabled.
+Build `post_replay` in both directories and
+run both executables on the same GPU with the same merged Bayer input, for example
+
+```sh
+for build in build/post-reference build/esd4d-pc; do
+    "$build/postpipeline/post_replay" sdr 4096 3072 1024 merged.f16 "$build/sdr.rgba8"
+    "$build/postpipeline/post_replay" gainmap 4096 3072 1024 merged.f16 "$build/gain.rgba8"
+done
+cmp build/post-reference/sdr.rgba8 build/esd4d-pc/sdr.rgba8
+cmp build/post-reference/gain.rgba8 build/esd4d-pc/gain.rgba8
+```
+
+LocalLaplacian2 uploads its remap table once per render as a 512 × 24 R16F
+texture. The packed remap and both reconstruction passes use a hardware texture
+gather and apply the original bilinear weights.
 
 A replay manifest starts with width, height, CFA (RGGB=0, GRBG=1, GBRG=2,
 BGGR=3), white level, four black levels in sensor raster order, shot and read
@@ -110,8 +142,8 @@ sensor counts or `f16` for normalized binary16. The C++ helper
 format before normalization. The replay output is a headerless binary16 plane.
 Use `--fixed-noise` to replay the supplied noise coefficients directly and
 `--merge-strength stops` to reproduce the camera setting.
-Matcher choices are `halide`, `lk` (Halide with Lucas–Kanade refinement),
-`pyramid` and `off`. The API also accepts per-frame gyro/OIS homographies in
+Use `refineNet` to refine the Halide field on the raw/2 guide, `halide` for the coarse field, or `off` to disable local matching. The replay tool also accepts the older names `lk` for dense refinement and `pyramid` for Halide.
+The API also accepts per-frame gyro/OIS homographies in
 column-major raw-pixel coordinates and a caller-supplied motion provider.
 Camera metadata conversion and persistent noise storage belong to the caller.
 Supply a stored calibration and commit callback through `BurstOptions::calibration`.
@@ -125,8 +157,12 @@ guided flow upsampling, warp and merge.
 
 ## ESD4D tunables
 
-Declare annotated fields in the node's nested `Settings` struct. Include that
-type as a public base of `Esd4dTunables` in `tuning/Esd4dTunables.hpp`.
+Declare annotated fields in the source that owns the operation. `ESD4D.cpp`
+owns aligner and gyro selection, `nodes/Alignment.cpp` owns the Halide matcher
+controls, and `nodes/MergeFrames.cpp` owns warp sampling and residual fusion.
+CMake exports these declarations for native callers. When adding settings,
+include their source in the discovery block and their struct as a base of
+`Esd4dTunables` in `tuning/Esd4dTunables.hpp`.
 Each new field in that struct is automatically included in the preferences
 and the packed snapshot. A checkbox takes the field's native type and default.
 
@@ -135,7 +171,7 @@ TUNABLE_OPTION("Merge", "CFA residual robustness", "")
 bool cfaResidualRobustness = true;
 ```
 
-Read the typed settings in the node, e.g. `state.settings<MergeFrames>().cfaResidualRobustness`.
+Read settings from the burst snapshot, for example `options.tunables.cfaResidualRobustness`.
 Numeric sliders use `TUNABLE(category, title, description, min, max, step)`. Pass `""` for an empty description.
 For a menu use an enum class. An enumerator may carry a `TUNABLE_LABEL` for display.
 The existing field and enumerator names identify saved preferences.
@@ -175,8 +211,9 @@ noiseMpy=1.25
 Run `esd4d_burst burst.txt merged.f16 --tunables settings.txt`. Omitted fields
 keep the manifest settings and schema defaults. `--fixed-noise` takes precedence
 over the file. On Android, alignment comparison and GPU sync profiling select GLES.
-The legacy fields `noiseOFloorMpy`, `adaptiveFallbackMin` and `adaptiveFallbackMax`
-are carried for preference compatibility. The current noise estimators do not use them.
+The memory write threshold is 0.80. Lower scores may reuse a stored estimate.
+For black frames without stored calibration, the sensor model supplies the
+capture estimate, with the trained constant fallback available for missing shot noise.
 
 ## Device pipeline cache
 
@@ -225,8 +262,7 @@ cmake -S src/main/cpp/esd4d -B build/esd4d-arm64 -G Ninja \
 cmake --build build/esd4d-arm64
 ```
 
-Arm64 uses the app's packaged Halide AOT kernels. Other Android ABIs use the
-Kompute block matcher. Both platforms expose the same C++ burst entry point.
+Arm64 uses the app's packaged Halide AOT kernels. Other Android ABIs use supplied motion or identity alignment. Both platforms expose the same C++ burst entry point.
 
 ## Aligned-frame replay
 

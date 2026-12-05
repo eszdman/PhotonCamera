@@ -3,10 +3,15 @@
 //
 
 #include "esd4d/Burst.hpp"
+#include "KernelSupportOwner.hpp"
 #include "esd4d/Tunables.hpp"
 #include "framework/esd4d/ComputeContext.hpp"
 #include <cstring>
 #include <jni.h>
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+#include "halide/refineNet/refine_net.h"
+#include <android/asset_manager_jni.h>
+#endif
 #include <stdexcept>
 
 using namespace photon::esd4d;
@@ -61,8 +66,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             if (bits < 1 || bits > 16 || fp16)
                 throw std::invalid_argument("Invalid packed RAW format");
             size_t bytes = (uint64_t(count) * bits + 7) / 8;
-            frame.pixels =
-                unpackSensorBits(sensor, static_cast<uint8_t*>(buffer(env, raw, bytes)), bytes, bits);
+            const auto* data = static_cast<const uint8_t*>(buffer(env, raw, bytes));
+            if (bits == 10) {
+                frame.packedRaw10.assign(data, data + bytes);
+            } else {
+                frame.pixels = unpackSensorBits(sensor, data, bytes, bits);
+            }
         } else {
             auto* data = buffer(env, raw, count * 2);
             frame.pixels.resize(count);
@@ -76,13 +85,16 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
     }
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_processor_KomputeBurst_mergeWithTunables(
+extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_processing_processor_KomputeBurst_mergeWithTunables(
     JNIEnv* env, jobject self, jint w, jint h, jint cfa, jint white, jfloatArray black, jdouble s, jdouble o,
-    jint analogIso, jboolean binned, jfloat strength, jdoubleArray tunables, jint gainWidth, jint gainHeight,
-    jfloatArray gains, jstring cache) {
+    jboolean binned, jfloat strength, jdoubleArray tunables, jstring cache, jobject assets) {
     try {
+        photon::CaptureTimings timing, gpu, alignmentWorker;
         Capture shot;
         auto& opt = shot.options;
+        opt.timings = &timing;
+        opt.mergeGpuTimings = &gpu;
+        opt.alignmentWorkerTimings = &alignmentWorker;
         opt.sensor = {w, h, cfa, {}, float(white)};
         if (!black || !cache)
             throw std::invalid_argument("Missing capture metadata");
@@ -93,7 +105,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             int64_t(geometry.kernelWidth) * geometry.kernelHeight * 8 > INT32_MAX)
             throw std::invalid_argument("Burst exceeds Java buffer size");
         opt.binned = binned;
-        opt.analogIso = analogIso;
         opt.sensorNoise = {s, o};
         opt.mergeStrength = strength;
         std::array<double, Esd4dSchema::packedSize> values;
@@ -102,21 +113,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         env->GetDoubleArrayRegion(tunables, 0, values.size(), values.data());
         checkJava(env);
         photon::tuning::inject(opt.tunables, values);
-        if (gains && gainWidth > 0 && gainHeight > 0 &&
-            int64_t(gainWidth) * gainHeight == env->GetArrayLength(gains) / 4) {
-            opt.pyramid.gainWidth = gainWidth;
-            opt.pyramid.gainHeight = gainHeight;
-            std::vector<float> rgba(env->GetArrayLength(gains));
-            env->GetFloatArrayRegion(gains, 0, rgba.size(), rgba.data());
-            checkJava(env);
-            opt.pyramid.gains.resize(size_t(gainWidth) * gainHeight);
-            for (size_t i = 0; i < opt.pyramid.gains.size(); ++i)
-                opt.pyramid.gains[i] =
-                    (rgba[4 * i] + rgba[4 * i + 1] + rgba[4 * i + 2] + rgba[4 * i + 3]) * .25f;
-        }
         auto path = env->GetStringUTFChars(cache, nullptr);
         if (!path)
-            return;
+            return nullptr;
         try {
             opt.pipelineCacheDirectory = path;
         } catch (...) {
@@ -126,7 +125,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         env->ReleaseStringUTFChars(cache, path);
         // Determine device support while the GLES fallback still owns all input frames.
         auto ctx = std::make_shared<ComputeContext>(opt.pipelineCacheDirectory);
-        ctx->checkMergeLimits(geometry);
+        ctx->checkMergeLimits(geometry, opt.tunables.mergeType == MergeType::cfaCoverage);
         auto cls = env->GetObjectClass(self);
         auto method = [&](const char* name, const char* signature) {
             auto id = env->GetMethodID(cls, name, signature);
@@ -134,39 +133,64 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             return id;
         };
         auto collect = method("collect", "(J)V");
-        auto calibration = method("calibration", "(ZDD)[D");
+        auto calibration = method("calibration", "(ZDDF)[D");
         auto bayer = method("allocateBayer", "(I)Ljava/nio/ByteBuffer;");
-        auto kernels = method("allocateKernels", "(II)Ljava/nio/ByteBuffer;");
+        auto kernels = method("allocateKernels", "(IIF)Ljava/nio/ByteBuffer;");
         auto noise = method("appliedNoise", "(DD)V");
+        timing.mark("contextAndMetadata");
         env->CallVoidMethod(self, collect, reinterpret_cast<jlong>(&shot));
         checkJava(env);
-        auto estimate = [&](bool commit, NoiseModel n) -> std::optional<NoiseEstimate> {
+        timing.mark("collectAndUnpackRaw");
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+        if (opt.tunables.refineNet && usesHalideAlignment(opt, shot.frames.size()) &&
+            !refine_net_load(AAssetManager_fromJava(env, assets)))
+            throw std::runtime_error("Could not load refineNet model assets");
+#endif
+        auto estimate = [&](bool commit, NoiseModel n, float confidence) -> std::optional<NoiseModel> {
             auto values = static_cast<jdoubleArray>(
-                env->CallObjectMethod(self, calibration, static_cast<jboolean>(commit), n.s, n.o));
+                env->CallObjectMethod(self, calibration, static_cast<jboolean>(commit), n.s, n.o, static_cast<jdouble>(confidence)));
             checkJava(env);
             if (!values)
                 return {};
-            double v[3];
-            env->GetDoubleArrayRegion(values, 0, 3, v);
+            double v[2];
+            env->GetDoubleArrayRegion(values, 0, 2, v);
             checkJava(env);
-            return NoiseEstimate{{v[0], v[1]}, v[2] != 0};
+            return NoiseModel{v[0], v[1]};
         };
         if (opt.tunables.enableAdaptiveNoise && opt.tunables.enableNoiseStore) {
-            opt.calibration.prior = estimate(false, {});
-            opt.calibration.commit = [&](NoiseModel n) { return estimate(true, n); };
+            opt.calibration.prior = estimate(false, {}, 0);
+            opt.calibration.commit = [&](NoiseModel n, float confidence) { return estimate(true, n, confidence); };
         }
-        auto result = processBurst(opt, std::move(shot.frames), std::move(ctx));
-        size_t bytes = result.normalizedBayer.size() * 2;
-        auto output = env->CallObjectMethod(self, bayer, static_cast<jint>(bytes));
-        checkJava(env);
-        std::memcpy(buffer(env, output, bytes), result.normalizedBayer.data(), bytes);
-        auto map = env->CallObjectMethod(self, kernels, geometry.kernelWidth, geometry.kernelHeight);
-        checkJava(env);
-        bytes = result.kernelMap.size() * sizeof(uint32_t);
-        std::memcpy(buffer(env, map, bytes), result.kernelMap.data(), bytes);
-        if (opt.tunables.enableAdaptiveNoise)
-            env->CallVoidMethod(self, noise, result.appliedNoise.s, result.appliedNoise.o);
+        timing.mark("noiseHistory");
+        {
+            auto result = processBurst(opt, std::move(shot.frames), std::move(ctx));
+            timing.mark("burstTeardown");
+            size_t bytes = result.normalizedBayer.size() * 2;
+            auto output = env->CallObjectMethod(self, bayer, static_cast<jint>(bytes));
+            checkJava(env);
+            std::memcpy(buffer(env, output, bytes), result.normalizedBayer.data(), bytes);
+            timing.mark("copyBayerOutput");
+            auto map = env->CallObjectMethod(self, kernels, geometry.kernelWidth, geometry.kernelHeight,
+                                             static_cast<jdouble>(result.kernelSigma));
+            checkJava(env);
+            bytes = result.kernelMap.size() * sizeof(uint32_t);
+            auto* mapAddress = buffer(env, map, bytes);
+            std::memcpy(mapAddress, result.kernelMap.data(), bytes);
+            if (result.denoiseSupport) photon::attachKernelSupport(mapAddress, std::move(result.denoiseSupport));
+            if (opt.tunables.enableAdaptiveNoise)
+                env->CallVoidMethod(self, noise, result.appliedNoise.s, result.appliedNoise.o);
+            checkJava(env);
+            timing.mark("copyKernelOutput");
+        }
+        timing.mark("releaseNativeOutput");
+        auto summary = timing.summary();
+        const auto gpuStages = gpu.summary();
+        if (!gpuStages.empty()) summary += "\n VulkanMergeGpuMs=" + gpuStages;
+        const auto worker = alignmentWorker.summary();
+        if (!worker.empty()) summary += "\n HalideWorkerOverlapMs=" + worker;
+        return env->NewStringUTF(summary.c_str());
     } catch (const std::exception& e) {
         report(env, e);
+        return nullptr;
     }
 }

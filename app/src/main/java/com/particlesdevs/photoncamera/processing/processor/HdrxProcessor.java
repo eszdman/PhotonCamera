@@ -470,9 +470,11 @@ public class HdrxProcessor extends ProcessorBase {
             processingParameters.noiseModeler.computeStackingNoiseModel(images.size());
 
             pipeline = new PostPipeline();
+            pipeline.singleSensorFrame = images.size() == 1;
             if (nativeBurst != null) {
                 nativeBurst.handOffKernels(pipeline);
             } else if (esd4d != null) {
+                pipeline.kernelSigma = esd4d.kernelGenerationSigma;
                 pipeline.kernelParams = esd4d.kernelsMapCPU;
                 pipeline.kernelParamsSize = esd4d.kernelsMapCPUSize;
                 pipeline.kernelParamsBase = esd4d.kernelsMapBase;

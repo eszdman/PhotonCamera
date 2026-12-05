@@ -4,18 +4,22 @@
 
 #pragma once
 
-#include "../nodes/RepairHotPixels.hpp"
-#include "../nodes/EstimateNoise.hpp"
-#include "../nodes/StartAlignment.hpp"
-#include "../nodes/MergeFrames.hpp"
-#include "../nodes/GenerateKernelMap.hpp"
+#ifdef PHOTON_DISCOVER_TUNABLES
+#include "../nodes/RepairHotPixels.cpp"
+#include "../nodes/EstimateNoise.cpp"
+#include "../ESD4D.cpp"
+#include "../nodes/Alignment.cpp"
+#include "../nodes/MergeFrames.cpp"
+#else
+#include "Esd4dNodes.hpp"
+#endif
 
 namespace photon::esd4d {
 
-// One preferences/JNI snapshot. Each node declares its own annotated settings.
+// One preferences/JNI snapshot. Each processing stage declares the settings it owns.
 struct TUNABLE_GROUP("ESD4D") Esd4dTunables : RepairHotPixels::Settings,
                                              EstimateNoise::Settings,
-                                             StartAlignment::Settings,
-                                             MergeFrames::Settings,
-                                             GenerateKernelMap::Settings {};
+                                             Esd4dPipelineSettings,
+                                             HalideMatcherSettings,
+                                             MergeFrames::Settings {};
 } // namespace photon::esd4d

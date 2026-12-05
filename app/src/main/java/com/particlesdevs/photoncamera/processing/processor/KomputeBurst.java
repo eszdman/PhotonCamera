@@ -4,12 +4,14 @@
 
 package com.particlesdevs.photoncamera.processing.processor;
 
+import android.content.res.AssetManager;
 import android.graphics.Point;
 import android.util.Pair;
 import androidx.annotation.Keep;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.GyroAlignment;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
+import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
 import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
@@ -32,6 +34,7 @@ final class KomputeBurst {
     ByteBuffer bayer;
     private ByteBuffer kernels;
     private Point kernelSize;
+    private float kernelSigma;
 
     private KomputeBurst(ArrayList<ImageFrame> frames, Parameters params) {
         this.frames = frames;
@@ -53,6 +56,7 @@ final class KomputeBurst {
     }
 
     private boolean run() {
+        long prepareStart = android.os.SystemClock.elapsedRealtimeNanos();
         TunableInjector.inject(tuning);
         if (!tuning.supportsKomputeMerge()) return false;
         useGyro = tuning.gyroOnly || (tuning.gyroPrealignment && "halide".equals(tuning.alignerSelect));
@@ -64,16 +68,19 @@ final class KomputeBurst {
                     (f.packedBits != 0 && (f.fp16 || f.buffer.capacity() < (pixels * (long)f.packedBits + 7) / 8)))
                 return false;
         }
-        System.loadLibrary("esd4d_startup");
+        System.loadLibrary("ncnnMl");
+        if (tuning.enableAdaptiveNoise) ImageNoiseEstimator.ensureLoaded();
         double s = 0, o = 0;
         for (Pair<Double,Double> n : params.noiseModeler.baseModel) { s += n.first; o += n.second; }
         boolean success = false;
         try {
-            mergeWithTunables(params.rawSize.x, params.rawSize.y, params.cfaPattern, params.whiteLevel, params.blackLevel,
-                    s/3, o/3, params.noiseModeler.AnalogueISO, params.binned,
+            long prepareNs = android.os.SystemClock.elapsedRealtimeNanos() - prepareStart;
+            String nativeStages = mergeWithTunables(params.rawSize.x, params.rawSize.y, params.cfaPattern, params.whiteLevel, params.blackLevel,
+                    s/3, o/3, params.binned,
                     (float)PhotonCamera.getSettings().mergeStrength, tuning.pack(),
-                    params.mapSize.x, params.mapSize.y, params.gainMap,
-                    PhotonCamera.getAppContext().getCacheDir().getAbsolutePath());
+                    PhotonCamera.getAppContext().getCacheDir().getAbsolutePath(), PhotonCamera.getAppContext().getAssets());
+            params.mergeStages = String.format(java.util.Locale.US, " javaSetup=%.1f", prepareNs / 1e6) + nativeStages;
+            Log.d("CaptureTiming", "Vulkan merge wall ms (" + frames.size() + " frames)" + params.mergeStages);
             success = true;
             return true;
         } finally {
@@ -84,9 +91,8 @@ final class KomputeBurst {
         }
     }
 
-    private native void mergeWithTunables(int w, int h, int cfa, int white, float[] black, double s, double o,
-            int analogIso, boolean binned, float strength, double[] tunables,
-            int gainWidth, int gainHeight, float[] gains, String cache);
+    private native String mergeWithTunables(int w, int h, int cfa, int white, float[] black, double s, double o,
+            boolean binned, float strength, double[] tunables, String cache, AssetManager assets);
     private static native void add(long burst, ByteBuffer raw, int bits, boolean fp16, float exposure,
             int iso, int x, int y, boolean binned, float[] homography);
 
@@ -102,13 +108,14 @@ final class KomputeBurst {
         }
     }
 
-    private double[] calibration(boolean commit, double s, double o) {
+    private double[] calibration(boolean commit, double s, double o, float confidence) {
         DynamicNoiseStore store = DynamicNoiseStore.dynamicNoiseStore;
+        ImageFrame reference = frames.get(0);
         DynamicNoiseStore.NoiseEstimate n = commit
-                ? store.commitAndGet(params.physicalID, params.iso, params.noiseModeler.AnalogueISO,
-                        s, o, params.exposureTime, params.binned)
-                : store.getEstimate(params.physicalID, params.iso, params.noiseModeler.AnalogueISO, params.binned);
-        return n == null ? null : new double[]{n.s, n.o, n.higherIsoReference ? 1 : 0};
+                ? store.commitAndGet(params.physicalID, reference.pair.iso,
+                        s, o, reference.pair.exposure / 1e9, params.binned, confidence)
+                : store.getEstimate(params.physicalID, reference.pair.iso, params.binned);
+        return n == null ? null : new double[]{n.s, n.o};
     }
 
     private ByteBuffer allocateBayer(int bytes) {
@@ -116,7 +123,8 @@ final class KomputeBurst {
         return bayer;
     }
 
-    private ByteBuffer allocateKernels(int w, int h) {
+    private ByteBuffer allocateKernels(int w, int h, float sigma) {
+        kernelSigma = sigma;
         kernelSize = new Point(w,h);
         kernels = Allocator.allocate(Math.multiplyExact(Math.multiplyExact(w,h), 8));
         return kernels;
@@ -130,6 +138,7 @@ final class KomputeBurst {
     void handOffKernels(PostPipeline pipeline) {
         pipeline.kernelParams = kernels.order(ByteOrder.nativeOrder()).asShortBuffer();
         pipeline.kernelParamsSize = kernelSize;
+        pipeline.kernelSigma = kernelSigma;
         pipeline.kernelParamsBase = kernels;
         kernels = null;
     }

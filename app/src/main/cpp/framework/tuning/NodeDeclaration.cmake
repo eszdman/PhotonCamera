@@ -1,0 +1,15 @@
+# A node owns its settings and its run method in the same source file. Export the
+# declaration above the discovery guard so other translation units can register it.
+function(photon_node_declaration source result)
+    file(READ "${source}" node_text)
+    string(FIND "${node_text}" "\n#ifndef PHOTON_DISCOVER_TUNABLES" implementation)
+    if(implementation EQUAL -1)
+        if(node_text MATCHES "TUNABLE(_OPTION|_FILE)?[(]")
+            message(FATAL_ERROR "${source}: node implementation must follow #ifndef PHOTON_DISCOVER_TUNABLES")
+        endif()
+        set("${result}" "" PARENT_SCOPE)
+        return()
+    endif()
+    string(SUBSTRING "${node_text}" 0 ${implementation} declaration)
+    set("${result}" "${declaration}" PARENT_SCOPE)
+endfunction()

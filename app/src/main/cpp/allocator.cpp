@@ -8,6 +8,26 @@
 #include <android/bitmap.h>
 #include "android/log.h"
 #include "packedRaw.hpp"
+#include "framework/android/KernelSupportOwner.hpp"
+#include <mutex>
+#include <unordered_map>
+
+namespace photon {
+namespace {
+std::mutex supportMutex;
+std::unordered_map<const void*, std::shared_ptr<const DenoiseSupport>> captureSupport;
+}
+void attachKernelSupport(const void* buffer, std::shared_ptr<const DenoiseSupport> support) {
+    std::lock_guard<std::mutex> lock(supportMutex);
+    if (support) captureSupport[buffer] = std::move(support);
+    else captureSupport.erase(buffer);
+}
+std::shared_ptr<const DenoiseSupport> kernelSupportFor(const void* buffer) {
+    std::lock_guard<std::mutex> lock(supportMutex);
+    auto it = captureSupport.find(buffer);
+    return it == captureSupport.end() ? nullptr : it->second;
+}
+}
 
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, "Allocator", __VA_ARGS__)
 
@@ -480,6 +500,7 @@ Java_com_particlesdevs_photoncamera_util_Allocator_free(JNIEnv *env, jclass claz
         return;
     }
 
+    photon::attachKernelSupport(ptr, nullptr);
     // Free the allocated memory
     free(ptr);
     memoryCount -= capacity;

@@ -83,7 +83,7 @@ MotionProvider makeFlowNetMotion(Sensor sensor, const std::string& params, const
             output.elempack != 1)
             throw std::runtime_error("Invalid FlowNet inference result");
         Warp warp;
-        warp.sampling = Sampling::FlowNet;
+        warp.motionModel = MotionModel::flowNet;
         warp.fieldWidth = width;
         warp.fieldHeight = height;
         warp.field.resize(std::size_t(width) * height * 4);

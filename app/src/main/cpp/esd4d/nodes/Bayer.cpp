@@ -88,14 +88,11 @@ bool fourLuma(const std::uint32_t* quads, float* out) {
 }
 #endif
 
-std::uint16_t lane(const PackedQuads& image, std::size_t pixel, int c) {
-    return std::uint16_t(image[2 * pixel + c / 2] >> (16 * (c % 2)));
-}
-void validatePacked(const Geometry& g, const PackedQuads& image) {
+void validatePacked(const Geometry& g, std::size_t words) {
     if (g.rawHalfWidth <= 0 || g.rawHalfHeight <= 0 || g.shiftX < 0 || g.shiftX > 1 || g.shiftY < 0 ||
         g.shiftY > 1 ||
         (std::uint64_t(g.rawHalfWidth) + g.shiftX) * (std::uint64_t(g.rawHalfHeight) + g.shiftY) * 2 !=
-            image.size())
+            words)
         throw std::invalid_argument("Packed CFA extent mismatch");
 }
 } // namespace
@@ -117,6 +114,41 @@ std::vector<std::uint16_t> unpackSensorBits(const Sensor& s, const std::uint8_t*
         throw std::invalid_argument("Invalid packed RAW plane");
     std::vector<std::uint16_t> output(count);
     photon::unpackSensorSamples(data, output.data(), int(count), bits);
+    return output;
+}
+
+std::vector<std::uint16_t> unpackNormalizedRaw10(const Sensor& s, const std::uint8_t* data, std::size_t bytes) {
+    geometryFor(s);
+    const auto count = std::size_t(s.width) * s.height;
+    if (!data || bytes < (count * uint64_t(10) + 7) / 8)
+        throw std::invalid_argument("Invalid packed RAW10 plane");
+    std::vector<std::uint16_t> output(count);
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+    // Four samples end at a byte boundary. Other even widths can start a row mid-byte.
+    if (s.width % 4 == 0) {
+        for (int y = 0; y < s.height; ++y) {
+            const auto* black = s.black.data() + 2 * (y & 1);
+            const float a = photon::inverseRawRange(s.white, black[0]);
+            const float b = photon::inverseRawRange(s.white, black[1]);
+            const float32x4_t pedestal = {black[0], black[1], black[0], black[1]};
+            const float32x4_t scale = {a, b, a, b};
+            auto* dst = output.data() + std::size_t(y) * s.width;
+            auto* src = data + std::size_t(y) * (s.width / 4) * 5;
+            const int bulk = s.width & ~15;
+            for (int x = 0; x < bulk; x += 16, src += 20) {
+                auto samples = photon::unpackRaw10x16(src);
+                vst1q_u16(dst + x, photon::normalizeRaw8(samples.val[0], pedestal, scale));
+                vst1q_u16(dst + x + 8, photon::normalizeRaw8(samples.val[1], pedestal, scale));
+            }
+            photon::unpackFast10(src, dst + bulk, s.width - bulk);
+            for (int x = bulk; x < s.width; ++x)
+                dst[x] = photon::normalizeSample(dst[x], black[x & 1], (x & 1) ? b : a);
+        }
+        return output;
+    }
+#endif
+    photon::unpackFast10(data, output.data(), static_cast<int>(count));
+    photon::normalizeRawPlane(output.data(), output.data(), s.width, s.height, s.white, s.black.data());
     return output;
 }
 
@@ -190,17 +222,47 @@ void packBayerInto(const Sensor& s, const std::vector<std::uint16_t>& pixels, Sa
     writeQuads(s, g, pixels, format, exposure, packed);
 }
 
-std::vector<std::uint16_t> unpackBayer(const Geometry& g, const PackedQuads& image) {
-    validatePacked(g, image);
-    int w = g.rawHalfWidth * 2, h = g.rawHalfHeight * 2;
-    std::vector<std::uint16_t> out(std::size_t(w) * h);
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            int sx = x + g.shiftX, sy = y + g.shiftY;
-            auto q = std::size_t(sy / 2) * (g.rawHalfWidth + g.shiftX) + sx / 2;
-            auto bits = lane(image, q, 2 * (sy % 2) + (sx % 2));
-            out[std::size_t(y) * w + x] = clampHalf(bits);
+std::vector<std::uint16_t> unpackBayer(const Geometry& g, const PackedQuads& packed) {
+    return unpackBayer(g, packed.data(), packed.size());
+}
+
+std::vector<std::uint16_t> unpackBayer(const Geometry& g, const std::uint32_t* packed, std::size_t words) {
+    validatePacked(g, words);
+    if (!packed) throw std::invalid_argument("Missing packed Bayer data");
+    const int width = 2 * g.rawHalfWidth, height = 2 * g.rawHalfHeight;
+    const int pitch = g.rawHalfWidth + g.shiftX;
+    std::vector<std::uint16_t> out(std::size_t(width) * height);
+    for (int y = 0; y < height; ++y) {
+        const int sy = y + g.shiftY;
+        const int rowInQuad = sy % 2;
+        const auto* quad = packed + std::size_t(sy / 2) * pitch * 2;
+        auto* dst = out.data() + std::size_t(y) * width;
+        // A shifted CFA row starts and ends halfway through a packed pair.
+        if (g.shiftX) {
+            *dst++ = clampHalf(std::uint16_t(quad[rowInQuad] >> 16));
+            quad += 2;
         }
+        int pairs = g.rawHalfWidth - g.shiftX;
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+        while (pairs >= 4) {
+            const auto rows = vld2q_u32(quad);
+            const auto bits = vreinterpretq_u16_u32(rowInQuad ? rows.val[1] : rows.val[0]);
+            vst1q_u16(dst, bits);
+            if (vmaxvq_u16(bits) > 0x3c00) {
+                for (int i = 0; i < 8; ++i) dst[i] = clampHalf(dst[i]);
+            }
+            quad += 8;
+            dst += 8;
+            pairs -= 4;
+        }
+#endif
+        for (; pairs > 0; --pairs, quad += 2) {
+            const auto word = quad[rowInQuad];
+            *dst++ = clampHalf(std::uint16_t(word));
+            *dst++ = clampHalf(std::uint16_t(word >> 16));
+        }
+        if (g.shiftX) *dst = clampHalf(std::uint16_t(quad[rowInQuad]));
+    }
     return out;
 }
 
@@ -233,7 +295,7 @@ std::vector<std::uint16_t> prewarpBayer(const Sensor& sensor, const std::vector<
 }
 
 std::vector<float> kernelLuma(const Geometry& g, const PackedQuads& image) {
-    validatePacked(g, image);
+    validatePacked(g, image.size());
     int w = g.rawHalfWidth + g.shiftX, h = g.rawHalfHeight + g.shiftY, pitch = kernelLumaWidth(g);
     std::vector<float> out(std::size_t(pitch) * h);
     for (int y = 0; y < h; ++y) {

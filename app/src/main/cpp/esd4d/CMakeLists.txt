@@ -30,9 +30,16 @@ include(cmake/Ncnn.cmake)
 set(photon_shader_target vulkan1.1)
 add_subdirectory(../shaders "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(model_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/models")
+if(NOT ANDROID OR CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    set(noise_assets "${model_dir}/noise_estimator_image.ncnn.param" "${model_dir}/noise_estimator_image.ncnn.bin")
+endif()
+# Standalone replay tools have no Android AssetManager.
+if(NOT TARGET ncnnMl)
+    set(refine_assets "${model_dir}/refineNet.ncnn.param" "${model_dir}/refineNet.ncnn.bin")
+endif()
 cmrc_add_resource_library(esd4d_model NAMESPACE esdmodel WHENCE "${model_dir}"
     "${model_dir}/kernelnet_v3_params.ncnn.param"
-    "${model_dir}/kernelnet_v3_params.ncnn.bin")
+    "${model_dir}/kernelnet_v3_params.ncnn.bin" ${noise_assets} ${refine_assets})
 find_program(ESD4D_PYTHON NAMES python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(tuning_dir "${CMAKE_CURRENT_SOURCE_DIR}/../framework/tuning")
 set(tunables_header "${CMAKE_CURRENT_SOURCE_DIR}/tuning/Esd4dTunables.hpp")
@@ -41,10 +48,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 else()
     find_program(ESD4D_CLANG NAMES clang++ REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 endif()
-file(GLOB node_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nodes/*.hpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    ${node_headers} "${CMAKE_CURRENT_SOURCE_DIR}/../framework/kompute/KomputeNode.hpp"
-    "${tunables_header}" "${tuning_dir}/Annotations.hpp" "${tuning_dir}/generate.py")
+include("${tuning_dir}/NodeDeclaration.cmake")
+file(GLOB node_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nodes/*.cpp")
+list(APPEND node_sources "${CMAKE_CURRENT_SOURCE_DIR}/ESD4D.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${node_sources}
+    "nodes/BurstNode.hpp" "../framework/kompute/KomputeNode.hpp"
+    "${tunables_header}" "tuning/HalideMergeSampling.hpp" "${tuning_dir}/Annotations.hpp" "${tuning_dir}/generate.py")
+set(node_declarations "")
+set(tunable_nodes "")
+foreach(node IN LISTS node_sources)
+    photon_node_declaration("${node}" declaration)
+    if(declaration)
+        string(APPEND node_declarations "${declaration}\n")
+        list(APPEND tunable_nodes "${node}")
+    endif()
+endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/Esd4dNodes.hpp" CONTENT "${node_declarations}")
 execute_process(COMMAND "${ESD4D_PYTHON}" "${tuning_dir}/generate.py" "${tunables_header}"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/Esd4dBindings.inc" --clang "${ESD4D_CLANG}"
     COMMAND_ERROR_IS_FATAL ANY)
@@ -55,18 +74,18 @@ add_library(photon_esd4d STATIC
     ../framework/esd4d/MergeQueue.cpp
     Burst.cpp
     nodes/BurstAlignment.cpp
-    nodes/Pyramid.cpp
-    nodes/Merge.cpp
+    Merge.cpp
     nodes/Bayer.cpp
     nodes/KernelMapNcnn.cpp
     nodes/NormalizeFrames.cpp
-    nodes/EstimateNoise.cpp
-    nodes/RepairHotPixels.cpp
+    ../noise/NoiseNetwork.cpp
     nodes/PackReference.cpp
-    nodes/StartAlignment.cpp
-    nodes/GenerateKernelMap.cpp
-    nodes/MergeFrames.cpp)
+    ${tunable_nodes})
+if(noise_assets)
+    set_property(SOURCE ../noise/NoiseNetwork.cpp APPEND PROPERTY COMPILE_DEFINITIONS PHOTON_EMBED_NOISE_MODEL)
+endif()
 if(ANDROID)
+    set_property(SOURCE ../noise/NoiseNetwork.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-rtti)
     # Full-resolution RAW unpacking, normalization and packing run on the CPU during capture.
     target_compile_options(photon_esd4d PRIVATE "$<$<CONFIG:Debug>:-O2>")
     set_property(SOURCE nodes/KernelMapNcnn.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-rtti)

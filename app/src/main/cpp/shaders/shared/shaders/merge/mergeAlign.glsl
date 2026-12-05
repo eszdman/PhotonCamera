@@ -440,7 +440,11 @@ void main() {
     imageStore(outTexture, xy, clamp(candidate, vec4(0.0), vec4(min(exposure,1.0))));
     return;
 #else
+#ifdef CFA_COVERAGE
+    alignedSum = gatherCfa(xy, displacement);
+#else
     alignedSum = sampleCfa(vec2(xy)+displacement);
+#endif
 #endif
 #else
 #if !GYRO_WARP && HALIDE_SAMPLING >= 3

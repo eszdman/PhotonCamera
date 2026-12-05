@@ -38,14 +38,15 @@ std::vector<std::uint32_t> ImageWorkgroup::shader(const std::string& name) const
     return photon::esd4d::shader(y == 1 ? name + "_row" : name);
 }
 
-void ComputeContext::checkMergeLimits(const Geometry& g) const {
+void ComputeContext::checkMergeLimits(const Geometry& g, bool cfaCoverage) const {
     if (g.rawHalfWidth <= 0 || g.rawHalfHeight <= 0 || g.kernelWidth <= 0 || g.kernelHeight <= 0 ||
         g.shiftX < 0 || g.shiftX > 1 || g.shiftY < 0 || g.shiftY > 1)
         throw std::invalid_argument("Invalid packed Bayer geometry");
     const auto limits = manager_->getDeviceProperties().limits;
     const auto width = std::uint64_t(g.rawHalfWidth) + g.shiftX;
     const auto height = std::uint64_t(g.rawHalfHeight) + g.shiftY;
-    if (width * height > limits.maxStorageBufferRange / 8 ||
+    const unsigned bytesPerQuad = cfaCoverage ? 5 * sizeof(float) : 8;
+    if (width * height > limits.maxStorageBufferRange / bytesPerQuad ||
         std::uint64_t(g.kernelWidth) * g.kernelHeight > limits.maxStorageBufferRange / 8)
         throw std::length_error("Bayer plane exceeds Vulkan maxStorageBufferRange");
     if ((width + 7) / 8 > limits.maxComputeWorkGroupCount[0] ||

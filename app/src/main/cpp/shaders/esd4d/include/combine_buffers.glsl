@@ -14,7 +14,16 @@ bool outsideQuad(ivec2 p) { return any(lessThan(p,ivec2(0))) || any(greaterThanE
 vec4 readBase(ivec2 p) { return outsideQuad(p) ? vec4(0) : decodeQuad(base[indexOf(p)]); }
 vec4 readAligned(ivec2 p) { return outsideQuad(p) ? vec4(0) : decodeQuad(aligned[indexOf(p)]); }
 float readSupport(ivec2 p) { return support[indexOf(p)]; }
-void writeSupport(ivec2 p, float v) { support[indexOf(p)] = v; }
+void writeSupport(ivec2 p, float v) {
+    int i = indexOf(p);
+    int plane = outputSize().x * outputSize().y;
+    // Two planes are allocated only for the equal-exposure robust merge.
+    if (support.length() == 2 * plane) {
+        float weight = v - (supportInitialized ? support[i] : 1.);
+        support[plane + i] = (supportInitialized ? support[plane + i] : 1.) + weight * weight;
+    }
+    support[i] = v;
+}
 void writeMerged(ivec2 p, vec4 v) {
     merged[indexOf(p)] = uvec2(packHalf2x16(v.rg), packHalf2x16(v.ba));
 }

@@ -3,6 +3,8 @@
 //
 
 #pragma once
+#include "framework/CaptureTimings.hpp"
+#include "tuning/HalideMergeSampling.hpp"
 
 #include <array>
 #include <cstdint>
@@ -21,13 +23,14 @@ struct Geometry {
     std::int32_t kernelWidth, kernelHeight;
 };
 
-enum class Sampling { Floor, Nearest, Bilinear, Cubic, Lanczos2, Gyro, FlowNet };
+enum class MotionModel { tiles, gyro, flowNet };
 
 // Per-frame field, in the layout exported by ESD4D's aligners. Atlas vectors
 // store integer displacement / rawHalf in xy and fractional displacement in zw.
 // FlowNet supplies dense xy displacement directly in packed-pixel units.
 struct Warp {
-    Sampling sampling = Sampling::Floor;
+    MotionModel motionModel = MotionModel::tiles;
+    HalideMergeSampling sampling = HalideMergeSampling::texel;
     int fieldWidth = 1, fieldHeight = 1, tile = 16;
     std::vector<float> field{0, 0, 0, 0};
     bool interpolateMotion = false;
@@ -45,7 +48,8 @@ class RobustMerge {
     RobustMerge(Geometry geometry, const PackedQuads& reference, const PackedQuads& kernelMap,
                 bool residualRobustness = true);
     RobustMerge(std::shared_ptr<ComputeContext>, Geometry, const PackedQuads& reference,
-                const PackedQuads& kernelMap, bool residualRobustness);
+                const PackedQuads& kernelMap, bool residualRobustness, bool mappedBayerInput = false,
+                bool cfaCoverage = false);
     ~RobustMerge();
     void addAligned(const PackedQuads& frame, float noiseS, float noiseO, float exposure);
     void addFrame(const PackedQuads& source, const Warp& warp, float noiseS, float noiseO,
@@ -55,12 +59,14 @@ class RobustMerge {
     void submitFrame(const PackedQuads& source, const Warp& warp, float noiseS, float noiseO,
                      float exposure);
     void submitBayer(const Sensor&, const std::vector<std::uint16_t>&, SampleFormat, float referenceExposure,
-                     const Warp&, float noiseS, float noiseO, float exposure);
+                     const Warp&, float noiseS, float noiseO, float exposure, CaptureTimings* timings = nullptr,
+                     CaptureTimings* gpuTimings = nullptr);
     PackedQuads result() const;
+    std::vector<std::uint16_t> normalizedBayer(CaptureTimings* timings = nullptr) const;
 
   private:
-    struct State;
-    std::unique_ptr<State> state_;
+    struct Replay;
+    std::unique_ptr<Replay> replay_;
 };
 
 } // namespace photon::esd4d

@@ -28,22 +28,30 @@ inline void unpackScalar(const uint8_t *packed, int64_t startByte, uint16_t *out
     }
 }
 
-// Four 10-bit samples occupy five consecutive little-endian bytes.
-inline void unpackFast10(const uint8_t *packed, uint16_t *out, int pixels) {
-    int i = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+inline uint16x8x2_t unpackRaw10x16(const uint8_t* group) {
     // Two overlapping loads cover exactly 20 bytes. Each lookup gathers
     // eight byte pairs into lanes, with one 10-bit sample inside each lane.
     const uint8x16_t firstPairs = {0,1, 1,2, 2,3, 3,4, 5,6, 6,7, 7,8, 8,9};
     const uint8x16_t lastPairs = {6,7, 7,8, 8,9, 9,10, 11,12, 12,13, 13,14, 14,15};
     const int16x8_t shifts = {0,-2,-4,-6, 0,-2,-4,-6};
     const uint16x8_t mask = vdupq_n_u16(1023);
+    uint16x8_t first = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(group), firstPairs));
+    uint16x8_t last = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(group + 4), lastPairs));
+    return {{vandq_u16(vshlq_u16(first, shifts), mask),
+             vandq_u16(vshlq_u16(last, shifts), mask)}};
+}
+#endif
+
+// Four 10-bit samples occupy five consecutive little-endian bytes.
+inline void unpackFast10(const uint8_t *packed, uint16_t *out, int pixels) {
+    int i = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
     for (; i < (pixels & ~15); i += 16) {
         const uint8_t *group = packed + size_t(i / 4) * 5;
-        uint16x8_t first = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(group), firstPairs));
-        uint16x8_t last = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(group + 4), lastPairs));
-        vst1q_u16(out + i, vandq_u16(vshlq_u16(first, shifts), mask));
-        vst1q_u16(out + i + 8, vandq_u16(vshlq_u16(last, shifts), mask));
+        auto values = unpackRaw10x16(group);
+        vst1q_u16(out + i, values.val[0]);
+        vst1q_u16(out + i + 8, values.val[1]);
     }
 #endif
     int n4 = pixels & ~3;

@@ -1,9 +1,58 @@
+#ifndef PHOTON_ESD4D_REPAIRHOTPIXELS_NODE
+#define PHOTON_ESD4D_REPAIRHOTPIXELS_NODE
+
+#include <cstddef>
+#include <vector>
+#include "esd4d/nodes/BurstNode.hpp"
+#include "framework/tuning/Annotations.hpp"
+
+namespace photon::esd4d {
+
+class ComputeContext;
+struct Sensor;
+struct BurstFrame;
+struct NoiseModel;
+
+class RepairHotPixels final : public BurstNode {
+  public:
+    struct Settings {
+        TUNABLE("Merge", "Max hotPixels",
+                "Maximum proposed Bayer quads; skip correction if exceeded",
+                16384, 262144, 1000)
+        int MAX_HOT_PIXELS = 65535;
+
+        TUNABLE("Merge", "Max reasonable hotPixels",
+                "Maximum confirmed defect sites; skip correction if exceeded",
+                1000, 10000, 100)
+        int MAX_REASONABLE_HOTPIXELS = 2000;
+
+        TUNABLE_OPTION("Merge", "Enable hotPixel correction",
+                "Conservative burst-only correction of persistent isolated bright sensor defects before "
+                "alignment. Requires at least three frames")
+        bool enableHotPixelCorrection = false;
+
+        TUNABLE("Merge", "HotPixels detect threshold",
+                "Higher values require stronger outliers; minimum six-sigma and burst/texture safeguards "
+                "always apply",
+                0.5, 5.0, 0.1)
+        double detectThr = 1.5;
+    };
+
+    static std::vector<std::size_t> run(ComputeContext&, const Sensor&, std::vector<BurstFrame>&,
+                                        NoiseModel, const Settings&);
+
+    void run(BurstState&) override;
+};
+
+} // namespace photon::esd4d
+#endif
+
+#ifndef PHOTON_DISCOVER_TUNABLES
+#include "BurstPipeline.hpp"
 //
 // Created by eszdman on 21.11.2026.
 //
 
-#include "RepairHotPixels.hpp"
-#include "BurstState.hpp"
 #include "HotPixels.hpp"
 #include "../../halfConvert.h"
 #include "EsdShaders.hpp"
@@ -164,7 +213,7 @@ std::vector<std::size_t> detectHotPixelCandidates(ComputeContext& context, const
     if (4 * (1 + std::uint64_t(capacity) * 2) > gpu.getDeviceProperties().limits.maxStorageBufferRange)
         throw std::invalid_argument("Hot-pixel proposal list exceeds device range");
 
-    const float exposure = 1 / reference.layerMultiplier;
+    const float exposure = reference.exposure();
     auto packedReference = gpu.tensorT(packBayer(sensor, reference.pixels, reference.format, exposure));
     auto candidates = gpu.tensorT(std::vector<std::uint32_t>(1 + 2 * capacity, 0));
     using Shader = shaders::hot_pixels;
@@ -239,13 +288,6 @@ void repairFrames(std::vector<BurstFrame>& frames, const std::vector<std::size_t
 
 } // namespace
 
-void RepairHotPixels::run(BurstState& state) {
-    const auto& settings = state.settings<RepairHotPixels>();
-    if (!settings.enableHotPixelCorrection) return;
-    state.result.hotPixelSites = run(*state.context, state.options.sensor, state.frames,
-                                     state.result.appliedNoise, settings);
-}
-
 std::vector<std::size_t> RepairHotPixels::run(ComputeContext& context, const Sensor& sensor,
                                               std::vector<BurstFrame>& frames, NoiseModel noise,
                                               const Settings& settings) {
@@ -264,4 +306,13 @@ std::vector<std::size_t> correctHotPixels(ComputeContext& context, const Sensor&
                                           const RepairHotPixels::Settings& settings) {
     return RepairHotPixels::run(context, sensor, frames, noise, settings);
 }
+void RepairHotPixels::run(BurstState& state) {
+    const auto& sensor = state.options.sensor;
+    auto& sites = state.result.hotPixelSites;
+    sites = correctHotPixels(state.context, sensor, state.frames, state.result.appliedNoise, state.options.tunables);
+    if (!sites.empty())
+        refreshRepairedReference(state.reference, sensor, state.result.geometry, state.frames.front(), sites);
+}
+
 } // namespace photon::esd4d
+#endif // PHOTON_DISCOVER_TUNABLES

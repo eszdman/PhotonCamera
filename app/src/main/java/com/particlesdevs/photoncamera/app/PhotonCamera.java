@@ -39,6 +39,7 @@ import com.particlesdevs.photoncamera.settings.MigrationManager;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.settings.SettingsManager;
 import com.particlesdevs.photoncamera.settings.TunableInjector;
+import com.particlesdevs.photoncamera.settings.TunableSettingsManager;
 import com.particlesdevs.photoncamera.settings.merge.ESD4D;
 import com.particlesdevs.photoncamera.ui.SplashActivity;
 import com.particlesdevs.photoncamera.util.AssetLoader;
@@ -231,6 +232,7 @@ public class PhotonCamera extends Application {
         androidx.fragment.app.FragmentManager.enablePredictiveBack(true);
         sPhotonCamera = this;
         Log.d("PhotonCamera", "Initializing PhotonCamera Modules");
+        TunableSettingsManager.migrateTunables(this);
         initModules();
     }
     private static native int prepareVulkanPipelines(String cacheDirectory);
@@ -245,7 +247,7 @@ public class PhotonCamera extends Application {
             TunableInjector.inject(tuning);
             if (!tuning.supportsKomputeMerge()) return;
             try {
-                System.loadLibrary("esd4d_startup");
+                System.loadLibrary("ncnnMl");
                 long start = System.nanoTime();
                 if (prepareBurstKernelNet(width, height, cfa)) {
                     Log.d("PhotonCamera", "Burst KernelNet warmed for " + width + "x" + height
@@ -264,7 +266,8 @@ public class PhotonCamera extends Application {
         if (BuildConfig.BUILD_ESD4D) {
             executorService.execute(() -> {
                 try {
-                    System.loadLibrary("esd4d_startup");
+                    System.loadLibrary("ncnnMl");
+                    long start = System.nanoTime();
                     int prepared = prepareVulkanPipelines(getCacheDir().getAbsolutePath());
                     Log.d("PhotonCamera", "Prepared " + prepared + " Vulkan merge/post pipelines");
                 } catch (RuntimeException | UnsatisfiedLinkError e) {

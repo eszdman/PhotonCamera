@@ -31,7 +31,7 @@ class ComputeContext {
     explicit ComputeContext(const std::filesystem::path& pipelineCacheDirectory = {},
                             QueuePriority priority = QueuePriority::normal);
     ~ComputeContext();
-    void checkMergeLimits(const Geometry&) const;
+    void checkMergeLimits(const Geometry&, bool cfaCoverage = false) const;
     kp::Manager& device() const;
 
   private:

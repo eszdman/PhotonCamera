@@ -1,84 +1,68 @@
 package com.particlesdevs.photoncamera.settings;
 
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
+import java.io.File;
 
-/**
- * IsoBin aggregation policy: the lower-half trimmed mean. Per-capture noise
- * estimates are right-skewed (texture leaks positively), so the store's
- * blended value must track the clean-capture floor without latching onto a
- * single low outlier.
- */
+import static org.junit.Assert.*;
+
 public class DynamicNoiseStoreIsoBinTest {
+    @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
-    @Test
-    public void average_prefersLowerHalfAgainstTextureOutliers() {
-        DynamicNoiseStore.IsoBin bin = new DynamicNoiseStore.IsoBin();
-        // 5 clean captures and 5 textured captures (leak only adds variance):
-        // a plain mean would read the midpoint, the trimmed mean reads the
-        // clean set.
-        for (int i = 0; i < 5; i++) bin.add(0.005, 1.0e-5);
-        for (int i = 0; i < 5; i++) bin.add(0.007, 1.4e-5);
-        DynamicNoiseStore.NoiseEstimate avg = bin.average();
-        assertEquals(0.005, avg.s, 1e-9);
-        assertEquals(1.0e-5, avg.o, 1e-12);
+    private static void record(DynamicNoiseStore store, int scene, double s, double o, float score) {
+        store.commitAndGet(2, 348, s, o, scene * .01, false, score);
     }
 
-    @Test
-    public void average_singleLowOutlierDoesNotLatch() {
-        DynamicNoiseStore.IsoBin bin = new DynamicNoiseStore.IsoBin();
-        bin.add(0.003, 1.0e-5); // one unlucky capture (gate over-rejection)
-        for (int i = 0; i < 9; i++) bin.add(0.005, 1.0e-5);
-        DynamicNoiseStore.NoiseEstimate avg = bin.average();
-        // lowest 5 of 10 = 0.003 + 4x0.005, not the pure minimum 0.003
-        assertEquals(0.0046, avg.s, 1e-9);
+    @Test public void fullWindowCombinesFiveMostConfidentPairsInEitherDirection() throws Exception {
+        File root = temporary.newFolder();
+        DynamicNoiseStore store = new DynamicNoiseStore(root);
+        for (int i = 1; i <= 5; i++) record(store, i, 1e-5, 1e-8, .81f);
+        for (int i = 6; i <= 9; i++) record(store, i, 5e-5, 4e-7, .95f);
+        record(store, 10, 8e-5, 2e-7, 1f);
+        double expectedS = (4 * (double).95f * 5e-5 + 8e-5) / (4 * (double).95f + 1);
+        double expectedO = (4 * (double).95f * 4e-7 + 2e-7) / (4 * (double).95f + 1);
+        for (int pass = 0; pass < 2; pass++) {
+            DynamicNoiseStore.NoiseEstimate result = store.getEstimate(2, 348, false);
+            assertEquals(expectedS, result.s, 1e-15);
+            assertEquals(expectedO, result.o, 1e-15);
+            if (pass == 0) {
+                // Rebin and reload. Reshooting an existing exposure must keep its one vote.
+                store.commitAndGet(2, 50, 1e-5, 2e-7, .01, false, 1f);
+                DynamicNoiseStoreTest.awaitWrites();
+                store = new DynamicNoiseStore(root);
+                record(store, 10, 1e-6, 1e-8, .9f);
+                assertEquals(10, store.getBin(2, 348).count());
+            }
+        }
+        // Evict the eldest entry. A quieter, highly confident pair can also win.
+        record(store, 11, 1e-6, 1e-8, 1f);
+        assertEquals(10, store.getBin(2, 348).count());
+        assertTrue(store.getEstimate(2, 348, false).s < expectedS);
     }
 
-    @Test
-    public void average_emptyWindow() {
-        assertNull(new DynamicNoiseStore.IsoBin().average());
+    @Test public void equalConfidenceIncludesEveryTiedPair() throws Exception {
+        DynamicNoiseStore store = new DynamicNoiseStore(temporary.newFolder());
+        for (int i = 1; i <= 5; i++) record(store, i, 1e-5, 1e-7, 1f);
+        for (int i = 6; i <= 10; i++) record(store, i, 9e-5, 5e-7, 1f);
+        DynamicNoiseStore.NoiseEstimate result = store.getEstimate(2, 348, false);
+        assertEquals(5e-5, result.s, 1e-15);
+        assertEquals(3e-7, result.o, 1e-15);
     }
 
-    @Test
-    public void average_singleSample() {
-        DynamicNoiseStore.IsoBin bin = new DynamicNoiseStore.IsoBin();
-        bin.add(0.0042, 2.0e-5);
-        DynamicNoiseStore.NoiseEstimate avg = bin.average();
-        assertEquals(0.0042, avg.s, 1e-12);
-        assertEquals(2.0e-5, avg.o, 1e-15);
+    @Test public void repeatExposureKeepsMostConfidentPair() throws Exception {
+        DynamicNoiseStore store = new DynamicNoiseStore(temporary.newFolder());
+        record(store, 1, 1e-5, 1e-8, .85f);
+        record(store, 1, 6e-5, 4e-7, .95f);
+        record(store, 1, 2e-5, 2e-7, .90f);
+        assertEquals(1, store.getBin(2, 348).count());
+        DynamicNoiseStore.NoiseEstimate result = store.getEstimate(2, 348, false);
+        assertEquals(6e-5, result.s, 1e-15);
+        assertEquals(4e-7, result.o, 1e-15);
     }
 
-    @Test
-    public void replaceMin_lowersInPlaceWithoutEvictingOthers() {
-        DynamicNoiseStore.IsoBin bin = new DynamicNoiseStore.IsoBin();
-        bin.add(0.005, 1.0e-5, 111L);   // scene A, textured first shot
-        bin.add(0.006, 1.2e-5, 222L);   // scene B
-        bin.add(0.007, 1.4e-5, 333L);   // scene C
-        int sizeBefore = bin.count();
-        // Re-shot of scene A came out cleaner: replace in place with the pair.
-        bin.replaceMin(111L, 0.004, 0.9e-5);
-        assertEquals(sizeBefore, bin.count());
-        DynamicNoiseStore.NoiseEstimate avg = bin.average();
-        // lower half (2 of 3) = 0.004 + 0.006
-        assertEquals((0.004 + 0.006) / 2, avg.s, 1e-9);
-    }
-
-    @Test
-    public void replaceMin_higherEstimateKeepsOld() {
-        DynamicNoiseStore.IsoBin bin = new DynamicNoiseStore.IsoBin();
-        bin.add(0.005, 1.0e-5, 111L);
-        bin.replaceMin(111L, 0.008, 1.5e-5); // noisier re-shot: ignored
-        assertEquals(0.005, bin.average().s, 1e-12);
-    }
-
-    @Test
-    public void replaceMin_unknownKeyIsNoOp() {
-        DynamicNoiseStore.IsoBin bin = new DynamicNoiseStore.IsoBin();
-        bin.add(0.005, 1.0e-5, 111L);
-        bin.replaceMin(999L, 0.001, 0.1e-5);
-        assertEquals(0.005, bin.average().s, 1e-12);
-        assertEquals(1, bin.count());
+    @org.junit.After public void finishPersistence() throws Exception {
+        DynamicNoiseStoreTest.awaitWrites();
     }
 }

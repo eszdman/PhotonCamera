@@ -8,6 +8,8 @@ namespace photon::esd4d {
 struct CalibratedNoise {
     NoiseModel applied;
     std::optional<NoiseModel> measured;
+    float confidence = 0;
 };
-CalibratedNoise calibrateNoise(ComputeContext&, const BurstOptions&, const std::vector<BurstFrame>&);
+CalibratedNoise calibrateNoise(const BurstOptions&, const Geometry&, const std::vector<float>& guide,
+                               float layerMultiplier);
 } // namespace photon::esd4d

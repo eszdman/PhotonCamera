@@ -3,6 +3,7 @@
 //
 
 #include "Merge.hpp"
+#include "framework/esd4d/ComputeContext.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -46,13 +47,13 @@ int main() try {
     const auto mixed = scheduledOutput(0.75f, 1.0f);
     if (scheduledOutput(0.949f, 0.95f) != mixed || scheduledOutput(1.0f, 1.0f) == mixed)
         throw std::runtime_error("Scheduled combine changed the short/long exposure weights");
-    RobustMerge queued(g, base, map);
+    RobustMerge queued(std::make_shared<ComputeContext>(), g, base, map, true, true);
     RobustMerge synchronous(g, base, map);
     Warp warp;
     synchronous.addFrame(PackedQuads(base.size(), 0x38003800), warp, 0, 16, 1);
     queued.submitFrame(PackedQuads(base.size(), 0x38003800), warp, 0, 16, 1);
     // Change the pipeline and motion-buffer size while the first submission is in flight.
-    warp.sampling = Sampling::Nearest;
+    warp.sampling = HalideMergeSampling::nearest;
     warp.fieldWidth = 2;
     warp.field.resize(8);
     synchronous.addFrame(PackedQuads(base.size(), 0), warp, 0, 16, 1);
@@ -65,7 +66,7 @@ int main() try {
     for (unsigned i = 0; i < 5; ++i) {
         for (size_t j = 0; j < scratch.size(); ++j)
             scratch[j] = (i + j) % 3 ? 0x30003500 : 0x35003000;
-        warp.sampling = i % 2 ? Sampling::Floor : Sampling::Nearest;
+        warp.sampling = i % 2 ? HalideMergeSampling::texel : HalideMergeSampling::nearest;
         warp.field[0] = i % 2 ? 0.f : 1.f / g.rawHalfWidth;
         const float exposure = i % 3 ? 1.f : 0.5f;
         synchronous.addFrame(scratch, warp, 0, 16, exposure);
@@ -79,6 +80,16 @@ int main() try {
     synchronous.addAligned(PackedQuads(base.size(), 0x3c003c00), 0, 16, 0.5f);
     if (queued.result() != synchronous.result())
         throw std::runtime_error("Queued and synchronous merge results differ");
+    // Coverage needs a warp even for pre-aligned replay to produce its per-site weights.
+    auto context = std::make_shared<ComputeContext>();
+    RobustMerge alignedCoverage(context, g, base, map, true, true, true);
+    RobustMerge sourceCoverage(context, g, base, map, true, true, true);
+    for (float exposure : {0.5f, 1.f, 1.f}) {
+        alignedCoverage.addAligned(scratch, 0, 16, exposure);
+        sourceCoverage.submitFrame(scratch, Warp{}, 0, 16, exposure);
+    }
+    if (alignedCoverage.result() != sourceCoverage.result())
+        throw std::runtime_error("Aligned replay lost CFA coverage weights");
     // A caller can abandon a burst with both slots in flight.
     queued.submitFrame(base, warp, 0, 16, 1);
     queued.submitFrame(base, warp, 0, 16, 1);

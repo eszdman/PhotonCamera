@@ -13,9 +13,9 @@ def tuningClang = androidComponents.sdkComponents.ndkDirectory.map { directory -
     }.singleFile
 }
 def generateEsd4dSettings = tasks.register("generateEsd4dSettings", Exec) {
-    inputs.files(fileTree(esd4dTuning), fileTree("src/main/cpp/esd4d/nodes") { include "*.hpp" },
-            file("src/main/cpp/framework/kompute/KomputeNode.hpp"), new File(tuningTools, "generate.py"),
-            new File(tuningTools, "Annotations.hpp"), tuningClang)
+    inputs.files(fileTree(esd4dTuning), file("src/main/cpp/esd4d/ESD4D.cpp"), fileTree("src/main/cpp/esd4d/nodes") { include "*.cpp", "*.hpp" },
+            file("src/main/cpp/framework/kompute/KomputeNode.hpp"),
+            new File(tuningTools, "generate.py"), new File(tuningTools, "Annotations.hpp"), tuningClang)
     outputs.file(esd4dSettings)
     doFirst {
         commandLine "python3", new File(tuningTools, "generate.py"), new File(esd4dTuning, "Esd4dTunables.hpp"),
