@@ -29,8 +29,10 @@
         tools:ignore="UnnecessaryRequiredFeature" />
     <uses-feature android:name="android.hardware.camera.capability.raw" />
 
+    <!-- Android 10 uses the legacy storage permission for direct DCIM file writes. -->
     <application
         android:name="com.particlesdevs.photoncamera.app.PhotonCamera"
+        android:requestLegacyExternalStorage="true"
         android:launchMode="singleTask"
         android:taskAffinity=""
         android:enableOnBackInvokedCallback="true"

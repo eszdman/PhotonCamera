@@ -1770,6 +1770,8 @@ public class CameraFragment extends Fragment {
         @Override
         public void onVideoRecordingStopped() {
             if (mCameraUIView != null) {
+                mCameraUIView.activateShutterButton(true);
+                mCameraUIView.setShutterRecording(false);
                 mCameraUIView.setVideoRecordingInfoVisible(false);
             }
         }

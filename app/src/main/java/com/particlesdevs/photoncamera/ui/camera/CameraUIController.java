@@ -67,8 +67,9 @@ final class CameraUIController implements CameraUIEventsListener,
                     case VIDEO:
                         if (!cameraFragment.captureController.mIsRecordingVideo) {
                             cameraFragment.captureController.VideoStart();
-                            view.setActivated(false);
-                            setShutterRecording(true);
+                            boolean recording = cameraFragment.captureController.mIsRecordingVideo;
+                            view.setActivated(!recording);
+                            setShutterRecording(recording);
                         } else {
                             cameraFragment.captureController.VideoEnd();
                             view.setActivated(true);

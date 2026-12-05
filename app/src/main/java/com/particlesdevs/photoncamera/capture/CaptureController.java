@@ -69,6 +69,7 @@ import android.view.View;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import com.particlesdevs.photoncamera.R;
@@ -110,7 +111,6 @@ import org.jetbrains.annotations.TestOnly;
 
 import java.io.File;
 import java.io.IOException;
-import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -521,10 +521,9 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      * MediaRecorder
      */
     private MediaRecorder mMediaRecorder;
-    /**
-     * Whether the app is recording video now
-     */
-    public boolean mIsRecordingVideo;
+    /** True from the record request through session setup and recording. */
+    public volatile boolean mIsRecordingVideo;
+    private boolean recorderStarted;
     /** True when the current MediaRecorder setup requested 10-bit HDR (Main10). */
     private boolean mVideoHdrActive = false;
     /** Configured video+audio bitrates and frame rate of the current recording setup. */
@@ -820,24 +819,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     private void unwindVideoRecording(String reason) {
         if (!mIsRecordingVideo) return;
         Log.w(TAG, "unwinding video recording: " + reason);
-        mIsRecordingVideo = false;
-        mHighSpeedRecording = false;
-        mHighSpeedFpsRange = null;
-        stopVideoRecTicker();
-        try {
-            cameraEventsListener.onVideoRecordingStopped();
-        } catch (Exception ignored) {
-        }
-        try {
-            if (mMediaRecorder != null) mMediaRecorder.reset();
-        } catch (Exception ignored) {
-        }
-        try {
-            if (vid != null && vid.exists()) {
-                vid.delete();
-            }
-        } catch (Exception ignored) {
-        }
+        finishVideoRecording(false);
     }
     /**
      * {@link TextureView.SurfaceTextureListener} handles several lifecycle events on a
@@ -1953,7 +1935,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     /** Closes the session, device, readers and surfaces. Caller holds the lock. */
     private void closeCameraResourcesLocked() {
         if (mIsRecordingVideo) {
-            this.VideoEnd();
+            finishVideoRecording(true);
         }
         if (mCaptureSession != null) {
             mCaptureSession.close();
@@ -2311,7 +2293,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      */
     public void onPreviewSessionFailed(int token) {
         if (token != openToken.get()) return;
-        if (lensSwitchScheduler.isActive()) {
+        if (mIsRecordingVideo || lensSwitchScheduler.isActive()) {
             onPreviewConfigureFailed(token);
         } else {
             scheduleCameraRecovery();
@@ -2917,6 +2899,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     mVideoHdrActive = false;
                     mPendingVideoDynamicRange =
                             android.hardware.camera2.params.DynamicRangeProfiles.STANDARD;
+                    mPreviewRequestBuilder.removeTarget(mVideoRecorderSurface);
+                    mRecorderTargetAdded = false;
                     setUpMediaRecorder(false);
                     mVideoRecorderSurface = mMediaRecorder.getSurface();
                     surfaces = Arrays.asList(surface, mVideoRecorderSurface);
@@ -2936,10 +2920,11 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                         outputConfigurations.add(config);
                     }
                 } catch (Exception e) {
-                    Log.e(TAG, "SDR fallback re-prepare failed: " + Log.getStackTraceString(e));
+                    throw new IllegalStateException("SDR fallback re-prepare failed", e);
                 }
             }
 
+            final Surface recorderSurface = mVideoRecorderSurface;
             CaptureRequest sessionParams = buildSessionParams();
 
             CameraCaptureSession.StateCallback stateCallback =
@@ -2948,7 +2933,9 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 public void onConfigured(@NonNull CameraCaptureSession cameraCaptureSession) {
                     Log.d(TAG, "CameraCaptureSession onConfigured():" + cameraCaptureSession);
                     // The camera is already closed
-                    if (null == mCameraDevice) {
+                    if (null == mCameraDevice || sessionToken != openToken.get()
+                            || recorderSurface != mVideoRecorderSurface) {
+                        cameraCaptureSession.close();
                         return;
                     }
                     // When the session is ready, we start displaying the preview.
@@ -3029,24 +3016,18 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     // A configured session completes the current switch cycle;
                     // a newer pending target (if any) starts from here.
                     onPreviewConfigured(sessionToken);
-                    if (mIsRecordingVideo)
-                        activity.runOnUiThread(() -> {
-                            // Start recording
-                            try {
-                                mMediaRecorder.start();
-                                startVideoRecTicker();
-                            } catch (Exception e) {
-                                Log.e(TAG, "video record start failed: " + Log.getStackTraceString(e));
-                                stopRecordingVideo();
-                            }
-                        });
+                    if (recorderSurface != null) {
+                        runOnMain(() -> startConfiguredRecorder(sessionToken, recorderSurface, cameraCaptureSession));
+                    }
                 }
 
                 @Override
                 public void onConfigureFailed(
                         @NonNull CameraCaptureSession cameraCaptureSession) {
                     Log.d(TAG, "CameraCaptureSession onConfigureFailed()");
-                    onPreviewConfigureFailed(sessionToken);
+                    runOnMain(() -> {
+                        if (recorderSurface == mVideoRecorderSurface) onPreviewConfigureFailed(sessionToken);
+                    });
                 }
             };
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -3260,7 +3241,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     }
 
     /** Recorder Surface captured at setup, for reliable OutputConfiguration matching. */
-    private Surface mVideoRecorderSurface;
+    private volatile Surface mVideoRecorderSurface;
     /**
      * 10-bit session profile resolved before the encoder is prepared
      * ({@code 0} = STANDARD/SDR). Avoids referencing DynamicRangeProfiles in
@@ -4604,29 +4585,36 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
 
     public void VideoEnd() {
         cancelLogicalZoom();
-        mIsRecordingVideo = false;
         stopRecordingVideo();
     }
 
     public void VideoStart() {
         cancelLogicalZoom();
+        if (mIsRecordingVideo || mCameraDevice == null) return;
         mIsRecordingVideo = true;
         createCameraPreviewSession(false);
     }
 
-    private CamcorderProfile resolveVideoProfile(int cameraId, String resolution) {
+    @Nullable
+    static CamcorderProfile resolveVideoProfile(int cameraId, String resolution) {
         int[] qualities;
-        switch (resolution) {
-            case "3840x2160": qualities = new int[]{CamcorderProfile.QUALITY_2160P, CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_720P}; break;
-            case "1280x720":  qualities = new int[]{CamcorderProfile.QUALITY_720P,  CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_2160P}; break;
-            default:          qualities = new int[]{CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_720P,  CamcorderProfile.QUALITY_2160P}; break;
+        switch (resolution == null ? "" : resolution) {
+            case "3840x2160": qualities = new int[]{CamcorderProfile.QUALITY_2160P, CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_HIGH}; break;
+            case "1280x720":  qualities = new int[]{CamcorderProfile.QUALITY_720P,  CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_2160P, CamcorderProfile.QUALITY_HIGH}; break;
+            default:          qualities = new int[]{CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_720P,  CamcorderProfile.QUALITY_2160P, CamcorderProfile.QUALITY_HIGH}; break;
         }
         for (int q : qualities) {
-            if (CamcorderProfile.hasProfile(cameraId, q)) {
-                return CamcorderProfile.get(cameraId, q);
+            try {
+                if (CamcorderProfile.hasProfile(cameraId, q)) {
+                    CamcorderProfile profile = CamcorderProfile.get(cameraId, q);
+                    if (profile != null) return profile;
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Cannot read camcorder profile for camera " + cameraId + ", quality " + q, e);
             }
         }
-        return CamcorderProfile.get(cameraId, CamcorderProfile.QUALITY_HIGH);
+        Log.i(TAG, "Camera " + cameraId + " has no video profile, using Camera2 recorder outputs");
+        return null;
     }
 
     /**
@@ -4694,88 +4682,67 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      * {@code MediaRecorder} output — many HALs support 4K via Camera2 while
      * lacking a {@code QUALITY_2160P} CamcorderProfile, in which case the old
      * profile-only lookup silently recorded 1080p. Falls back to the largest
-     * supported 16:9 size at or below the request, then to the profile size.
+     * supported 16:9 size at or below the request, then to the profile size
+     * or the smallest recorder output if the camera has no profile.
      *
      * @param announce true to Toast on fallback (record start), false for
      *                 silent callers such as preview-size matching.
      */
     private android.util.Size resolveVideoSize(String resolution, CamcorderProfile profile, boolean announce) {
-        int reqW = profile.videoFrameWidth;
-        int reqH = profile.videoFrameHeight;
+        Size profileSize = profile == null ? null : new Size(profile.videoFrameWidth, profile.videoFrameHeight);
+        Size requested;
         try {
-            String[] parts = resolution.split("x");
-            reqW = Integer.parseInt(parts[0].trim());
-            reqH = Integer.parseInt(parts[1].trim());
-        } catch (Exception e) {
-            Log.w(TAG, "resolveVideoSize: unparsable resolution '" + resolution + "', using profile size", e);
-            return new android.util.Size(profile.videoFrameWidth, profile.videoFrameHeight);
+            requested = Size.parseSize(resolution);
+        } catch (IllegalArgumentException e) {
+            requested = profileSize != null ? profileSize : new Size(1920, 1080);
         }
+        Size[] outputs = null;
         try {
-            CameraCharacteristics chars = getOpenDeviceCharacteristics();
-            if (chars != null) {
-                StreamConfigurationMap map = chars.get(
-                        CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-                if (map != null) {
-                    android.util.Size[] recSizes;
-                    try {
-                        recSizes = map.getOutputSizes(MediaRecorder.class);
-                    } catch (Exception e) {
-                        recSizes = null;
-                    }
-                    if (recSizes != null && recSizes.length > 0) {
-                        for (android.util.Size s : recSizes) {
-                            if (s != null && s.getWidth() == reqW && s.getHeight() == reqH) {
-                                if (reqW != profile.videoFrameWidth || reqH != profile.videoFrameHeight) {
-                                    Log.d(TAG, "video size " + reqW + "x" + reqH
-                                            + " from MediaRecorder outputs (no matching CamcorderProfile)");
-                                }
-                                return new android.util.Size(reqW, reqH);
-                            }
-                        }
-                        long reqArea = (long) reqW * (long) reqH;
-                        android.util.Size best = null;
-                        long bestArea = -1;
-                        for (android.util.Size s : recSizes) {
-                            if (s == null) continue;
-                            int w = s.getWidth();
-                            int h = s.getHeight();
-                            if (w <= 0 || h <= 0) continue;
-                            // Keep 16:9 family only.
-                            if ((long) w * 9L != (long) h * 16L && (long) h * 9L != (long) w * 16L) continue;
-                            long area = (long) w * (long) h;
-                            if (area <= reqArea && area > bestArea) {
-                                bestArea = area;
-                                best = s;
-                            }
-                        }
-                        if (best != null) {
-                            if (best.getWidth() != profile.videoFrameWidth
-                                    || best.getHeight() != profile.videoFrameHeight) {
-                                Log.w(TAG, "video size " + reqW + "x" + reqH
-                                        + " unsupported, using " + best.getWidth() + "x" + best.getHeight());
-                                if (announce) {
-                                    showToast("Video resolution not supported, using "
-                                            + best.getWidth() + "x" + best.getHeight());
-                                }
-                            }
-                            return new android.util.Size(best.getWidth(), best.getHeight());
-                        }
-                    }
+            String streamId = getSessionStreamPhysicalId();
+            CameraCharacteristics chars = streamId != null && mCameraCharacteristicsMap != null
+                    ? mCameraCharacteristicsMap.get(streamId) : null;
+            if (chars == null) chars = getOpenDeviceCharacteristics();
+            StreamConfigurationMap map = chars == null ? null : chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            if (map != null) outputs = map.getOutputSizes(MediaRecorder.class);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot read MediaRecorder output sizes", e);
+        }
+        Size selected = selectRecorderSize(requested, outputs, profileSize);
+        if (selected == null) throw new IllegalStateException("Camera has no advertised video recording size");
+        if (announce && !selected.equals(requested)) {
+            showToast("Video resolution not available, using " + selected);
+        }
+        return selected;
+    }
+
+    @Nullable
+    static Size selectRecorderSize(Size requested, @Nullable Size[] outputs, @Nullable Size profileSize) {
+        Size best = null;
+        Size smallest = null;
+        long bestArea = 0;
+        long smallestArea = Long.MAX_VALUE;
+        long requestedArea = (long) requested.getWidth() * requested.getHeight();
+        if (outputs != null) {
+            for (Size size : outputs) {
+                if (size == null) continue;
+                int w = size.getWidth();
+                int h = size.getHeight();
+                if (w <= 0 || h <= 0) continue;
+                if (w == requested.getWidth() && h == requested.getHeight()) return size;
+                long area = (long) w * h;
+                if (area < smallestArea) {
+                    smallestArea = area;
+                    smallest = size;
+                }
+                if (area <= requestedArea && area > bestArea
+                        && (w * 9L == h * 16L || h * 9L == w * 16L)) {
+                    bestArea = area;
+                    best = size;
                 }
             }
-        } catch (Exception e) {
-            Log.w(TAG, "resolveVideoSize: MediaRecorder-output check failed", e);
         }
-        if (reqW != profile.videoFrameWidth || reqH != profile.videoFrameHeight) {
-            Log.w(TAG, "video size " + reqW + "x" + reqH
-                    + " unresolved, falling back to profile "
-                    + profile.videoFrameWidth + "x" + profile.videoFrameHeight);
-            if (announce) {
-                showToast("Video resolution not available, using "
-                        + profile.videoFrameWidth + "x" + profile.videoFrameHeight);
-            }
-        }
-        return new android.util.Size(profile.videoFrameWidth, profile.videoFrameHeight);
+        if (best != null) return best;
+        return profileSize != null ? profileSize : smallest;
     }
 
     /**
@@ -4900,7 +4867,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         android.util.Size videoSize = resolveVideoSize(resolution, profile);
         Log.d(TAG, "video record " + resolution + " -> " + videoSize.getWidth()
                 + "x" + videoSize.getHeight() + " (camera " + cameraIdInt + ")");
-        int videoFrameRate = profile.videoFrameRate;
+        int videoFrameRate = profile != null ? profile.videoFrameRate : 30;
         mHighSpeedRecording = false;
         mHighSpeedFpsRange = null;
         try {
@@ -4950,7 +4917,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         }
         String mime = useHevc ? android.media.MediaFormat.MIMETYPE_VIDEO_HEVC
                 : android.media.MediaFormat.MIMETYPE_VIDEO_AVC;
-        int requestedBps = profile.videoBitRate;
+        int requestedBps = profile != null ? profile.videoBitRate : 30_000_000;
         try {
             int mbps = PreferenceKeys.getVideoBitrateMbps();
             if (mbps < 30) mbps = 30;
@@ -5011,7 +4978,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             } catch (Exception ignored) {
             }
         }
-        int audioBitrateBps = profile.audioBitRate;
+        int audioBitrateBps = profile != null ? profile.audioBitRate : 128_000;
         try {
             int kbps = PreferenceKeys.getAudioBitrateKbps();
             if (kbps < 32) kbps = 32;
@@ -5028,21 +4995,23 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         }
         mMediaRecorder.setAudioEncodingBitRate(audioBitrateBps);
         mAudioBitrateBps = audioBitrateBps;
-        mMediaRecorder.setAudioSamplingRate(profile.audioSampleRate);
+        int sampleRate = profile != null ? profile.audioSampleRate : 48_000;
+        mMediaRecorder.setAudioSamplingRate(sampleRate);
         Log.d(TAG, "video audio source=" + audioSourceName(mAudioSourceUsed)
                 + " channels=" + audioChannels + " bitrate=" + audioBitrateBps
-                + " rate=" + profile.audioSampleRate);
+                + " rate=" + sampleRate);
         mMediaRecorder.setOnInfoListener(this);
         mMediaRecorder.setOrientationHint(PhotonCamera.getGravity().getCameraRotation(mSensorOrientation));
-        Date currentDate = new Date();
-        DateFormat dateFormat = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US);
-        String dateText = dateFormat.format(currentDate);
-        File dir = new File(Environment.getExternalStorageDirectory() + "//DCIM//Camera//");
-        vid = new File(dir.getAbsolutePath(), "VID_" + dateText + ".mp4");
-        try {
-            vid.createNewFile();
-        } catch (IOException e) {
-            Log.e(TAG, Log.getStackTraceString(e));
+        if (vid == null) {
+            String dateText = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            File dir = new File(Environment.getExternalStorageDirectory(), "DCIM/Camera");
+            try {
+                File output = new File(dir, "VID_" + dateText + ".mp4");
+                if (!output.createNewFile()) output = File.createTempFile("VID_" + dateText + "_", ".mp4", dir);
+                vid = output;
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot create video file", e);
+            }
         }
         mMediaRecorder.setOutputFile(vid.getAbsolutePath());
         try {
@@ -5051,10 +5020,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
 
         } catch (Exception e) {
             Log.w(TAG, "video record prepare failed: " + Log.getStackTraceString(e));
-            try {
-                if (vid != null && vid.exists()) vid.delete();
-            } catch (Exception ignored) {
-            }
             if (mAudioSourceUsed != MediaRecorder.AudioSource.MIC) {
                 // Retry once with MIC before giving up (e.g. Unprocessed
                 // unsupported on this HAL).
@@ -5064,11 +5029,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 setUpMediaRecorder(allowHdr);
                 return;
             }
-            showToast("Video recording failed");
-            try {
-                mMediaRecorder.reset();
-            } catch (Exception ignored) {
-            }
+            throw new IllegalStateException("Cannot prepare MediaRecorder", e);
         }
     }
 
@@ -5091,44 +5052,76 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         return String.valueOf(source);
     }
 
+    private synchronized void startConfiguredRecorder(int token, Surface recordingSurface, CameraCaptureSession session) {
+        if (!mIsRecordingVideo || recorderStarted || token != openToken.get()
+                || recordingSurface != mVideoRecorderSurface || session != mCaptureSession) return;
+        try {
+            mMediaRecorder.start();
+            recorderStarted = true;
+            startVideoRecTicker();
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Failed to start video recorder", e);
+            showToast("Video recording failed");
+            stopRecordingVideo();
+        }
+    }
+
     private void stopRecordingVideo() {
+        if (!mIsRecordingVideo) return;
+        finishVideoRecording(true);
+        createCameraPreviewSession(false);
+    }
+
+    private synchronized void finishVideoRecording(boolean save) {
+        if (!mIsRecordingVideo) return;
         mIsRecordingVideo = false;
         mHighSpeedRecording = false;
         mHighSpeedFpsRange = null;
+        mVideoRecorderSurface = null;
         stopVideoRecTicker();
+        File output = vid;
+        vid = null;
+        boolean saved = false;
         try {
-            cameraEventsListener.onVideoRecordingStopped();
-        } catch (Exception ignored) {
-        }
-
-        try {
-            mMediaRecorder.stop();
-        } catch (Exception stopFailure) {
-            Log.d(TAG, "Failed to stop recording " + Log.getStackTraceString(stopFailure));
-            Toast.makeText(activity.getApplicationContext(), "Failed to stop recording", Toast.LENGTH_SHORT).show();
-            if (vid.delete()) {
-                Toast.makeText(activity.getApplicationContext(), "Video file has been removed", Toast.LENGTH_SHORT).show();
+            if (save && recorderStarted && mMediaRecorder != null) {
+                mMediaRecorder.stop();
+                saved = output != null && output.isFile() && output.length() > 0;
             }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to stop video recorder", e);
+            showToast("Failed to save video");
+        } finally {
+            recorderStarted = false;
+            try {
+                if (mMediaRecorder != null) mMediaRecorder.reset();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Failed to reset video recorder", e);
+            }
+            runOnMain(() -> {
+                if (!mIsRecordingVideo) cameraEventsListener.onVideoRecordingStopped();
+            });
         }
-        if (mVideoHdrActive
-                && "full".equalsIgnoreCase(PreferenceKeys.getVideoColorRange())
-                && vid != null && vid.exists() && vid.length() > 0) {
+        if (!saved) {
+            if (output != null && output.exists() && !output.delete()) {
+                Log.w(TAG, "Cannot remove incomplete video " + output);
+            }
+            return;
+        }
+        if (mVideoHdrActive && "full".equalsIgnoreCase(PreferenceKeys.getVideoColorRange())) {
             // MediaRecorder cannot tag color range, so the finished HDR file is
             // corrected to full range (colr box + HEVC VUI) after the muxer
             // closed it.
             try {
                 com.particlesdevs.photoncamera.processing.encoder.Mp4ColorRange.Result colorRange =
                         com.particlesdevs.photoncamera.processing.encoder.Mp4ColorRange
-                                .applyFullRange(vid,
+                                .applyFullRange(output,
                                         "pq".equalsIgnoreCase(PreferenceKeys.getVideoHdrTransfer()));
                 Log.d(TAG, "video color range: " + colorRange);
             } catch (Exception e) {
                 Log.w(TAG, "video color range patch failed", e);
             }
         }
-        mMediaRecorder.reset();
-        cameraEventsListener.onRequestTriggerMediaScanner(Uri.fromFile(vid));
-        createCameraPreviewSession(false);
+        cameraEventsListener.onRequestTriggerMediaScanner(Uri.fromFile(output));
     }
 
     @Override
