@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat;
 import androidx.core.os.HandlerCompat;
 
 import com.particlesdevs.photoncamera.BuildConfig;
+import com.particlesdevs.photoncamera.crash.CrashReports;
 import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.capture.CaptureController;
 import com.particlesdevs.photoncamera.control.Gravity;
@@ -217,13 +218,20 @@ public class PhotonCamera extends Application {
     }
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        if (!CrashReports.isRecoveryProcess(this)) CrashReports.install(this);
+    }
+
+    @Override
     public void onCreate() {
+        super.onCreate();
+        if (CrashReports.isRecoveryProcess(this)) return;
         registerActivityLifecycleCallbacks(new ActivityLifecycleMonitor());
         androidx.fragment.app.FragmentManager.enablePredictiveBack(true);
         sPhotonCamera = this;
         Log.d("PhotonCamera", "Initializing PhotonCamera Modules");
         initModules();
-        super.onCreate();
     }
     private static native int prepareVulkanPipelines(String cacheDirectory);
     private static native boolean prepareBurstKernelNet(int rawWidth, int rawHeight, int cfa);

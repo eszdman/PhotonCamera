@@ -6,8 +6,12 @@ import android.os.Bundle;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.particlesdevs.photoncamera.crash.CrashActivity;
+import com.particlesdevs.photoncamera.crash.CrashReports;
 import com.particlesdevs.photoncamera.ui.camera.CameraActivity;
 import com.particlesdevs.photoncamera.util.SecureCameraHelper;
+
+import java.io.File;
 
 @SuppressLint("CustomSplashScreen")
 public class SplashActivity extends AppCompatActivity {
@@ -16,17 +20,34 @@ public class SplashActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         // Must be able to show over the keyguard for STILL_IMAGE_CAMERA_SECURE launches.
         SecureCameraHelper.applyLockscreenFlags(this);
-        // Ensure splash screen starts in portrait mode
-        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        forwardToCamera(getIntent());
-        finish();
+        route(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        forwardToCamera(intent);
+        route(intent);
+    }
+
+    private void route(Intent source) {
+        if (Intent.ACTION_MAIN.equals(source.getAction()) && !SecureCameraHelper.isDeviceLocked(this)) {
+            new Thread(() -> {
+                File report = CrashReports.latest(this);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || source != getIntent()) return;
+                    if (report != null && !SecureCameraHelper.isDeviceLocked(this)) {
+                        startActivity(new Intent(this, CrashActivity.class)
+                                .putExtra(CrashActivity.EXTRA_REPORT, report.getName()));
+                    } else {
+                        forwardToCamera(source);
+                    }
+                    finish();
+                });
+            }, "CheckCrashReport").start();
+            return;
+        }
+        forwardToCamera(source);
         finish();
     }
 

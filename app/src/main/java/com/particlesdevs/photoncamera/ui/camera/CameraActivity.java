@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -97,7 +96,6 @@ public class CameraActivity extends BaseActivity {
                 + " action=" + (getIntent() != null ? getIntent().getAction() : null));
         // Hide system UI immediately to prevent flickering (like gallery view)
         hideSystemUI();
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         setContentView(R.layout.activity_camera);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -353,8 +351,6 @@ public class CameraActivity extends BaseActivity {
         super.onResume();
         // Apply hideSystemUI in onResume to prevent flickering when returning to the camera
         hideSystemUI();
-        // Ensure portrait orientation is enforced every time activity resumes
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         // If the user unlocked while we were paused, leave the secure session so the
         // gallery thumbnail and settings become available without a restart.
         if (secureSession && !SecureCameraHelper.isDeviceLocked(this)) {

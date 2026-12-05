@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crash_title">PhotonCamera crashed</string>
+    <string name="share_crash_logs">Share crash logs</string>
+    <string name="crash_continue">Dismiss and open camera</string>
+    <string name="crash_read_error">Could not read the saved crash report.</string>
+    <string name="crash_share_error">Could not share the crash report.</string>
+</resources>

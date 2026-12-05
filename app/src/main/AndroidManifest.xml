@@ -46,6 +46,8 @@
             android:theme="@style/Theme.Photon.SettingsActivity" />
         <activity
             android:name="com.particlesdevs.photoncamera.ui.SplashActivity"
+            android:process=":recovery"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.Photon.Splash"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
@@ -161,12 +163,20 @@
         <activity
             android:name="com.particlesdevs.photoncamera.ui.camera.CameraActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"
+            android:screenOrientation="portrait"
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
         <!-- <activity android:name="com.particlesdevs.photoncamera.gallery.ui.GalleryActivity" /> -->
 
+        <activity
+            android:name=".crash.CrashActivity"
+            android:exported="false"
+            android:process=":recovery"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
+            android:process=":recovery"
             android:authorities="${applicationId}.provider"
             android:exported="false"
             android:grantUriPermissions="true">
