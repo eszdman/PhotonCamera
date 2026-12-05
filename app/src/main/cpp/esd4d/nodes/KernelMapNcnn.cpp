@@ -6,14 +6,12 @@
 #include "Bayer.hpp"
 #include "KernelTile.hpp"
 #include "halfConvert.h"
-#include <cmrc/cmrc.hpp>
+#include "EmbeddedModelReader.hpp"
 #include <cpu.h>
-#include <datareader.h>
 #include <net.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -21,22 +19,6 @@ CMRC_DECLARE(esdmodel);
 
 namespace photon::esd4d {
 namespace {
-// ncnn can retain references to model memory. Copy from the embedded asset into
-// ncnn-owned weights, which also avoids alignment requirements on CMakeRC data.
-class ModelReader final : public ncnn::DataReader {
-  public:
-    explicit ModelReader(cmrc::file file) : current_(file.begin()), end_(file.end()) {}
-    size_t read(void* dest, size_t bytes) const override {
-        bytes = std::min(bytes, size_t(end_ - current_));
-        std::memcpy(dest, current_, bytes);
-        current_ += bytes;
-        return bytes;
-    }
-  private:
-    mutable const char* current_;
-    const char* end_;
-};
-
 struct KernelNet {
     // Shared by concurrent extractors. The allocator must outlive the net.
     ncnn::PoolAllocator blobs;
@@ -51,7 +33,7 @@ struct KernelNet {
         opt.use_fp16_packed = opt.use_fp16_storage = opt.use_fp16_arithmetic = true;
         auto assets = cmrc::esdmodel::get_filesystem();
         auto graph = assets.open("kernelnet_v3_params.ncnn.param");
-        ModelReader weights(assets.open("kernelnet_v3_params.ncnn.bin"));
+        EmbeddedModelReader weights(assets.open("kernelnet_v3_params.ncnn.bin"));
         if (net.load_param_mem(std::string(graph.begin(), graph.end()).c_str()) || net.load_model(weights))
             throw std::runtime_error("Could not load the embedded ncnn KernelNet model");
     }

@@ -1,0 +1,13 @@
+7767517
+11 11
+Input guide_features 0 1 features
+MemoryData center 0 1 center 0=57
+BinaryOp subtract 2 1 features center centered 0=1
+MemoryData scale 0 1 scale 0=57
+BinaryOp divide 2 1 centered scale normalized 0=3
+InnerProduct hidden1 1 1 normalized h1 0=64 1=1 2=3648 9=1
+InnerProduct hidden2 1 1 h1 h2 0=32 1=1 2=2048 9=1
+InnerProduct estimate 1 1 h2 log_pair 0=2 1=1 2=64 9=0
+Input quality_features 0 1 evidence
+InnerProduct quality 1 1 evidence quality_logit 0=1 1=1 2=7 9=0
+MemoryData config 0 1 config 0=3
