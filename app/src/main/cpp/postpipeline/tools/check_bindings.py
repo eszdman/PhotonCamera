@@ -12,8 +12,9 @@ compiler, includes = sys.argv[1:]
 flags = ['-I' + item for item in Path(includes).read_text().splitlines() if item]
 prefix = '''
 #include "EsdShaders.hpp"
-#include "amaze_pad.hpp"
+#include "amaze_gradcd.hpp"
 #include "amaze_bound.hpp"
+#include "remap_packed.hpp"
 #include "esd3d2_steered.hpp"
 #include "esd3d2_steered_prod.hpp"
 using namespace photon::post;
@@ -21,28 +22,31 @@ using namespace photon::post::shaders;
 using Filter = esd3d2_steered;
 using namespace photon::esd4d;
 using WarpShader = photon::esd4d::shaders::warp;
-void record(FramePasses& passes, Plane<Format::r32f> cfa, Plane<Format::rgba16f> color, Plane<Format::rg16f> gradient,
+void record(FramePasses& passes, Plane<Format::r16f> rawCfa, Plane<Format::r32f> cfa, Plane<Format::rgba16f> color, Plane<Format::rg16f> gradient,
             kp::Manager& gpu, kp::Sequence& queue, TensorPass& slot,
             std::shared_ptr<kp::TensorT<uint32_t>> raw, std::shared_ptr<kp::TensorT<float>> motion) {
     auto warp = slot.useProgram(gpu, queue, assets::warp_floor, 8, 8);
     auto program = passes.useProgram<Filter>();
 '''
 cases = {
-    'valid': 'bindImages(pad::u_in(cfa), pad::img_out(cfa));',
-    'missing': 'bindImages(pad::u_in(cfa));',
-    'duplicate': 'bindImages(pad::u_in(cfa), pad::u_in(cfa));',
-    'format': 'bindImages(pad::u_in(color), pad::img_out(cfa));',
-    'foreign': 'bindImages(pad::u_in(cfa), bound::img_out(color));',
+    'valid': 'bindImages(bound::u_cda(color), bound::u_grad(color), bound::img_out(color));',
+    'valid_sampler': 'remap_packed::RemapLut(SampledR16f{});',
+    'buffer_as_sampler': 'remap_packed::RemapLut(cfa);',
+    'sampler_as_buffer': 'remap_packed::InputBuffer(SampledR16f{});',
+    'missing': 'bindImages(bound::u_cda(color));',
+    'duplicate': 'bindImages(bound::u_cda(color), bound::u_cda(color), bound::img_out(color));',
+    'format': 'bindImages(bound::u_cda(rawCfa), bound::u_grad(color), bound::img_out(color));',
+    'foreign': 'bindImages(gradcd::u_cfa(rawCfa), bound::img_out(color));',
     'valid_program': '''program.setVar(Filter::MOIRE, 1.5f);
                         program.bindInputs(Filter::InputBuffer(color), Filter::GradBuffer(gradient)).writeTo(color);''',
-    'valid_tile_output': 'TilePasses(gpu).useProgram<pad>({8, 8}).bindInputs(pad::u_in(cfa)).writeTo(pad::img_out(cfa));',
-    'readonly_tile_output': 'TilePasses(gpu).useProgram<pad>({8, 8}).bindInputs(pad::img_out(cfa)).writeTo(pad::u_in(cfa));',
+    'valid_tile_output': 'TilePasses(gpu, passes.storage).useProgram<bound>({8, 8}).bindInputs(bound::u_cda(color), bound::u_grad(color)).writeTo(bound::img_out(color));',
+    'readonly_tile_output': 'TilePasses(gpu, passes.storage).useProgram<bound>({8, 8}).bindInputs(bound::img_out(color), bound::u_grad(color)).writeTo(bound::u_cda(color));',
     'foreign_var': 'program.setVar(esd3d2_steered_prod::MOIRE, 1.5f);',
     'wrong_var_type': 'program.setVar(Filter::kernelRadius, 3.5f);',
     'missing_input': 'program.bindInputs(Filter::InputBuffer(color)).writeTo(color);',
     'foreign_input': 'program.bindInputs(esd3d2_steered_prod::InputBuffer(color), Filter::GradBuffer(gradient)).writeTo(color);',
     'wrong_output': 'program.bindInputs(Filter::InputBuffer(color), Filter::GradBuffer(gradient)).writeTo(cfa);',
-    'stale': 'bindImages(pad::old_input(cfa), pad::img_out(cfa));',
+    'stale': 'bindImages(bound::old_input(color), bound::u_grad(color), bound::img_out(color));',
 }
 warp_call = 'warp.bindInputs(WarpShader::Source(raw), WarpShader::Accumulator(raw), WarpShader::Motion(motion)).writeTo(WarpShader::Destination(raw));'
 cases.update({
@@ -59,5 +63,5 @@ with tempfile.TemporaryDirectory() as temp:
         path.write_text(prefix + code + '\n}\n')
         result = subprocess.run([compiler, '-std=c++17', '-fsyntax-only', *flags, path],
                                 capture_output=True, text=True)
-        if (result.returncode == 0) != (name in ('valid', 'valid_program', 'valid_tile_output', 'valid_warp')):
+        if (result.returncode == 0) != (name in ('valid', 'valid_sampler', 'valid_program', 'valid_tile_output', 'valid_warp')):
             raise SystemExit(f"Unexpected compile result for {name}: {result.stderr}")

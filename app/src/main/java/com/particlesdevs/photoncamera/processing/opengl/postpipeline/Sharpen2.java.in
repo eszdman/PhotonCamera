@@ -56,7 +56,7 @@ public class Sharpen2 extends Node {
     }
 
     /**
-     * Once-per-shot bind: defines, program, computed strength and program id.
+     * Once-per-shot bind: program, uniforms, computed strength and program id.
      * Shared by the legacy path and the T4 production driver (which binds
      * without drawing; the driver issues draws per band itself).
      * Size is explicit (not read off the chain): the production driver binds
@@ -65,14 +65,13 @@ public class Sharpen2 extends Node {
      * full-frame size either way (mirror bounds are global).
      */
     void bindShot(Point inSize) {
-        glProg.setDefine("INTENSE",denoiseActivity);
-        glProg.setDefine("INSIZE",inSize);
-        glProg.setDefine("SHARPSIZE",sharpSize);
-        glProg.setDefine("SHARPMIN",sharpMin);
-        glProg.setDefine("SHARPMAX",sharpMax);
-        glProg.setDefine("NOISES",basePipeline.noiseS);
-        glProg.setDefine("NOISEO",basePipeline.noiseO);
         glProg.useAssetProgram("sharpening/lsharpening3");
+        glProg.setVar("INTENSE", denoiseActivity);
+        glProg.setVar("INSIZE", inSize);
+        glProg.setVar("SHARPMIN", sharpMin);
+        glProg.setVar("SHARPMAX", sharpMax);
+        glProg.setVar("NOISES", basePipeline.noiseS);
+        glProg.setVar("NOISEO", basePipeline.noiseO);
         tileProgram = glProg.mCurrentProgramActive;
         float sharpness = Math.max(PreferenceKeys.getSharpnessValue(), 0.0f);
         if (basePipeline.mParameters.isCropped) {
@@ -97,10 +96,9 @@ public class Sharpen2 extends Node {
 
     /** Band body shared by production Run(), the oracle and the T3a tail
      * driver: binds (no program rebind — see Initial.renderInitialBinds) and
-     * draws inTile into outTile. Defines and the program bind happen once in
+     * draws inTile into outTile. Shot uniforms and the program bind happen once in
      * Run(), never per band. */
     void renderTile(GLTexture inTile, GLTexture outTile) {
-        glProg.setVar("size", sharpSize);
         glProg.setVar("strength", appliedStrength);
         glProg.setTexture("InputBuffer", inTile);
         glProg.setTexture("BlurBuffer", inTile);

@@ -1,6 +1,8 @@
 #import amaze
 // AMaZE pass 12: G interpolation using R+B, and Dgrb split (C++ lines 1312-1400)
+// @post-rg16f u_pmrbint
 uniform sampler2D u_pmrbint;   // pmwt', rbint (half-grid)
+// @post-rg16f u_gd2
 uniform sampler2D u_gd2;       // rgbgreen', dgrb0'
 uniform sampler2D u_hvwt; // @post-r32f — firmed hvwt
 uniform sampler2D u_grad;
@@ -52,39 +54,20 @@ float d0_new(ivec2 s) {   // re-interpolated colour difference at R/B site s
     return ginth * (1.0 - hvf) + gintv * hvf - Cf(s);
 }
 void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (p.x >= u_size.x || p.y >= u_size.y) return;
-    vec4 o = vec4(0.0);
-    if ((p.x & 1) == 1) {
-        // odd columns carry only the per-pixel green value
-        float g0 = texelFetch(u_gd2, p, 0).r;
-        if (!isG(p.y, p.x) && inside(p, 12) && !(abs(0.5 - pm(p)) < abs(0.5 - hv(p)))) {
-            o.r = Cf(p) + d0_new(p);
-        } else {
-            o.r = g0;
-        }
-        emit(p, o);
-        return;
-    }
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
+    if (any(greaterThanEqual(p, u_size))) return;
+    ivec2 next = p + ivec2(1, 0);
     ivec2 s = ivec2(site_x(p), p.y);
-    float d0;
-    if (inside(s, 12) && !(abs(0.5 - pm(s)) < abs(0.5 - hv(s)))) {
-        d0 = d0_new(s);
-    } else {
-        d0 = texelFetch(u_gd2, p, 0).g;   // dgrb0' at this half-grid texel
-    }
-    // green at this pixel (for even columns the site s may be p or p+1)
-    float green;
-    if (isG(p.y, p.x)) {
-        green = texelFetch(u_gd2, p, 0).r;
-    } else {
-        green = Cf(p) + (s == p ? d0 : d0_new(p));
-    }
-    // split G-B from G-R at B sites (C++ lines 1396-1400)
-    if (FC(s.y, s.x) == 2) {
-        o = vec4(green, 0.0, d0, 0.0);
-    } else {
-        o = vec4(green, d0, 0.0, 0.0);
-    }
-    emit(p, o);
+    vec2 base = texelFetch(u_gd2, p, 0).rg;
+    float nextGreen = texelFetch(u_gd2, next, 0).r;
+    float d0 = base.g;
+    bool correct = inside(s, 12) && !(abs(0.5 - pm(s)) < abs(0.5 - hv(s)));
+    if (correct) d0 = d0_new(s);
+    // The even R/B site reconstructs green from its stored difference.
+    // The odd R/B site retains its stored green when correction is bypassed.
+    if (s.x == p.x) base.r = Cf(s) + d0;
+    else if (correct) nextGreen = Cf(s) + d0;
+    vec2 differences = FC(s.y, s.x) == 2 ? vec2(0.0, d0) : vec2(d0, 0.0);
+    emit(p, vec4(base.r, differences, 0.0));
+    emit(next, vec4(nextGreen, 0.0, 0.0, 0.0));
 }

@@ -18,12 +18,10 @@ uniform sampler2D PostLut;
 //uniform vec3 neutralPoint;
 //uniform float saturation0;
 //uniform float saturation;
-#define CCT 0
+uniform int UseColorCube;
 //Color mat's
 uniform mat3 sensorToIntermediate; // Color transform from XYZ to a wide-gamut colorspace
-#if CCT != 1
 uniform mat3 intermediateToSRGB; // Color transform from wide-gamut colorspace to sRGB
-#endif
 uniform vec4 toneMapCoeffs; // Coefficients for a polynomial tonemapping curve
 uniform ivec4 activeSize;
 // Tiled rendering origin (image coords of this tile's row 0) and the full
@@ -34,11 +32,9 @@ uniform vec2 u_fullSize;
 //#define CUBE0 (10.0)
 //#define CUBE1 (10.0)
 //#define CUBE2 (10.0)
-#if CCT == 1
 uniform mat3 CUBE0;
 uniform mat3 CUBE1;
 uniform mat3 CUBE2;
-#endif
 out vec3 Output;
 //#define x1 2.8114
 //#define x2 -3.5701
@@ -46,42 +42,31 @@ out vec3 Output;
 //CSEUS Gamma
 //1.0 0.86 0.76 0.57 0.48 0.0 0.09 0.3
 //0.999134635 0.97580 0.94892548 0.8547916 0.798550103 0.0000000 0.29694557 0.625511972
-#define INSIZE 1,1
-#define NEUTRALPOINT 0.0,0.0,0.0
-#define SATURATION 0.0
-#define SATURATION2 1.0
-#define PI (3.1415926535)
-#define DYNAMICBL (0.0, 0.0, 0.0)
-#define PRECISION (64.0)
-#define TINT (1.35)
-#define TINT2 (1.0)
-#define GAMMAX1 2.8586f
-#define GAMMAX2 -3.1643f
-#define GAMMAX3 1.2899f
-#define TONEMAPX1 0.0
-#define TONEMAPX2 2.125
-#define TONEMAPX3 -1.333
-#define SATURATIONC 1.0
-#define SATURATIONGAUSS 1.50
-#define SATURATIONRED 0.7
-#define EPS (0.0008)
-#define FUSIONGAIN 1.0
+uniform vec3 NEUTRALPOINT;
+uniform float SATURATION;
+uniform float SATURATION2;
+const float PI = (3.1415926535);
+uniform float GAMMAX1;
+uniform float GAMMAX2;
+uniform float GAMMAX3;
+uniform float TONEMAPX1;
+uniform float TONEMAPX2;
+uniform float TONEMAPX3;
+uniform float SATURATIONRED;
 #define FUSION 0
 #define EXPOCURVE 0
 #define luminocity(x) dot(x.rgb, vec3(0.299, 0.587, 0.114))
-#define MINP 1.0
-#define NOISEO 0.0
-#define NOISES 0.0
+uniform float NOISEO;
+uniform float NOISES;
 #define LUT 0
-#define CONTRAST 1.0
-#define SHADOWS 0.0
+uniform float CONTRAST;
+uniform float SHADOWS;
 #define USE_HSV 0
 #define POSTLUT 0
-#define POSTLUTSIZE 64.0
-#define POSTLUTSIZETILES 8.0
-#define FUSIONNORM 64.0
-#define VIGNETTE 0.0
-#define LTMMIX 0.0
+uniform float POSTLUTSIZE;
+uniform float POSTLUTSIZETILES;
+uniform float VIGNETTE;
+uniform float LTMMIX;
 #import coords
 #import interpolation
 #import gaussian
@@ -194,7 +179,7 @@ vec3 lookup(in vec3 textureColor) {
     highp vec3 newColor = (mix(newColor1, newColor2, fract(blueColor)));
     return newColor;
 }
-#define TONEMAP_GAMMA (1.5)
+const float TONEMAP_GAMMA = (1.5);
 float tonemapSin(float ch) {
     return ch < 0.0001f
     ? ch
@@ -323,7 +308,6 @@ vec3 tonemap(vec3 rgb, float gain) {
     return vec3(new_r, new_g, new_b);
 }
 
-#define TONEMAP_CONTRAST (1.3)
 vec3 brightnessContrast(vec3 value, float brightness, float contrast)
 {
     return (value - 0.5) * contrast + 0.5 + brightness;
@@ -390,8 +374,6 @@ vec3 saturate(vec3 rgb, float sat2, float sat) {
     rgb.r = mix((rgb.r+br)/2.0,rgb.r,SATURATIONRED);
     return rgb;
 }
-#define TONEMAPSWITCH (0.05)
-#define TONEMAPAMP (1.0)
 
 vec3 reinhard_extended(vec3 v, float max_white){
     vec3 numerator = v * (vec3(1.0f) + (v / vec3(max_white * max_white)));
@@ -409,22 +391,19 @@ float reinhard_extended(float v, float max_white){
 
 vec3 applyColorSpace(vec3 pRGB, float gainsVal){
     vec3 neutralPoint = vec3(NEUTRALPOINT);
-    #if CCT == 0
     mat3 corr = intermediateToSRGB;
-    #endif
-    #if CCT == 1
-    mat3 corr;
-    float br0 = ((pRGB.r+pRGB.g+pRGB.b))/(neutralPoint.r+neutralPoint.g+neutralPoint.b);
-    if(br0 > 0.5){
-        mat3 cub1 = mat3(CUBE1);
-        mat3 cub2 = mat3(CUBE2);
-        corr = cub1*(1.0-(br0-0.5)*2.0) + cub2*((br0-0.5)*2.0);
-    } else {
-        mat3 cub0 = mat3(CUBE0);
-        mat3 cub1 = mat3(CUBE1);
-        corr = cub0*(1.0-(br0-0.25)*4.0) + cub1*((br0-0.25)*4.0);
+    if (UseColorCube != 0) {
+        float br0 = ((pRGB.r+pRGB.g+pRGB.b))/(neutralPoint.r+neutralPoint.g+neutralPoint.b);
+        if(br0 > 0.5){
+            mat3 cub1 = mat3(CUBE1);
+            mat3 cub2 = mat3(CUBE2);
+            corr = cub1*(1.0-(br0-0.5)*2.0) + cub2*((br0-0.5)*2.0);
+        } else {
+            mat3 cub0 = mat3(CUBE0);
+            mat3 cub1 = mat3(CUBE1);
+            corr = cub0*(1.0-(br0-0.25)*4.0) + cub1*((br0-0.25)*4.0);
+        }
     }
-    #endif
     pRGB = corr*sensorToIntermediate*(pRGB*neutralPoint);
     vec3 pHSV = rgb2hsl(pRGB);
     #if USE_HSV == 1
@@ -492,7 +471,7 @@ float aces(float x) {
 
 // Soft clamp: identity below SOFTKNEE, smooth C1 rolloff towards 1.0 above it.
 // Preserves highlight detail instead of hard-clipping to flat white.
-#define SOFTKNEE 0.8
+uniform float SOFTKNEE;
 float softClip(float x) {
     x = max(x, 0.0);
     if (x <= SOFTKNEE) return x;
@@ -538,9 +517,9 @@ vec3 softClip(vec3 v) {
 //                 chroma near full for longer then fall off faster; 3.0-4.0
 //                 is the practical ceiling (steeper slopes reintroduce the
 //                 visible edge this fix exists to remove).
-#define DESAT_START     0.92
-#define DESAT_AMOUNT    0.6
-#define DESAT_DENSITY   3.0
+const float DESAT_START = 0.92;
+const float DESAT_AMOUNT = 0.6;
+const float DESAT_DENSITY = 3.0;
 #define OKLAB_HUE_LOCK  1
 
 #if OKLAB_HUE_LOCK

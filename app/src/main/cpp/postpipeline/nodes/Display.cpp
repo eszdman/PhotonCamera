@@ -14,6 +14,7 @@ namespace photon::post {
 using namespace shaders;
 void CaptureSharpening::run(PostState& s) {
     auto program = s.passes.useProgram<capturesharpening>();
+    program.setVar(capturesharpening::INSIZE, s.rgb.size);
     program.setVar(capturesharpening::SHARPSTR,
                    display.captureIntensity * (.2f + std::min(display.sharpness, 0.f)) / .2f * s.sharpenScale);
     program.setVar(capturesharpening::SHARPSIZEKER, display.captureRadius);
@@ -36,9 +37,8 @@ void CorrectingFlow::run(PostState& s) {
 
 void Sharpen2::run(PostState& s) {
     auto program = s.passes.useProgram<lsharpening3>();
+    program.setVar(lsharpening3::INSIZE, s.rgb.size);
     program.setVar(lsharpening3::strength, std::max(0.f, display.sharpness) * s.sharpenScale);
-    program.setVar(lsharpening3::size, display.sharpen.sharpSize);
-    program.setVar(lsharpening3::SHARPSIZE, display.sharpen.sharpSize);
     program.setVar(lsharpening3::SHARPMAX, display.sharpen.sharpMax);
     program.setVar(lsharpening3::SHARPMIN, display.sharpen.sharpMin);
     program.setVar(lsharpening3::INTENSE, display.sharpen.denoiseActivity);
@@ -70,9 +70,7 @@ void RotateWatermark::run(PostState& s) {
         if (w.size.x <= 0 || w.size.y <= 0 || w.pixels.size() != uint64_t(w.size.x) * w.size.y * 2 ||
             w.pixels.size() > s.gpu.getDeviceProperties().limits.maxStorageBufferRange / 4)
             throw std::invalid_argument("Invalid RGBA16F watermark");
-        auto values = s.gpu.tensorT(w.pixels);
-        s.upload({values});
-        rotate<rotate1>(s, display, {values, w.size}, out);
+        rotate<rotate1>(s, display, s.uploadRgba(w), out);
     }
 }
 

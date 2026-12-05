@@ -4,7 +4,7 @@
 
 // GLUtils.gaussdown(GLTexture, int) used by ESD3D2.
 uniform sampler2D InputBuffer;
-#define SCALE 2
+uniform int SCALE;
 out vec4 Output;
 void main() {
     ivec2 xy = ivec2(gl_FragCoord.xy) * SCALE;

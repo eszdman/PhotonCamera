@@ -3,8 +3,12 @@
 //
 
 #include "PostPipeline.hpp"
-#include "Bayer.hpp"
+#include "Burst.hpp"
 #include "halfConvert.h"
+#include "framework/post/PostState.hpp"
+#include "remap_packed.hpp"
+#include "nodes/Histogram.hpp"
+#include "nodes/PostNodes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -16,6 +20,111 @@ namespace {
 void require(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
 }
+void checkRemapSampler(photon::esd4d::ComputeContext& context) {
+    constexpr Size lutSize{4, 24};
+    const std::vector<float> input{0.f, .125f, .25f, .375f, .5f, .875f, 1.f};
+    const Size size{int(input.size()), 1};
+    std::vector<uint16_t> texels;
+    for (int y = 0; y < lutSize.y; ++y)
+        for (int x = 0; x < lutSize.x; ++x)
+            texels.push_back(f32ToF16(y / 16.f + x / 8.f));
+    auto& gpu = context.device();
+    auto seq = gpu.sequence();
+    LinearSettings settings;
+    PostState state{gpu, *seq, size, settings, {}, {}, {}};
+    auto image = state.uploadLinearR16f(texels, lutSize);
+    auto src = state.uploadCalibrated(input, size);
+    auto result = gpu.tensorT<float>(input.size() * lutSize.y);
+    Scalar dst{result, {size.x * lutSize.y, 1}};
+    if (state.passes.storage == HalfStorage::image) dst = state.scalar(dst.size);
+    using Pass = shaders::remap_packed;
+    Pass::Parameters params;
+    params.columnSize = size;
+    state.passes.dispatch(params, Pass::InputBuffer(src), Pass::RemapLut(image), Pass::Output(dst));
+    std::vector<float> values;
+    if (state.passes.storage == HalfStorage::image) {
+        auto host = gpu.tensorT<uint16_t>(result->size(), kp::Memory::MemoryTypes::eHost);
+        seq->record<kp::OpMemoryBarrier>(Resources{dst.memory}, vk::AccessFlagBits::eShaderWrite,
+            vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
+        seq->record<kp::OpCopy>(Resources{dst.memory, host});
+        seq->record<kp::OpMemoryBarrier>(Resources{host}, vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eHostRead,
+            vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
+        for (auto value : host->vector()) values.push_back(halfValue(value));
+    } else {
+        state.download({dst.memory});
+        values = result->vector();
+    }
+    for (int row = 0; row < lutSize.y; ++row)
+        for (int x = 0; x < size.x; ++x) {
+            float tap = std::clamp(input[x] * lutSize.x - .5f, 0.f, float(lutSize.x - 1));
+            float expected = row / 16.f + tap / 8.f;
+            // A row center (row + 0.5) / 24 may round in normalized coordinates.
+            if (!(std::abs(values[row * size.x + x] - expected) < 1e-6f))
+                throw std::runtime_error("Remap LUT row " + std::to_string(row) + ", column " +
+                                         std::to_string(x) + ": expected " + std::to_string(expected) +
+                                         ", got " + std::to_string(values[row * size.x + x]));
+        }
+}
+void checkKernelBayerRepair(photon::esd4d::ComputeContext& context) {
+    constexpr Size size{38, 18}; // Partial workgroups and four distinct CFA phases.
+    std::vector<uint16_t> expected(size.x * size.y);
+    for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x)
+        expected[y*size.x+x] = f32ToF16(.125f * (1 + (x & 1) + 2*(y & 1)));
+    auto raw = expected;
+    raw.front() = f32ToF16(1.f);
+    raw[8*size.x+15] = f32ToF16(0.f);
+    raw.back() = f32ToF16(1.f);
+    auto& gpu = context.device();
+    auto seq = gpu.sequence();
+    LinearSettings settings;
+    settings.noiseO = 0.000001f;
+    PostState s{gpu, *seq, size, settings, {}, {}, {}};
+    s.mergedBayer = {s.uploadHalf(raw.data(), size, 1), size};
+    KernelBayerRepair{}.run(s);
+    require(!s.cfa.memory, "Bayer repair changed the no-map ESD3D2 fallback");
+    RgbaImage map{{1, 1}, {0x3c003c00u, 0x3c000000u}};
+    s.mergeKernelMap = &map;
+    KernelBayerRepair{}.run(s);
+    const bool image = s.passes.storage == HalfStorage::image;
+    auto host = gpu.tensorT<uint16_t>(expected.size() * (image ? 1 : 2), kp::Memory::MemoryTypes::eHost);
+    seq->record<kp::OpMemoryBarrier>(Resources{s.cfa.memory}, vk::AccessFlagBits::eShaderWrite,
+        vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
+    seq->record<kp::OpCopy>(Resources{s.cfa.memory, host});
+    seq->record<kp::OpMemoryBarrier>(Resources{host}, vk::AccessFlagBits::eTransferWrite,
+        vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const float value = image ? halfValue(host->data()[i]) : reinterpret_cast<const float*>(host->data())[i];
+        require(value == halfValue(expected[i]), "CFA repair missed an impulse or changed another phase");
+    }
+}
+
+void checkHistogram(photon::esd4d::ComputeContext& context) {
+    constexpr Size size{101, 103}; // Partial workgroups in both dimensions.
+    std::vector<uint32_t> pixels;
+    for (int y = 0; y < size.y; ++y) {
+        for (int x = 0; x < size.x; ++x) {
+            pixels.push_back(uint32_t(f32ToF16((x % 17) / 16.f)) |
+                             (uint32_t(f32ToF16((y % 9) / 8.f)) << 16));
+            pixels.push_back(0x3c003800u);
+        }
+    }
+    auto& gpu = context.device();
+    auto seq = gpu.sequence();
+    LinearSettings settings;
+    PostState state{gpu, *seq, size, settings, {}, {}, {}};
+    state.rgb = {state.uploadHalf(pixels.data(), size, 4), size};
+    for (int bins : {16, 255, 256, 257, 1024}) {
+        std::vector<uint32_t> expected(3 * bins);
+        for (int y = 0; y < size.y; y += 3) {
+            for (int x = 0; x < size.x; x += 3) {
+                ++expected[(x % 17) * (bins - 1) / 16];
+                ++expected[bins + (y % 9) * (bins - 1) / 8];
+                ++expected[2 * bins + (bins - 1) / 2];
+            }
+        }
+        require(rgbHistogram(state, bins, {1, 1, 1}) == expected, "RGB histogram bin counts");
+    }
+}
 void checkTunables() {
     PostPipelineSettings shot;
     const auto* gainMap = shot.bayer.gainMap.data();
@@ -25,9 +134,18 @@ void checkTunables() {
                        {"pref_tunable_bayer2float_hlinpaintopposed", "0"},
                        {"pref_tunable_initial_postlut", "test.cube"},
                        {"pref_tunable_moderninitial_highlightrange", "2.5"},
+                       {"pref_tunable_postpipeline_denoiser", "kernel_v3"},
+                       {"pref_tunable_kerneldenoisev3_colorscale", "3"},
+                       {"pref_tunable_kerneldenoisev3_wienerstrength", "0.25"},
+                       {"pref_tunable_kerneldenoisev3_freshmap", "1"},
+                       {"pref_tunable_kerneldenoisev3_lowfrequencystrength", "2.5"},
                        {"pref_tunable_postpipeline_tonepipeline", "new"}}, 3, 1);
     require(shot.linear.esd3d.version == ESD3D2::Version::steered_prod && shot.linear.esd3d.luma == .35f &&
             shot.linear.esd3d.maxSize == 13, "ESD3D2 field overrides");
+    require(shot.graph.denoiser == settings::PostPipeline::Denoiser::kernelV3 && shot.kernelDenoise.colorScale == 3,
+            "kernelDenoise v3 selector and color scale");
+    require(shot.kernelDenoise.freshMap && shot.kernelDenoise.wienerStrength == .25f, "kernelDenoise v3 overrides");
+    require(shot.kernelDenoise.lowFrequencyStrength == 2.5f, "broad RGB strength override");
     require(!shot.bayer.hlInpaintOpposed && shot.tone.mode == ToneMode::modern, "base and graph fields");
     require(shot.tone.initial.postlut == "test.cube" && shot.tone.modern.highlightRange == 2.5f,
             "tone node preferences");
@@ -36,9 +154,13 @@ void checkTunables() {
         throw std::runtime_error("accepted malformed tunable");
     } catch (const std::invalid_argument&) {}
     require(shot.linear.esd3d.luma == .35f && shot.tone.mode == ToneMode::modern, "partial tuning update");
+    shot.loadTunables({{"pref_tunable_postpipeline_denoiser", "kernel_network"}}, 3, 2);
+    require(shot.graph.denoiser == settings::PostPipeline::Denoiser::kernelNetwork, "network tunable selector");
     shot.loadTunables({}, 3, 2);
     require(shot.linear.esd3d.luma == ESD3D2{}.luma && shot.bayer.hlInpaintOpposed &&
             shot.linear.demosaicing == Demosaicing::mergedRgb, "reload annotation defaults");
+    require(shot.graph.denoiser == settings::PostPipeline::Denoiser::esd3d2 && shot.kernelDenoise.colorScale == 0,
+            "denoiser defaults");
     require(shot.bayer.gainMap.data() == gainMap, "tunable load replaced the shot gain map");
 }
 void checkFinite(const std::vector<uint32_t>& output) {
@@ -53,6 +175,9 @@ void checkFinite(const std::vector<uint32_t>& output) {
 int main() try {
     checkTunables();
     photon::esd4d::ComputeContext context;
+    checkRemapSampler(context);
+    checkHistogram(context);
+    checkKernelBayerRepair(context);
     DisplaySettings display;
     display.localContrast.enabled = false;
     RgbaImage redGreen{{2, 1}, {0x00003c00u, 0x3c000000u, 0x3c000000u, 0x3c000000u}};
@@ -144,6 +269,9 @@ int main() try {
     auto crop = renderPostPipeline(context, image, raw, options);
     for (auto pixel : crop.pixels) require(pixel >> 24 == 255, "cropped SDR alpha");
     require(crop.size.x == (image.y * 2 & ~3) && crop.size.y == (image.x * 2 & ~3), "cropped output size");
+    options.graph.denoiser = settings::PostPipeline::Denoiser::kernelV3;
+    require(renderPostPipeline(context, image, raw, options).pixels != crop.pixels,
+            "cropped Bayer render with shared inferred kernels");
     options.fullRawSize = {};
     options.wideAspect = true;
     options.display.rotationDegrees = 0;
@@ -157,6 +285,81 @@ int main() try {
     for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = raw[i / 3];
     auto profiled = renderPostPipeline(context, image, rgb, options);
     require(profiled.size.x == (image.x & ~3) && profiled.size.y == ((image.x * 9 / 16) & ~3), "wide output size");
+    // Use a chromatic input, partial downsample blocks and a single-frame map
+    // whose generation noise exceeds post-merge noise by sqrt(20).
+    options.tone.mode = ToneMode::off;
+    options.display.localContrast.enabled = false;
+    options.deconvolution = false;
+    options.linear.noiseO = .0004f;
+    for (size_t i = 0; i < rgb.size(); ++i)
+        rgb[i] = f32ToF16(.4f + float((i * 17 + i / 71) % 37) / 1024.f);
+    const auto esd = renderPostPipeline(context, image, rgb, options).pixels;
+    options.graph.denoiser = settings::PostPipeline::Denoiser::kernelV3;
+    require(renderPostPipeline(context, image, rgb, options).pixels == esd, "missing RGB kernel fallback");
+    auto networkOptions = options;
+    networkOptions.graph.denoiser = settings::PostPipeline::Denoiser::kernelNetwork;
+    require(renderPostPipeline(context, image, rgb, networkOptions).pixels == esd, "missing network map fallback");
+    photon::esd4d::BurstResult burst{};
+    burst.geometry = photon::esd4d::geometryFor({image.x, image.y, options.bayer.cfaPattern});
+    burst.kernelSigma = std::sqrt(20.f * (.5f * options.linear.noiseS + options.linear.noiseO));
+    burst.kernelMap.resize(size_t(burst.geometry.kernelWidth) * burst.geometry.kernelHeight * 2);
+    for (size_t i = 0; i < burst.kernelMap.size(); i += 2) {
+        burst.kernelMap[i] = 0x3c004000u;     // s1=2, s2=1
+        burst.kernelMap[i + 1] = 0x3c003800u; // rho=0.5
+    }
+    options.takeKernelMap(burst);
+    options.kernelDenoise.colorScale = 1;
+    const auto fine = renderPostPipeline(context, image, rgb, options).pixels;
+    require(fine != esd, "cached kernel denoiser selector had no effect");
+    networkOptions.kernelMap = options.kernelMap;
+    const auto networkOutput = renderPostPipeline(context, image, rgb, networkOptions).pixels;
+    require(networkOutput != fine && networkOutput != esd, "network selected an existing denoiser");
+    auto support = std::make_shared<photon::DenoiseSupport>();
+    support->width = burst.geometry.rawHalfWidth + burst.geometry.shiftX;
+    support->height = burst.geometry.rawHalfHeight + burst.geometry.shiftY;
+    support->frames = 8;
+    support->singleFrameNoise = {8.f * options.linear.noiseS, 8.f * options.linear.noiseO};
+    support->effective.assign(size_t(support->width) * support->height, 8.f);
+    options.denoiseSupport = support;
+    require(renderPostPipeline(context, image, rgb, options).pixels == fine, "full support changed v3 output");
+    // Straddle tile boundaries; most of the frame should still take the fast path.
+    for (int y = 14; y < 24; ++y)
+        for (int x = 14; x < 24; ++x) support->effective[y * support->width + x] = 1.f;
+    require(renderPostPipeline(context, image, rgb, options).pixels != fine, "low-support NLM had no effect");
+    networkOptions.denoiseSupport = support;
+    require(renderPostPipeline(context, image, rgb, networkOptions).pixels != networkOutput, "network ignored burst support");
+    options.kernelDenoise.revised = false;
+    const auto previous = renderPostPipeline(context, image, rgb, options).pixels;
+    options.denoiseSupport.reset();
+    require(renderPostPipeline(context, image, rgb, options).pixels == previous, "previous v3 consumed support");
+    options.kernelDenoise.revised = true;
+    options.kernelDenoise.wienerStrength = 0.f;
+    require(renderPostPipeline(context, image, rgb, options).pixels != fine, "fine-band restoration had no effect");
+    options.kernelDenoise.wienerStrength = 1.f;
+    options.kernelDenoise.colorScale = 3;
+    const auto multi = renderPostPipeline(context, image, rgb, options).pixels;
+    require(multi != fine, "reduced-resolution color pass had no effect");
+    options.kernelDenoise.lowFrequencyStrength = 0.f;
+    require(renderPostPipeline(context, image, rgb, options).pixels != multi, "broad RGB level had no effect");
+    options.kernelDenoise.lowFrequencyStrength = 1.f;
+    options.kernelDenoise.freshMap = true;
+    require(renderPostPipeline(context, image, rgb, options).pixels == multi, "RGB capture lost its merge map");
+    // With Bayer input a fresh map uses the merged guide and post noise even
+    // when the capture supplies a different reference-frame map.
+    auto bayer = options;
+    bayer.fullRawSize = {};
+    bayer.linear.demosaicing = Demosaicing::amaze;
+    const auto fresh = renderPostPipeline(context, image, raw, bayer).pixels;
+    bayer.kernelDenoise.freshMap = false;
+    require(renderPostPipeline(context, image, raw, bayer).pixels != fresh, "fresh map option had no effect");
+    bayer.kernelMap = {};
+    require(renderPostPipeline(context, image, raw, bayer).pixels == fresh, "fresh Bayer map depends on reference map");
+    options.kernelSigma /= std::sqrt(20.f);
+    require(renderPostPipeline(context, image, rgb, options).pixels == multi, "generation sigma changed normalized kernel steering");
+    options.linear.noiseS = options.linear.noiseO = 0;
+    const auto zero = renderPostPipeline(context, image, rgb, options).pixels;
+    options.linear.denoise = false;
+    require(renderPostPipeline(context, image, rgb, options).pixels == zero, "zero-noise kernel pass changed RGB");
     std::cout << "PostPipeline checks passed\n";
     return 0;
 } catch (const std::exception& e) {

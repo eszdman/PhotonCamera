@@ -4,20 +4,21 @@
 // lines 1139-1218).  delpm has no consumer besides this math, so it is
 // computed straight into shared memory instead of round-tripping through a
 // texture; only the half-grid slots this workgroup's rbpm math can reach
-// (site taps within s +/- 2 of the 8x8 block) are computed.
+// (site taps within two pixels of the output block) are computed.
 uniform sampler2D u_grad;    // cfa rides in .a (written by gradcd)
 
 const int HALO = 4;
-const int TW = LW + 2 * HALO;
+const int blockWidth = 2 * LW;
+const int TW = blockWidth + 2 * HALO;
 const int TH = LH + 2 * HALO;
 const int TN = TW * TH;
 
-ivec2 T0() { return ivec2(gl_WorkGroupID.xy * uvec2(LW, LH)) - HALO; }
+ivec2 T0() { return ivec2(gl_WorkGroupID.xy * uvec2(blockWidth, LH)) - HALO; }
 int SIDX(ivec2 q) { ivec2 l = q - T0(); return l.y * TW + l.x; }
 // Only even columns in the block plus a two-pixel halo carry diagonal gradients.
-const int DIAG_W = (LW + 4) / 2;
+const int DIAG_W = (blockWidth + 4) / 2;
 const int DIAG_H = LH + 4;
-ivec2 diagonalOrigin() { return ivec2(gl_WorkGroupID.xy * uvec2(LW, LH)) - 2; }
+ivec2 diagonalOrigin() { return ivec2(gl_WorkGroupID.xy * uvec2(blockWidth, LH)) - 2; }
 int SIDX_H(ivec2 q) {
     ivec2 local = q - diagonalOrigin();
     return local.y * DIAG_W + (local.x >> 1);
@@ -74,12 +75,11 @@ void compute_delpm() {
 void main() {
     load_tile();
     compute_delpm();
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
     if (p.x >= u_size.x || p.y >= u_size.y) return;
-    emit(p, vec4(0.0));
-    if ((p.x & 1) == 1) return;
+    emit(p + ivec2(1, 0), vec4(0.0));
     ivec2 s = ivec2(site_x(p), p.y);
-    if (!inside(s, 8)) return;
+    if (!inside(s, 8)) { emit(p, vec4(0.0)); return; }
     float c = Cf(s);
     // diagonal colour ratios (m = SE/NW diag, p = NE/SW diag)
     float crse = 2.0 * Cf(s + ivec2(1, 1)) / (EPS + c + Cf(s + ivec2(2, 2)));

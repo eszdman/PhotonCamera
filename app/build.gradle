@@ -3,6 +3,7 @@ apply plugin: 'kotlin-android'
 //apply plugin: "io.github.wurensen.android-aspectjx"
 Properties versionProps = new Properties()
 def buildEsd4d = providers.gradleProperty("photonBuildEsd4d").getOrElse("true").toBoolean()
+def optimizePostSpirv = providers.gradleProperty("photonOptimizePostSpirv").getOrElse("false").toBoolean()
 def esd4dTuning = file("src/main/cpp/esd4d/tuning")
 def tuningTools = file("src/main/cpp/framework/tuning")
 def esd4dJava = layout.buildDirectory.dir("generated/source/esd4d")
@@ -28,6 +29,7 @@ def postJava = layout.buildDirectory.dir("generated/source/postNodes")
 def generatePostSettings = fileTree("src/main/java/${postPackage}") { include "*.java.in" }.collect { template ->
     def node = template.name - ".java.in"
     def source = file("src/main/cpp/postpipeline/nodes/${node}.cpp")
+    if (!source.exists()) source = file("src/main/cpp/postpipeline/${node}.cpp")
     if (!source.exists()) source = file("src/main/cpp/postpipeline/nodes/settings/${node}.hpp")
     def destination = postJava.map { it.file("${postPackage}/${node}.java") }
     tasks.register("generate${node}Settings", Exec) {
@@ -85,7 +87,8 @@ android {
         buildConfigField "boolean", "BUILD_ESD4D", buildEsd4d.toString()
         externalNativeBuild {
             cmake {
-                arguments "-DPHOTON_BUILD_ESD4D=${buildEsd4d ? 'ON' : 'OFF'}"
+                arguments "-DPHOTON_BUILD_ESD4D=${buildEsd4d ? 'ON' : 'OFF'}",
+                        "-DPHOTON_OPTIMIZE_POST_SPIRV=${optimizePostSpirv ? 'ON' : 'OFF'}"
             }
         }
         compileSdk 36

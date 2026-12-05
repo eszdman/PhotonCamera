@@ -4,13 +4,9 @@
 
 // Circular Richardson-Lucy convolution for radius 3, 4 or 6.
 // The GLES pass bakes the same nonzero weights into its kernel expression.
-#define UPDATE 0
+uniform int updateEstimate;
 uniform sampler2D SourceBuffer;
-#if UPDATE
-uniform sampler2D EstimateBuffer;
-#else
-uniform sampler2D OriginalBuffer;
-#endif
+uniform sampler2D ReferenceBuffer;
 uniform ivec2 validSize;
 uniform int radius;
 layout(std430,binding=1) buffer KernelWeights { float weights[]; };
@@ -32,10 +28,7 @@ void main() {
     for(int y=0;y<=2*radius;++y)
         for(int x=0;x<=2*radius;++x)
             blurred+=weights[k++]*tile[first+y*stride+x];
-#if UPDATE
-    float value=texelFetch(EstimateBuffer,p,0).r*blurred;
-#else
-    float value=texelFetch(OriginalBuffer,p,0).r/max(blurred,1e-7);
-#endif
+    float reference = texelFetch(ReferenceBuffer,p,0).r;
+    float value = updateEstimate != 0 ? reference * blurred : reference / max(blurred, 1e-7);
     imageStore(OutputBuffer,p,vec4(max(value,0.0)));
 }

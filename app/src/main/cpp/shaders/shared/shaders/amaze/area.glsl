@@ -3,10 +3,9 @@
 // The bounding-box test is disabled: processing is gated per site by the
 // dilated nyquist flags only.
 uniform sampler2D u_nyq2; // @post-r32f
-uniform sampler2D u_hvwt; // @post-r32f
 uniform sampler2D u_grad;  // cfa rides in .a (written by gradcd)
 
-// Most sites only forward their weight. Fetch the 7x7 neighbourhood on demand.
+// The hvwt pass initialized the output. Revisit only flagged R/B sites.
 float n2(ivec2 q) {
     q.x &= ~1;
     return texelFetch(u_nyq2, clamp(q, ivec2(0), u_size - 1), 0).r;
@@ -16,14 +15,11 @@ float Cf(ivec2 q) { return texelFetch(u_grad, clamp(q, ivec2(0), u_size - 1), 0)
 layout(binding = 0, r32f) writeonly uniform highp image2D img_out;
 void emit(ivec2 p, float v) { imageStore(img_out, p, vec4(v)); }
 void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
     if (p.x >= u_size.x || p.y >= u_size.y) return;
 
     ivec2 s = ivec2(site_x(p), p.y);
-    if ((p.x & 1) == 1 || n2(s) < 0.5) {
-        emit(p, texelFetch(u_hvwt, p, 0).r);
-        return;
-    }
+    if (n2(s) < 0.5) return;
     float sumcfa = 0.0, sumh = 0.0, sumv = 0.0, sumsqh = 0.0, sumsqv = 0.0, areawt = 0.0;
     for (int j = -6; j <= 6; j += 2) {
         for (int k = -6; k <= 6; k += 2) {

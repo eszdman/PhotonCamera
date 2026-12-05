@@ -17,6 +17,7 @@ float d2v(ivec2 p) { return texelFetch(u_gd, curvatureSlot(p), 0).a; }
 float n2(ivec2 p)  { return texelFetch(u_nyq2, rbSlot(p), 0).r; }
 float Cf(ivec2 p)  { return texelFetch(u_grad, p, 0).a; }
 
+// @post-rg16f img_out
 layout(binding = 0, rgba16f) writeonly uniform highp image2D img_out;
 void emit(ivec2 p, vec4 v) { imageStore(img_out, p, v); }
 float d0ref(ivec2 s) {   // refined colour difference at a nyquist R/B site
@@ -31,18 +32,18 @@ float d0ref(ivec2 s) {   // refined colour difference at a nyquist R/B site
     return (H(s) * gvarv + V(s) * gvarh) / (gvarv + gvarh);
 }
 void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (p.x >= u_size.x || p.y >= u_size.y) return;
-    vec4 base = texelFetch(u_gd, p, 0);
-    vec4 o = vec4(base.r, base.g, 0.0, 0.0);
-    if (!isG(p.y, p.x) && n2(p) > 0.5) {
-        o.r = Cf(p) + d0ref(p);            // per-pixel green
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
+    if (any(greaterThanEqual(p, u_size))) return;
+    ivec2 next = p + ivec2(1, 0);
+    ivec2 s = ivec2(site_x(p), p.y);
+    vec2 base = texelFetch(u_gd, p, 0).rg;
+    float nextGreen = texelFetch(u_gd, next, 0).r;
+    if (n2(s) > 0.5) {
+        base.g = d0ref(s);
+        float refined = Cf(s) + base.g;
+        if (s.x == p.x) base.r = refined;
+        else nextGreen = refined;
     }
-    if ((p.x & 1) == 0) {
-        ivec2 s = ivec2(site_x(p), p.y);   // anchored site's half-grid d0
-        if (n2(s) > 0.5) {
-            o.g = d0ref(s);
-        }
-    }
-    emit(p, o);
+    emit(p, vec4(base, 0.0, 0.0));
+    emit(next, vec4(nextGreen, 0.0, 0.0, 0.0));
 }

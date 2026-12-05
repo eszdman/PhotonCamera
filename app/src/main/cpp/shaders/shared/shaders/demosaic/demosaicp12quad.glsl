@@ -2,19 +2,10 @@ precision highp float;
 precision mediump sampler2D;
 uniform sampler2D RawBuffer;
 uniform sampler2D GradBuffer;
-#define QUAD 0
 #define demosw (1.0/10000.0)
-#define EPS (0.01)
-#define size1 (1.2)
-#define MSIZE1 3
-#define KSIZE ((MSIZE1-1)/2)
-#define GRADSIZE 1.5
-#define FUSEMIN 0.0
-#define FUSEMAX 1.0
-#define FUSESHIFT -0.1
-#define FUSEMPY 1.4
-#define NOISEO 0.0
-#define NOISES 0.0
+uniform float GRADSIZE;
+uniform float NOISEO;
+uniform float NOISES;
 out float Output;
 float normpdf(in float x, in float sigma){return 0.39894*exp(-0.5*x*x/(sigma*sigma))/sigma;}
 void main() {

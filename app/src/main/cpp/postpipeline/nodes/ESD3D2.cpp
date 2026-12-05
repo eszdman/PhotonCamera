@@ -11,7 +11,12 @@ struct PostState;
 struct LinearSettings;
 
 struct ESD3D2 {
-    enum class Version { steered TUNABLE_LABEL("Steered"), steered_prod TUNABLE_LABEL("Steered Prod") };
+    enum class Version {
+        steered TUNABLE_LABEL("Steered"),
+        steered_prod TUNABLE_LABEL("Steered Prod"),
+        fixed_radial TUNABLE_LABEL("Fixed radial falloff"),
+        adaptive_radius TUNABLE_LABEL("Adaptive radius + luma correction")
+    };
 
     TUNABLE_OPTION("Denoise", "Enable", "Enable ESD3D Denoising")
     bool enable = true;
@@ -48,7 +53,7 @@ struct ESD3D2 {
     bool useColorDenoising = true;
 
     TUNABLE_OPTION("Denoise", "ESD3D Version",
-            "Steered Prod adds consensus weights (stricter edge preservation) on top of tensor steering")
+            "Steered is the stock filter. Compare radial modes on dark detail or use Steered Prod for consensus weighting.")
     Version version = Version::steered;
 
     bool enabledFor(const LinearSettings&) const;
@@ -56,7 +61,7 @@ struct ESD3D2 {
     void run(PostState&) const;
 
   private:
-    template <class Shader> void process(PostState&) const;
+    template <class ColorShader, class FullShader = ColorShader> void process(PostState&) const;
     template <class Shader> auto denoiseProgram(PostState&, float noiseScale) const;
 };
 } // namespace photon::post
@@ -66,15 +71,16 @@ struct ESD3D2 {
 #ifndef PHOTON_DISCOVER_TUNABLES
 #include "framework/post/PostState.hpp"
 #include "convdiff.hpp"
+#include "esd_gradient_luma.hpp"
+#include "esd3d2_radial.hpp"
+#include "esd3d2_adaptive.hpp"
 #include "esd_gaussdown.hpp"
 #include "esd3d2_steered.hpp"
 #include "esd3d2_steered_prod.hpp"
-#include "guided1.hpp"
-#include "guided2.hpp"
-#include "guided3.hpp"
-#include "guided4.hpp"
+#include "guided.hpp"
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 namespace photon::post {
 using namespace shaders;
@@ -92,11 +98,19 @@ void ESD3D2::validate() const {
 }
 
 namespace {
-Plane<Format::rg16f> gradient(PostState& state, Rgba input) {
-    auto result = state.rg(input.size);
-    auto program = state.passes.useProgram<convdiff>();
-    program.bindInputs(convdiff::InputBuffer(input)).writeTo(result);
-    return result;
+template<class Filter>
+auto gradient(PostState& state, Rgba input) {
+    if constexpr (std::is_same_v<Filter, esd3d2_adaptive>) {
+        auto result = state.rgba(input.size);
+        auto program = state.passes.useProgram<esd_gradient_luma>();
+        program.bindInputs(esd_gradient_luma::InputBuffer(input)).writeTo(result);
+        return result;
+    } else {
+        auto result = state.rg(input.size);
+        auto program = state.passes.useProgram<convdiff>();
+        program.bindInputs(convdiff::InputBuffer(input)).writeTo(result);
+        return result;
+    }
 }
 
 Rgba downsample(PostState& state, Rgba input, int scale) {
@@ -110,21 +124,11 @@ Rgba downsample(PostState& state, Rgba input, int scale) {
     return low;
 }
 
-template <class Shader>
-void guidedUpsample(PostState& state, Rgba low, Rgba guide, Rgba output) {
-    auto program = state.passes.useProgram<Shader>();
-    program.bindInputs(Shader::LowresInput(low), Shader::GuideHigh(guide)).writeTo(output);
-}
-
 Rgba upsampleColor(PostState& state, Rgba low, Rgba guide, int scale) {
     auto output = state.rgba(guide.size);
-    // SCALE is compiled into each guided-upsample SPIR-V variant.
-    switch (scale) {
-    case 1: guidedUpsample<guided1>(state, low, guide, output); break;
-    case 2: guidedUpsample<guided2>(state, low, guide, output); break;
-    case 3: guidedUpsample<guided3>(state, low, guide, output); break;
-    case 4: guidedUpsample<guided4>(state, low, guide, output); break;
-    }
+    auto program = state.passes.useProgram<guided>();
+    program.setVar(guided::SCALE, scale);
+    program.bindInputs(guided::LowresInput(low), guided::GuideHigh(guide)).writeTo(output);
     return output;
 }
 } // namespace
@@ -147,7 +151,7 @@ auto ESD3D2::denoiseProgram(PostState& state, float noiseScale) const {
     return program;
 }
 
-template <class Shader>
+template <class ColorShader, class FullShader>
 void ESD3D2::process(PostState& state) const {
     auto input = state.rgb;
     if (useColorDenoising) {
@@ -156,27 +160,29 @@ void ESD3D2::process(PostState& state) const {
         const int scale = int(scaling + .5f);
         auto low = downsample(state, input, scale);
         auto filtered = state.rgba(low.size);
-        auto grad = gradient(state, low);
+        auto grad = gradient<ColorShader>(state, low);
 
-        auto program = denoiseProgram<Shader>(state, scale == 1 ? 1.f : scaling * .75f);
-        program.setVar(Shader::MOIRE, 0.f);
-        program.bindInputs(Shader::InputBuffer(low), Shader::GradBuffer(grad)).writeTo(filtered);
+        auto program = denoiseProgram<ColorShader>(state, scale == 1 ? 1.f : scaling * .75f);
+        program.setVar(ColorShader::MOIRE, 0.f);
+        program.bindInputs(ColorShader::InputBuffer(low), ColorShader::GradBuffer(grad)).writeTo(filtered);
         input = upsampleColor(state, filtered, input, scale);
     }
 
     auto output = state.nextRgb();
-    auto grad = gradient(state, input);
-    auto program = denoiseProgram<Shader>(state, 1.f);
-    program.setVar(Shader::MOIRE, moire);
-    program.bindInputs(Shader::InputBuffer(input), Shader::GradBuffer(grad)).writeTo(output);
+    auto grad = gradient<FullShader>(state, input);
+    auto program = denoiseProgram<FullShader>(state, 1.f);
+    program.setVar(FullShader::MOIRE, moire);
+    program.bindInputs(FullShader::InputBuffer(input), FullShader::GradBuffer(grad)).writeTo(output);
     state.rgb = output;
 }
 
 void ESD3D2::run(PostState& state) const {
-    if (version == Version::steered_prod)
-        process<esd3d2_steered_prod>(state);
-    else
-        process<esd3d2_steered>(state);
+    switch (version) {
+        case Version::steered: return process<esd3d2_steered>(state);
+        case Version::steered_prod: return process<esd3d2_steered_prod>(state);
+        case Version::fixed_radial: return process<esd3d2_steered, esd3d2_radial>(state);
+        case Version::adaptive_radius: return process<esd3d2_steered, esd3d2_adaptive>(state);
+    }
 }
 } // namespace photon::post
 #endif // PHOTON_DISCOVER_TUNABLES

@@ -9,6 +9,7 @@ import argparse
 import re
 from pathlib import Path
 
+from half_texels import binding_list, half_texel
 from shader_includes import expand, write_depfile
 UNIFORMS = {"u_size": "ivec2", "u_insize": "ivec2", "u_off": "ivec2", "u_outsize": "ivec2",
             "u_outoff": "ivec2", "u_inner": "ivec2", "u_fc": "ivec4", "u_clip": "float"}
@@ -21,6 +22,7 @@ def compile_pass(source, root, interface, glsl, header, depfile, spv):
     dependencies = {interface, interface.with_name('half_storage.glsl')}
     body = expand(source, root, dependencies)
     scalar_inputs = set(re.findall(r'^uniform sampler2D (\w+);[^\n]*@post-r32f', body, re.M))
+    paired = set(re.findall(r'^// @post-rg16f (\w+)$', body, re.M))
     write_depfile(depfile, spv, dependencies)
     body = re.sub(r'//[^\n]*|/\*.*?\*/', '', body, flags=re.S)
     inputs = SAMPLER.findall(body)
@@ -36,30 +38,59 @@ def compile_pass(source, root, interface, glsl, header, depfile, spv):
                  for name in inputs if re.search(rf'\b{re.escape(name)}\b', body)]
     resources += [(name, fmt, True) for fmt, name in outputs]
 
+    if paired - {key for key, _, _ in resources}:
+        raise ValueError(f'{source}: unknown two-channel AMaZE binding')
+    resources = [(key, 'rg16f' if key in paired else fmt, output) for key, fmt, output in resources]
+
     name = source.stem
-    declarations = ['#version 450', interface.read_text(), interface.with_name('half_storage.glsl').read_text()]
+    if name == 'gradcd':
+        resources = [(key, 'r16f' if key == 'u_cfa' else fmt, out) for key, fmt, out in resources]
+    local_x, local_y = 16, 8
+    declarations = ['#version 450', '#define PHOTON_AMAZE_VULKAN',
+                    f'layout(local_size_x = {local_x}, local_size_y = {local_y}) in;',
+                    interface.with_name('half_storage.glsl').read_text(), interface.read_text()]
     cpp = ['#pragma once', '#include "framework/post/PostPass.hpp"', 'namespace photon::post::shaders {',
            f'struct {name} {{', f'    static constexpr char asset[] = "amaze_{name}";',
-           '    using Parameters = Tile;', '    static constexpr bool parameterBuffer = false;',
+           f'    static constexpr unsigned localX = {local_x}, localY = {local_y};',
+           '    static constexpr unsigned sampledMask = 0;', '    using Parameters = Tile;', '    static constexpr bool parameterBuffer = false;',
            f'    static constexpr unsigned count = {len(resources)};']
+    texels = []
     for i, (key, fmt, output) in enumerate(resources):
         scalar = fmt == 'r32f'
-        element = 'float' if scalar else 'uvec2'
+        element = {'r32f': 'float', 'r16f': 'float', 'rg16f': 'uint', 'rgba16f': 'uvec2'}[fmt]
         access = 'writeonly' if output else 'readonly'
-        declarations.append(f'layout(std430, binding={i}) {access} buffer B{i} {{ {element} data[]; }} {key};')
-        pitch = 'tile.imageSize.x' if key == 'u_in' or (name == 'final' and output) else 'tile.windowSize.x'
+        declaration = f'layout(std430, binding={i}) {access} buffer B{i} {{ {element} data[]; }} {key};'
+        pitch = 'tile.imageSize.x' if (name == 'gradcd' and key == 'u_cfa') or (name == 'final' and output) else 'tile.windowSize.x'
         index = f'p.y * {pitch} + p.x'
-        if output:
-            value = 'v.x' if scalar else 'uvec2(storeHalfPair(v.rg), storeHalfPair(v.ba))'
-            declarations.append(f'void write_{key}(ivec2 p, vec4 v) {{ {key}.data[{index}] = {value}; }}')
-        elif scalar:
-            declarations.append(f'vec4 read_{key}(ivec2 p) {{ return vec4({key}.data[{index}], 0, 0, 1); }}')
+        if scalar:
+            # The remaining R32F intermediates are Bayer-site weights and
+            # Nyquist flags. Only the even (anchor) column contains a value.
+            slot = 'p.y * (tile.windowSize.x >> 1) + (p.x >> 1)'
+            declarations.append(declaration)
+            if output:
+                declarations.append(f'void write_{key}(ivec2 p, vec4 v) {{ if ((p.x & 1) == 0) {key}.data[{slot}] = v.x; }}')
+            else:
+                declarations.append(f'vec4 read_{key}(ivec2 p) {{ return vec4((p.x & 1) == 0 ? {key}.data[{slot}] : 0.0, 0, 0, 1); }}')
         else:
-            declarations.append(f'vec4 read_{key}(ivec2 p) {{ uvec2 v = {key}.data[{index}]; '
-                                'return vec4(loadHalfPair(v.x), loadHalfPair(v.y)); }')
+            if output:
+                packed = 'storeHalfPair(v.rg)' if fmt == 'rg16f' else 'uvec2(storeHalfPair(v.rg), storeHalfPair(v.ba))'
+                accessor = f'void halfWrite{i}(int idx, vec4 v) {{ {key}.data[idx] = {packed}; }}'
+                wrapper = f'void write_{key}(ivec2 p, vec4 v) {{ writeHalf{i}(p, {index}, v); }}'
+            else:
+                read = (f'return vec4({key}.data[idx], 0, 0, 1);' if fmt == 'r16f' else
+                        f'return vec4(loadHalfPair({key}.data[idx]), 0, 1);' if fmt == 'rg16f' else
+                        f'uvec2 v = {key}.data[idx]; return vec4(loadHalfPair(v.x), loadHalfPair(v.y));')
+                accessor = f'vec4 halfRead{i}(int idx) {{ {read} }}'
+                wrapper = f'vec4 read_{key}(ivec2 p) {{ return readHalf{i}(p, {index}); }}'
+            interface_lines, binding = half_texel(i, fmt, output, [declaration, accessor])
+            declarations.extend(interface_lines)
+            declarations.append(wrapper)
+            texels.append(binding)
         cpp.append(f'    static constexpr ImageBinding<{name}, {i}, Format::{fmt}, {str(output).lower()}> {key}{{}};')
+    cpp.append(binding_list(texels))
     cpp += ['};', '} // namespace photon::post::shaders']
-    glsl.write_text('\n'.join([*declarations, body]))
+    glsl.write_text('\n'.join([*declarations, '#define texelFetch(resource, coords, level) read_ ## resource(coords)',
+                                '#define imageStore(resource, coords, value) write_ ## resource(coords, value)', body]))
     header.write_text('\n'.join(cpp) + '\n')
 
 

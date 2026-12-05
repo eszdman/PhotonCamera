@@ -1,8 +1,7 @@
 precision highp float;
 // esd3d2_steered: guided 3x3 reference + structure-tensor kernel steering.
 // Averages along edges (kills steps/jaggies) without averaging across them
-// (keeps sharpness). Optional tone-aware shadow sigma (TONEAWARE /
-// TONESTRENGTH defines). Requires GradBuffer (gx, gy) in .rg.
+// (keeps sharpness). Optional tone-aware shadow sigma (TONESTRENGTH uniform). Requires GradBuffer (gx, gy) in .rg.
 precision highp sampler2D;
 uniform sampler2D InputBuffer;
 uniform sampler2D GradBuffer;
@@ -14,24 +13,14 @@ uniform float noiseS;
 uniform float noiseO;
 out vec4 Output;
 
-#define SIGMA 10.0
-#define BSIGMA 0.1
-#define KERNELSIZE 3.5
+uniform float KERNELSIZE;
 uniform int kernelRadius;
-#define TRANSPOSE 1
-#define INSIZE 1,1
-#define NRcancell (0.90)
-#define NRshift (+0.6)
-#define maxNR (7.)
-#define minNR (0.2)
-#define NOISES 0.0
-#define NOISEO 0.0
-#define INTENSE 1.0
-#define MOIRE 1.0
-#define LUMA 0.0
-#define TONEAWARE 0
-#define TONESTRENGTH 1.0
-#define PI 3.1415926535897932384626433832795
+uniform float NOISES;
+uniform float NOISEO;
+uniform float MOIRE;
+uniform float LUMA;
+uniform float TONESTRENGTH;
+const float PI = 3.1415926535897932384626433832795;
 
 float normpdf(in float x, in float sigma)
 {
@@ -104,10 +93,7 @@ void main() {
     float nfRaw = max(max(cavg.r, max(cavg.g, cavg.b)), 0.0001);
     float xC = clamp(NOISEO/max(NOISES,0.000000001), 0.0001, 0.02);
     float deepFade = 1.0 - smoothstep(0.25*xC, 2.0*xC, nfRaw);
-    float toneBoost = 1.0;
-#if TONEAWARE == 1
-    toneBoost = 1.0 + (min(1.0/nfRaw, 144.0) - 1.0) * deepFade * TONESTRENGTH;
-#endif
+    float toneBoost = 1.0 + (min(1.0/nfRaw, 144.0) - 1.0) * deepFade * TONESTRENGTH;
     float sigY = max((NOISES*noisefactor + NOISEO) * toneBoost, 0.0000001);
     vec3 chromaDiff = (abs(cavg-cinX)+abs(cavg-cinY)+abs(cavg-cinXY)+abs(cavg-cin))/4.0;
     //chromaDiff *= (length(chromaDiff)/(length(chromaDiff)+sigY*64.0));
@@ -131,12 +117,19 @@ void main() {
     vec3 cref = gref/max(gW,0.0001);
     SteeredKernel kernel = SteeredKernel(xy, cin, cref, tng, coh, sigY, sigZ);
     FilterSum sum = FilterSum(cin * 0.01, cin * 0.01, 0.01, 0.01);
+#if ESD_RADIUS_MODE == 2
+    prepareRings(xy, cref);
+#endif
     filterWindow(kernel, sum);
     vec3 filtered = sum.luma / sum.lumaWeight;
     float br = dot(filtered, vec3(0.25,0.5,0.25));
     br = mix(dot(cin,vec3(0.25,0.5,0.25)),br,LUMA);
+#if ESD_RADIUS_MODE != 0
+    vec3 resColour = sum.chroma / sum.chromaWeight;
+#else
     // When moire does not widen sigma, luma and chroma use identical weights.
     vec3 resColour = sigZ == sigY ? filtered : sum.chroma / sum.chromaWeight;
+#endif
     resColour /= max(1e-6,dot(resColour,vec3(0.25,0.5,0.25)));
     // no upper clamp: inpaint-opposed reconstruction emits scene-referred
     // values above 1.0 that must survive the denoise

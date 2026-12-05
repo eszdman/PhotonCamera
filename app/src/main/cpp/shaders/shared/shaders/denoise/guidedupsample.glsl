@@ -1,5 +1,5 @@
 
-#define SCALE 4
+uniform int SCALE;
 precision highp float;
 precision highp sampler2D;
 uniform sampler2D LowresInput;
@@ -9,10 +9,10 @@ out vec3 Output;
 // Gaussian-weighted least-squares fit of the lowres input against the guide
 // lightness, over a window of radius R centred at highres position `center`.
 // Returns the model evaluated at this pixel's guide lightness.
-const int R = SCALE;
-const float sigma = 0.4 * float(R);
-const float sigmaSq2 = 2.0 * sigma * sigma;
 vec3 fitModel(ivec2 center, vec2 lowSize, ivec2 highMax, float guideLightness) {
+    int R = SCALE;
+    float sigma = 0.4 * float(R);
+    float sigmaSq2 = 2.0 * sigma * sigma;
     float momentX  = 0.0;
     vec3  momentY  = vec3(0.0);
     float momentX2 = 0.0;

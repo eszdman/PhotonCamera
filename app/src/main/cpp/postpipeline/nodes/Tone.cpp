@@ -3,14 +3,10 @@
 //
 
 #include "ToneNodes.hpp"
-#include "initial_000.hpp"
-#include "initial_001.hpp"
-#include "initial_010.hpp"
-#include "initial_011.hpp"
-#include "initial_100.hpp"
-#include "initial_101.hpp"
-#include "initial_110.hpp"
-#include "initial_111.hpp"
+#include "initial_00.hpp"
+#include "initial_01.hpp"
+#include "initial_10.hpp"
+#include "initial_11.hpp"
 #include "modern_0.hpp"
 #include "modern_1.hpp"
 #include <tuple>
@@ -67,7 +63,8 @@ template <class Shader> void Initial::render(PostState& s) {
     p.VIGNETTE = t.vignetteCorrection;
     p.LTMMIX = t.ltmMix;
     p.toneMapCoeffs = {-2 + 2 * t.toneMix, 3 - 3 * t.toneMix, t.toneMix, 0};
-    if constexpr (Shader::Variant::CCT) {
+    p.UseColorCube = tone.colorCube.has_value();
+    if (tone.colorCube) {
         p.CUBE0 = shaderMatrix((*tone.colorCube)[0]);
         p.CUBE1 = shaderMatrix((*tone.colorCube)[1]);
         p.CUBE2 = shaderMatrix((*tone.colorCube)[2]);
@@ -111,12 +108,10 @@ template <class Shader> void Initial::render(PostState& s) {
 }
 void Initial::run(PostState& s) {
     unsigned mode =
-        (tone.colorCube ? 4 : 0) | (!tone.hsvMap.empty() ? 2 : 0) | (!tone.postLut.pixels.empty() ? 1 : 0);
+        (!tone.hsvMap.empty() ? 2 : 0) | (!tone.postLut.pixels.empty() ? 1 : 0);
     using Render = void (Initial::*)(PostState&);
-    static constexpr Render variants[] = {&Initial::render<initial_000>, &Initial::render<initial_001>,
-                                          &Initial::render<initial_010>, &Initial::render<initial_011>,
-                                          &Initial::render<initial_100>, &Initial::render<initial_101>,
-                                          &Initial::render<initial_110>, &Initial::render<initial_111>};
+    static constexpr Render variants[] = {&Initial::render<initial_00>, &Initial::render<initial_01>,
+                                          &Initial::render<initial_10>, &Initial::render<initial_11>};
     (this->*variants[mode])(s);
 }
 

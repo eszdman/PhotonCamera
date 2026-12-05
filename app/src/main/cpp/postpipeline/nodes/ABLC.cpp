@@ -51,7 +51,11 @@ std::vector<uint32_t> rgbHistogram(PostState& s, int bins, std::array<float, 3> 
     p.bins = bins;
     for (int c = 0; c < 3; ++c) p.exposure[c] = exposure[c] * float(bins - 1);
     p.binOffset = offset;
-    Size grid{(s.rgb.size.x + 2) / 3, (s.rgb.size.y + 2) / 3};
+    // Common histograms fit in 3 KiB of shared memory. Each lane counts a 4x4
+    // patch of the scale-3 lattice before the group merges its nonempty bins.
+    p.samplesPerAxis = bins <= 256 ? 4 : 1;
+    const int step = 3 * p.samplesPerAxis;
+    Size grid{(s.rgb.size.x + step - 1) / step, (s.rgb.size.y + step - 1) / step};
     auto histogram = s.passes.useProgram<rgb_histogram>(grid);
     histogram.setVars(p);
     histogram.bindInputs(rgb_histogram::InputBuffer(s.rgb)).writeTo(rgb_histogram::Histogram({counts, {bins, 3}}));

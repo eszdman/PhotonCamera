@@ -2,23 +2,15 @@
 precision highp float;
 precision mediump sampler2D;
 uniform sampler2D InputBuffer;
-uniform float size;
 uniform float strength;
 out vec3 Output;
-#define INSIZE 1,1
-#define SHARPSIZE 1.25
-#define SHIFT 0.5
-#define SHARPMAX 1.0
-#define SHARPMIN 0.5
-#define NOISEO 0.0
-#define NOISES 0.0
-#define INTENSE 1.0
+uniform ivec2 INSIZE;
+uniform float SHARPMAX;
+uniform float SHARPMIN;
+uniform float NOISEO;
+uniform float NOISES;
+uniform float INTENSE;
 #import coords
-#import gaussian
-float pdfSharp(float i, float sig) {
-    i/=sig;
-    return 1.0/(1.0+i*i*i*i);
-}
 void main() {
     ivec2 xy = ivec2(gl_FragCoord.xy);
     const int size = 2;
@@ -52,13 +44,11 @@ void main() {
     float c2 = edges[(size)*size2 + size];
     float sharp = 0.0;
     for(int i = -size; i<=size;i++){
-        float k0 = pdf(float(i)/SHARPSIZE);
         for (int j = -size; j<=size;j++){
             float br0 = edges[(i+size)*size2 + j + size];
             float br1 = edges[(i+size)*size2 - j + size];
             float br2 = edges[(-i+size)*size2 + j + size];
             float br3 = edges[(-i+size)*size2 - j + size];
-            //float k = k0*pdfSharp(float(j)/SHARPSIZE,1.0);
             if (i == 0 && j == 0) continue;
             // select symmetric nearest neighbour
             float w0 = abs(br0 - c2);

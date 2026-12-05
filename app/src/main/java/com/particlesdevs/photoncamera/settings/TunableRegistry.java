@@ -17,6 +17,7 @@ public final class TunableRegistry {
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.Sharpen2.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.ESD3D2.class,
+        com.particlesdevs.photoncamera.processing.opengl.postpipeline.KernelDenoiseV3.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.AutoExposureCurve.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.Bayer2Float.class,
         com.particlesdevs.photoncamera.processing.opengl.postpipeline.LocalLaplacian2.class,

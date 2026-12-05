@@ -65,12 +65,6 @@ public class ModernInitial extends Node {
         if(basePipeline.mSettings.cfaPattern == 4) {
             sat = 0.f; //MONO
         }
-        glProg.setDefine("SATURATION",sat);
-        glProg.setDefine("CONTRAST", (float) basePipeline.mSettings.contrastMpy);
-        glProg.setDefine("SHADOWS", (float) basePipeline.mSettings.shadows);
-        glProg.setDefine("BASECONTRAST",baseContrast);
-        glProg.setDefine("HIGHLIGHTRANGE",highlightRange);
-        glProg.setDefine("NEUTRALPOINT",basePipeline.mParameters.whitePoint);
 
         boolean aeCurve = ((PostPipeline)basePipeline).exposureCurve != null;
         if(aeCurve) glProg.setDefine("EXPOCURVE", 1);
@@ -80,6 +74,12 @@ public class ModernInitial extends Node {
         if (basePipeline.mParameters.LookMap != null)
             glProg.setDefine("LOOKUP", 1);
         glProg.useAssetProgram("Initial/modern");
+        glProg.setVar("SATURATION", sat);
+        glProg.setVar("CONTRAST", (float) basePipeline.mSettings.contrastMpy);
+        glProg.setVar("SHADOWS", (float) basePipeline.mSettings.shadows);
+        glProg.setVar("BASECONTRAST", baseContrast);
+        glProg.setVar("HIGHLIGHTRANGE", highlightRange);
+        glProg.setVar("NEUTRALPOINT", basePipeline.mParameters.whitePoint);
 
         float[] cct = basePipeline.mParameters.CCT.matrix;
         if(basePipeline.mParameters.CCT.correctionMode == ColorCorrectionTransform.CorrectionMode.MATRIXES){

@@ -8,6 +8,14 @@
 
 namespace photon::post {
 using PostNode = esd4d::KomputeNode<PostState>;
+// Populates the pre-calibration CFA plane for the selected KernelNet denoiser.
+class KernelBayerRepair final : public PostNode {
+  public:
+    void run(PostState&) override;
+};
+class KernelNetworkDenoise final : public PostNode {
+    void run(PostState&) override;
+};
 class Bayer2Float final : public PostNode {
   public:
     explicit Bayer2Float(const BayerSettings& settings) : Bayer2Float(settings, settings.offset) {}
@@ -77,13 +85,14 @@ class DeconvolutionSharpening final : public PostNode {
 };
 class KernelNetPrep final : public PostNode {
   public:
-    KernelNetPrep(esd4d::ComputeContext& ctx, const std::vector<uint16_t>& merged, float sigmaMpy)
-        : ctx_(ctx), merged_(merged), sigmaMpy_(sigmaMpy) {}
+    KernelNetPrep(esd4d::ComputeContext& ctx, const uint16_t* merged, float sigmaMpy, bool usePostNoise)
+        : ctx_(ctx), merged_(merged), sigmaMpy_(sigmaMpy), usePostNoise_(usePostNoise) {}
 
   private:
     esd4d::ComputeContext& ctx_;
-    const std::vector<uint16_t>& merged_;
+    const uint16_t* merged_;
     float sigmaMpy_;
+    bool usePostNoise_;
     void run(PostState&) override;
 };
 class UpscaleCrop final : public PostNode {

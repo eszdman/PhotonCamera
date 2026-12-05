@@ -15,7 +15,7 @@ struct LinearStages {
 struct CaptureStages {
     const PostPipelineSettings& settings;
     esd4d::ComputeContext& context;
-    const std::vector<uint16_t>& merged;
+    const uint16_t* merged;
     Size work;
     bool cropped;
     SdrImage* hdrGainMap;

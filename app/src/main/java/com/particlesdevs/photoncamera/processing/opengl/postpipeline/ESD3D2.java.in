@@ -41,22 +41,20 @@ public class ESD3D2 extends Node {
             NoiseS /= scale;
             NoiseO /= scale;
             Log.d(Name, "NoiseS:" + NoiseS + ", NoiseO:" + NoiseO);
-            glProg.setDefine("NOISES", NoiseS);
-            glProg.setDefine("NOISEO", NoiseO);
-            glProg.setDefine("MOIRE", moire);
-            glProg.setDefine("LUMA", luma);
-            glProg.setDefine("TONEAWARE", toneAwareBoost);
-            glProg.setDefine("TONESTRENGTH", toneAwareStrength);
 
-            glProg.setDefine("INSIZE", basePipeline.mParameters.rawSize);
             //float ks = 1.0f + Math.min((basePipeline.noiseS+basePipeline.noiseO) * 3.0f * noiseToKernelSize, 34.f);
             //int msize = 7 + (int)ks - (int)ks%2;
             double noiseMpy = Math.max((NoiseS+NoiseO)/noiseTarget, 0.0000001);
             double kernelSize = 1.0f + Math.sqrt(noiseMpy) * noiseToKernelSize;
             int msize = Math.min(minSize + (int)kernelSize - (int)kernelSize%2, maxSize);
             Log.d("ESD3D", "KernelSize: "+kernelSize+" MSIZE: "+msize);
-            glProg.setDefine("KERNELSIZE", (float)(kernelSize));
             glProg.useAssetProgram(esd3dProgram());
+            glProg.setVar("NOISES", NoiseS);
+            glProg.setVar("NOISEO", NoiseO);
+            glProg.setVar("MOIRE", moire);
+            glProg.setVar("LUMA", luma);
+            glProg.setVar("TONESTRENGTH", toneAwareBoost ? toneAwareStrength : 0.f);
+            glProg.setVar("KERNELSIZE", (float)(kernelSize));
             glProg.setVar("kernelRadius", (msize - 1) / 2);
             glProg.setTexture("InputBuffer", inputTexture);
             glProg.setTexture("GradBuffer", gradBuffer);
@@ -65,8 +63,8 @@ public class ESD3D2 extends Node {
     }
     public void guidedUpsample(GLTexture lowresInput, GLTexture guide, GLTexture guideHigh, GLTexture output, int scaling) {
         //glProg.setDefine("USE_GUIDE_BRIGHTNESS", useGuideBrightness);
-        glProg.setDefine("SCALE", scaling);
         glProg.useAssetProgram("denoise/guidedupsample", false);
+        glProg.setVar("SCALE", scaling);
         glProg.setTexture("LowresInput", lowresInput);
         glProg.setTexture("Guide", guide);
         glProg.setTexture("GuideHigh", guideHigh);

@@ -18,5 +18,3 @@ layout(push_constant) uniform Tile {
 #define u_inner tile.interior
 #define u_fc ivec4(0, 1, 1, 2)
 #define u_clip 1.0
-#define texelFetch(resource, coords, level) read_ ## resource(coords)
-#define imageStore(resource, coords, value) write_ ## resource(coords, value)

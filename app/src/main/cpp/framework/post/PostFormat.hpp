@@ -5,7 +5,7 @@
 #pragma once
 
 namespace photon::post {
-enum class Format { r32f, rgba16f, rgba32f, rgba8, words, rg16f };
+enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, words, rg16f, packedR16f };
 template <Format F> struct Plane;
 using Rgba = Plane<Format::rgba16f>;
 } // namespace photon::post

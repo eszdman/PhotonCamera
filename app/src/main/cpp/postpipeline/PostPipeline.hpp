@@ -3,6 +3,7 @@
 //
 
 #pragma once
+#include "framework/CaptureTimings.hpp"
 #include "framework/esd4d/ComputeContext.hpp"
 #include "nodes/ABLC.hpp"
 #include "nodes/settings/AutoExposureCurve.hpp"
@@ -14,15 +15,21 @@
 #include "nodes/settings/LinearExposure.hpp"
 #include "nodes/LocalLaplacian2.hpp"
 #include "nodes/settings/ModernInitial.hpp"
-#include "nodes/settings/PostPipeline.hpp"
+#include "nodes/PostPipeline.hpp"
+#include "nodes/KernelDenoiseV3.hpp"
+#include "framework/DenoiseSupport.hpp"
 #include "nodes/settings/Sharpen2.hpp"
 #include "nodes/UpscaleCrop.hpp"
 #include "nodes/ESD3D2.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <unordered_map>
+
+namespace photon::esd4d { struct BurstResult; }
 
 namespace photon::post {
 struct Size {
@@ -92,6 +99,8 @@ struct ToneSettings {
     float saturation = 1, contrast = 0, shadows = 0;
 };
 struct PostPipelineSettings {
+    CaptureTimings* timings = nullptr;
+    CaptureTimings* gpuTimings = nullptr;
     settings::PostPipeline graph;
     BayerSettings bayer;
     LinearSettings linear;
@@ -104,7 +113,12 @@ struct PostPipelineSettings {
     using Preferences = std::unordered_map<std::string, std::string>;
     void loadTunables(const Preferences&, int sensorMode, int alignmentMode);
     Size fullRawSize{};    // Set on a digitally cropped capture.
+    // Transfer the reference map and its generation sigma from a completed native burst.
+    std::shared_ptr<const DenoiseSupport> denoiseSupport;
+    void takeKernelMap(esd4d::BurstResult&);
     RgbaImage kernelMap{}; // ESD4D's packed FP16 (s1, s2, rho, 1) map, if available.
+    float kernelSigma = 0; // Generator input sigma. Zero means the map already matches the post noise.
+    KernelDenoiseV3 kernelDenoise;
     settings::KernelNetPrep kernelNet;
     settings::UpscaleCrop upscale;
 };
@@ -112,6 +126,21 @@ struct PostPipelineSettings {
 SdrImage renderPostPipeline(esd4d::ComputeContext&, Size image, const std::vector<uint16_t>& merged,
                             const PostPipelineSettings&, SdrImage* ultraHdrGainMap = nullptr,
                             float gainMapScale = 6.f);
+
+// Keeps the mapped RGBA8 readback alive after the render graph is destroyed.
+// The owning compute context must outlive this view.
+struct SdrReadback {
+    Size size;
+    std::shared_ptr<const uint32_t> pixels;
+};
+SdrReadback renderPostReadback(esd4d::ComputeContext&, Size image, const uint16_t* merged,
+                               std::size_t sampleCount, const PostPipelineSettings&, SdrImage* ultraHdrGainMap,
+                               float gainMapScale);
+
+// Borrows the input until return. The RGBA8 output is valid during the synchronous callback.
+void renderPostPipelineTo(esd4d::ComputeContext&, Size image, const uint16_t* merged, std::size_t sampleCount,
+                          const PostPipelineSettings&, SdrImage* ultraHdrGainMap, float gainMapScale,
+                          const std::function<void(Size, const uint32_t*)>& writeOutput);
 
 // Merged, already black/white-normalized binary16 samples from ESD4D.
 std::vector<std::uint32_t> renderMergedLinear(esd4d::ComputeContext&, Size,

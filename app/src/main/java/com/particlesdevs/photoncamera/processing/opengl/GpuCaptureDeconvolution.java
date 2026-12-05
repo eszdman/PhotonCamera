@@ -11,10 +11,12 @@ import static android.opengl.GLES31.*;
  */
 public final class GpuCaptureDeconvolution implements AutoCloseable {
     private final GLProg program;
+    private static final int MASK_RADIUS = 6;
     private final Point size;
     private final boolean packed;
     private final int iterations, bandRows, halo;
     private final int initialize, divide, multiply, finish, mask, smoothMask;
+    private final float centerWeight, pairWeight, pairOffset, cornerWeight;
     private final int horizontal, verticalDivide, verticalMultiply;
     private final GLTexture original, ratio, estimateA, estimateB;
 
@@ -37,7 +39,7 @@ public final class GpuCaptureDeconvolution implements AutoCloseable {
         packed = radius <= 2;
         // Two convolutions propagate support per iteration. A full dependency halo
         // makes band interiors agree with a whole-image solve, including seams.
-        halo = Math.max(6, 2 * radius * this.iterations);
+        halo = Math.max(MASK_RADIUS, 2 * radius * this.iterations);
         initialize = compile("capturedeconv/initialize");
         finish = compile("capturedeconv/finish");
         mask = compile("capturedeconv/mask");
@@ -53,14 +55,15 @@ public final class GpuCaptureDeconvolution implements AutoCloseable {
             double g1 = Math.exp(-1.0 / (2.0*sigma*sigma));
             double g2 = radius == 2 ? Math.exp(-4.0 / (2.0*sigma*sigma)) : 0.0;
             double total = 1.0 + 2.0 * (g1 + g2);
-            float centerWeight = (float)(1.0 / total);
-            float pairWeight = (float)((g1 + g2) / total);
-            float offset = (float)((g1 + 2.0*g2) / (g1 + g2));
-            float corner = (float)((g2 / total) * (g2 / total));
-            horizontal = compilePackedPass(false, false, centerWeight, pairWeight, offset, corner);
-            verticalDivide = compilePackedPass(true, false, centerWeight, pairWeight, offset, corner);
-            verticalMultiply = compilePackedPass(true, true, centerWeight, pairWeight, offset, corner);
+            centerWeight = (float)(1.0 / total);
+            pairWeight = (float)((g1 + g2) / total);
+            pairOffset = (float)((g1 + 2.0*g2) / (g1 + g2));
+            cornerWeight = (float)((g2 / total) * (g2 / total));
+            horizontal = compilePackedPass(false, false);
+            verticalDivide = compilePackedPass(true, false);
+            verticalMultiply = compilePackedPass(true, true);
         } else {
+            centerWeight = pairWeight = pairOffset = cornerWeight = 0f;
             horizontal = verticalDivide = verticalMultiply = 0;
         }
         Point scratchSize = new Point(packed ? (size.x + 3) / 4 : size.x, Math.min(size.y, this.bandRows + 2 * halo));
@@ -95,14 +98,9 @@ public final class GpuCaptureDeconvolution implements AutoCloseable {
         return compile("capturedeconv/iterate");
     }
 
-    private int compilePackedPass(boolean vertical, boolean update,
-                                  float center, float pair, float offset, float corner) {
+    private int compilePackedPass(boolean vertical, boolean update) {
         program.setDefine("VERTICAL", vertical ? 1 : 0);
         program.setDefine("UPDATE", update ? 1 : 0);
-        program.setDefine("CENTER_WEIGHT", center);
-        program.setDefine("PAIR_WEIGHT", pair);
-        program.setDefine("PAIR_OFFSET", offset);
-        program.setDefine("CORNER_WEIGHT", corner);
         return compile("capturedeconv/packed");
     }
 
@@ -141,6 +139,12 @@ public final class GpuCaptureDeconvolution implements AutoCloseable {
         }
         contrastRatio = Math.max(0f, Math.min(1f, contrastRatio));
         boolean useMask = iterations > 0 && (contrastRatio > 0f || noiseS > 0f || noiseO > 0f);
+        // Program IDs are shared by filters. Restore this filter's kernel once per render.
+        if (packed && iterations > 0) {
+            setPackedWeights(horizontal);
+            setPackedWeights(verticalDivide);
+            setPackedWeights(verticalMultiply);
+        }
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         for (int y = 0; y < size.y; y += bandRows) {
             int rows = Math.min(bandRows, size.y - y);
@@ -193,40 +197,51 @@ public final class GpuCaptureDeconvolution implements AutoCloseable {
                     estimate = next;
                 }
             }
+            int maskOrigin = Math.max(0, y - MASK_RADIUS);
+            int maskHeight = Math.min(size.y, y + rows + MASK_RADIUS) - maskOrigin;
             if (useMask) {
                 // Original and ratio are dead after the solve: reuse them for the mask.
                 program.rebindProgram(mask);
                 program.setTexture("InputBuffer", input);
-                program.setVar("originY", origin);
-                program.setVar("validSize", size.x, height);
+                program.setVar("originY", maskOrigin);
+                program.setVar("validSize", size.x, maskHeight);
                 program.setVar("contrastRatio", contrastRatio);
                 program.setVar("noiseModel", noiseS, noiseO);
                 program.setVar("clipLevel", clipLevel);
                 bindWrite(original);
-                dispatchPlane(height);
+                dispatchPlane(maskHeight);
                 program.rebindProgram(smoothMask);
                 program.setTexture("MaskBuffer", original);
-                program.setVar("validSize", size.x, height);
+                program.setVar("validSize", size.x, maskHeight);
                 bindWrite(ratio);
-                dispatchPlane(height);
+                dispatchPlane(maskHeight);
             }
             program.rebindProgram(finish);
             program.setTexture("InputBuffer", input);
             program.setTexture("EstimateBuffer", estimate);
             program.setTexture("MaskBuffer", ratio);
             program.setTexture("LocalMaskBuffer", original);
-            program.setVar("validSize", size.x, height);
+            program.setVar("validSize", size.x, maskHeight);
             program.setVar("originY", origin);
+            program.setVar("maskOriginY", maskOrigin);
             program.setVar("outputY", y);
             program.setVar("outputRows", rows);
             program.setVar("amount", Math.max(0f, Math.min(1f, amount)));
             program.setVar("useMask", useMask ? 1 : 0);
             program.setVar("clipLevel", clipLevel);
             bindWrite(output);
-            dispatch(size.x, rows);
+            dispatch(packed ? (size.x + 3) / 4 : size.x, rows);
         }
         glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
         program.closed = true;
+    }
+
+    private void setPackedWeights(int pass) {
+        program.rebindProgram(pass);
+        program.setVar("CENTER_WEIGHT", centerWeight);
+        program.setVar("PAIR_WEIGHT", pairWeight);
+        program.setVar("PAIR_OFFSET", pairOffset);
+        program.setVar("CORNER_WEIGHT", cornerWeight);
     }
 
     private void separableBlur(GLTexture source, int height) {

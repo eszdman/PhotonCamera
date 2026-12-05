@@ -70,6 +70,7 @@ struct UpscaleCrop {
 #include "PostNodes.hpp"
 #include "KernelMap.hpp"
 #include "Bayer.hpp"
+#include "../../noise/ImageNoise.hpp"
 #include "halfConvert.h"
 #include "anisoupscale.hpp"
 #include "bicubic.hpp"
@@ -79,8 +80,8 @@ struct UpscaleCrop {
 namespace photon::post {
 using namespace shaders;
 void KernelNetPrep::run(PostState& s) {
-    const float sigma = float(std::sqrt(.5 * s.settings.noiseS + s.settings.noiseO) * sigmaMpy_);
-    s.singleKernelMap = std::async(std::launch::async, [size = s.image, sigma, &raw = merged_, &ctx = ctx_] {
+    const float fallbackVariance = .5f * s.settings.noiseS + s.settings.noiseO;
+    s.singleKernelMap = std::async(std::launch::async, [size = s.image, fallbackVariance, multiplier = sigmaMpy_, raw = merged_, usePostNoise = usePostNoise_, &ctx = ctx_] {
         const int width = ((size.x / 2 + 3) / 4) * 4, height = size.y / 2;
         std::vector<float> luma(size_t(width) * height);
         for (int y = 0; y < height; ++y)
@@ -90,6 +91,12 @@ void KernelNetPrep::run(PostState& s) {
                             esd4d::halfValue(raw[i + size.x]) + esd4d::halfValue(raw[i + size.x + 1]);
                 luma[y * width + x] = esd4d::halfValue(f32ToF16(std::sqrt(std::clamp(sum * .25f, 0.f, 1.f))));
             }
+        float sigma = std::sqrt(fallbackVariance);
+        if (!usePostNoise) {
+            const auto estimated = noise::predictGuide(luma.data(), size.x / 2, height, width, 1);
+            if (estimated.usable) sigma = std::sqrt(.5f * estimated.shot + estimated.offset);
+            sigma *= multiplier;
+        }
         return RgbaImage{{(width + 1) / 2, (height + 1) / 2},
                          esd4d::inferKernelMap(ctx, luma, width, height, sigma)};
     });
@@ -108,20 +115,28 @@ bool healthy(const RgbaImage& map) {
 }
 } // namespace
 
-void UpscaleCrop::run(PostState& s) {
-    RgbaImage inferred;
-    if (s.singleKernelMap.valid()) {
+Rgba PostState::resolveFreshKernelMap() {
+    if (singleKernelMap.valid()) {
         try {
-            inferred = s.singleKernelMap.get();
-        } catch (const std::runtime_error&) { /* GLES falls back to bicubic when inference fails. */
-        }
+            const auto map = singleKernelMap.get();
+            if (healthy(map)) inferredTexture = uploadRgba(map);
+        } catch (const std::runtime_error&) { /* Use the available capture fallback. */ }
     }
-    const auto& map = options_.kernelMap.pixels.empty() ? inferred : options_.kernelMap;
+    return inferredTexture;
+}
+
+Rgba PostState::resolveKernelMap() {
+    if (kernelTexture.memory) return kernelTexture;
+    if (mergeKernelMap && healthy(*mergeKernelMap)) kernelTexture = uploadRgba(*mergeKernelMap);
+    else return resolveFreshKernelMap();
+    return kernelTexture;
+}
+
+void UpscaleCrop::run(PostState& s) {
+    const auto map = s.resolveKernelMap();
     auto out = s.rgba(target_);
-    if (healthy(map)) {
+    if (map.memory) {
         const auto& t = options_.upscale;
-        auto params = s.gpu.tensorT(map.pixels);
-        s.upload({params});
         const float zx = float(s.image.x) / target_.x, zy = float(s.image.y) / target_.y;
         auto program = s.passes.useProgram<anisoupscale>();
         program.setVar(anisoupscale::fullSize, target_);
@@ -138,7 +153,7 @@ void UpscaleCrop::run(PostState& s) {
         program.setVar(anisoupscale::maxElong, t.maxElong);
         program.setVar(anisoupscale::debugMode, t.debugUpscale);
         program.setVar(anisoupscale::u_winFullSize, {float(s.image.x), float(s.image.y)});
-        program.bindInputs(anisoupscale::InputBuffer(s.rgb), anisoupscale::KernelsMap({params, map.size}))
+        program.bindInputs(anisoupscale::InputBuffer(s.rgb), anisoupscale::KernelsMap(map))
             .writeTo(out);
     } else {
         auto program = s.passes.useProgram<bicubic>();

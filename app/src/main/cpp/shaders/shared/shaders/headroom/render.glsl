@@ -33,7 +33,7 @@ uniform ivec4 activeSize;
 uniform ivec2 u_tileOrigin;
 uniform vec2 u_fullSize;
 
-#define NEUTRALPOINT 0.0,0.0,0.0
+uniform vec3 NEUTRALPOINT;
 #define FUSION 0
 #define luminocity(x) dot(x.rgb, vec3(0.299, 0.587, 0.114))
 

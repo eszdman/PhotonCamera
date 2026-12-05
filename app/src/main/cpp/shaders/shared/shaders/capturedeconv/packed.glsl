@@ -1,14 +1,14 @@
 #define LAYOUT //
 #define VERTICAL 0
 #define UPDATE 0
-#define CENTER_WEIGHT 1.0
-#define PAIR_WEIGHT 0.0
-#define PAIR_OFFSET 1.0
-#define CORNER_WEIGHT 0.0
 LAYOUT
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+uniform float CENTER_WEIGHT;
+uniform float PAIR_WEIGHT;
+uniform float PAIR_OFFSET;
+uniform float CORNER_WEIGHT;
 uniform sampler2D SourceBuffer;
 uniform sampler2D CornerBuffer;
 uniform sampler2D OriginalBuffer;
@@ -33,8 +33,8 @@ vec4 outerPair(ivec2 p) {
 void main() {
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
     if(p.x*4>=validSize.x || p.y>=validSize.y) return;
-    const float outerWeight=PAIR_WEIGHT*(PAIR_OFFSET-1.0);
-    const float innerWeight=PAIR_WEIGHT-outerWeight;
+    float outerWeight=PAIR_WEIGHT*(PAIR_OFFSET-1.0);
+    float innerWeight=PAIR_WEIGHT-outerWeight;
     vec4 center=fetchPlane(SourceBuffer,p);
     vec4 blurred=CENTER_WEIGHT*center;
 #if VERTICAL

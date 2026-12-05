@@ -133,12 +133,11 @@ public class CorrectingFlow extends Node {
         float[] correction = basePipeline.mParameters.sensorSpecifics.aberrationCorrection;
         //correctingFlowRG = new GLTexture(FlowXY,new GLFormat(GLFormat.DataType.FLOAT_16,4), FloatBuffer.wrap(parsedFlowRG),GL_LINEAR, GL_CLAMP_TO_EDGE);
         //correctingFlowB = new GLTexture(FlowXY,new GLFormat(GLFormat.DataType.FLOAT_16,2), FloatBuffer.wrap(parsedFlowB),GL_LINEAR, GL_CLAMP_TO_EDGE);
-        glProg.setDefine("SIZE",previousNode.WorkingTexture.mSize);
-        glProg.setDefine("C", correction[0],correction[1]);
-        glProg.setDefine("RC",correction[2],correction[3]);
-        glProg.setDefine("GC",correction[4],correction[5]);
-        glProg.setDefine("BC",correction[6],correction[7]);
         glProg.useAssetProgram("CorrectingFlow/correctingflow");
+        glProg.setVar("C", correction[0],correction[1]);
+        glProg.setVar("RC", correction[2],correction[3]);
+        glProg.setVar("GC", correction[4],correction[5]);
+        glProg.setVar("BC", correction[6],correction[7]);
         glProg.setTexture("InputBuffer",previousNode.WorkingTexture);
         glProg.setVar("u_tileOrigin", 0, tileActive() ? tileY0 : 0);
         //glProg.setTexture("CorrectingFlowRG", correctingFlowRG);

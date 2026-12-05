@@ -96,7 +96,7 @@ void AutoExposureCurve::run(PostState& s) {
         float frac = total ? float(clipped) / total : 0;
         knee = mix(t.kneeMax, std::min(t.kneeMin, t.kneeMax), std::min(frac / std::max(t.kneeRef, .0001f), 1.f));
     }
-    std::vector<float> curve(1024);
+    std::vector<uint16_t> curve(1024);
     for (size_t i = 0; i < curve.size(); ++i) {
         float v = response(float(i) / float(curve.size() - 1));
         v = mix(v, v * v, t.applyGammaMix);
@@ -104,10 +104,16 @@ void AutoExposureCurve::run(PostState& s) {
             float g = (v - knee) / (1 - knee);
             v = knee + (1 - knee) * g * g;
         }
-        curve[i] = esd4d::halfValue(f32ToF16(std::clamp(v, 0.f, 1.f)));
+        curve[i] = f32ToF16(std::clamp(v, 0.f, 1.f));
     }
-    s.exposureCurve = {s.gpu.tensorT(curve), {int(curve.size()), 1}};
-    s.upload({s.exposureCurve.tensor});
+    Size size{int(curve.size()), 1};
+    if (s.passes.storage == HalfStorage::image) {
+        s.exposureCurve = {s.uploadHalf(curve.data(), size, 1), size};
+    } else {
+        std::vector<float> values(curve.size());
+        std::transform(curve.begin(), curve.end(), values.begin(), esd4d::halfValue);
+        s.exposureCurve = s.uploadCalibrated(values, size);
+    }
 }
 
 void LinearExposure::run(PostState& s) {

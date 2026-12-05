@@ -21,18 +21,16 @@ struct Bayer2Float {
 #ifndef PHOTON_DISCOVER_TUNABLES
 #include "PostNodes.hpp"
 #include "mask_bayer.hpp"
-#include "mask_quad.hpp"
 #include "mask_rgb.hpp"
 #include "accum_rgb.hpp"
-#include "tofloat_rgb0.hpp"
-#include "tofloat_rgb1.hpp"
+#include "tofloat_rgb.hpp"
 #include "dilate.hpp"
 #include "accum_bayer.hpp"
-#include "accum_quad.hpp"
-#include "tofloat_bayer0.hpp"
-#include "tofloat_bayer1.hpp"
-#include "tofloat_quad0.hpp"
-#include "tofloat_quad1.hpp"
+#include "tofloat_bayer.hpp"
+#include "kernel_impulse_bayer.hpp"
+#include "tofloat_repaired.hpp"
+#include "mask_repaired.hpp"
+#include "accum_repaired.hpp"
 #include <optional>
 
 namespace photon::post {
@@ -57,6 +55,7 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
     m.u_size = s.image;
     m.u_msize = grid;
     m.CfaPattern = raw.cfaPattern;
+    if constexpr (F != Format::rgba16f) m.QuadBayer = s.settings.demosaicing == Demosaicing::quad;
     auto wp = s.settings.whitePoint;
     if constexpr (F == Format::rgba16f) wp.fill(1.f);
     for (int c = 0; c < 3; ++c) {
@@ -83,6 +82,7 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
     p.u_loclip.fill(.2f * clip);
     p.u_clip = clip;
     p.CfaPattern = raw.cfaPattern;
+    if constexpr (F != Format::rgba16f) p.QuadBayer = s.settings.demosaicing == Demosaicing::quad;
     auto accumProgram = s.passes.useProgram<Accum>({64, s.image.y});
     accumProgram.setVars(p);
     accumProgram.bindInputs(Accum::u_raw(input), Accum::Mask(dilated))
@@ -101,64 +101,64 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
     return chroma;
 }
 
-template <class Pass, bool reconstruct>
-void calibrate(PostState& s, const BayerSettings& raw, Rgba gainMap, const Color& chroma, Size offset) {
-    auto program = s.passes.useProgram<Pass>();
-    program.setVar(Pass::RawInvSize, {1.f / s.image.x, 1.f / s.image.y});
-    program.setVar(Pass::CfaPattern, raw.cfaPattern);
-    program.setVar(Pass::whitePoint, s.settings.whitePoint);
-    program.setVar(Pass::OFFSET, offset);
-    if constexpr (reconstruct) {
-        program.setVar(Pass::RawSize, s.image);
-        program.setVar(Pass::HLCLIP, .987f * raw.hlClip);
-        program.setVar(Pass::Chrominance, chroma);
-    }
-    if constexpr (reconstruct) {
-        for (float wp : s.settings.whitePoint)
-            if (wp > 0 && wp < 1) s.rawClipLevel = std::max(s.rawClipLevel, 1.f / wp);
-    }
-    auto calibrated = s.scalar(s.image);
-    program.bindInputs(Pass::InputBuffer(s.cfa), Pass::GainMap(gainMap)).writeTo(calibrated);
-    s.cfa = calibrated;
-}
 } // namespace
 
+void KernelBayerRepair::run(PostState& s) {
+    // A failed kernel inference falls back to ESD3D2 on the original Bayer.
+    if (std::min(s.image.x, s.image.y) < 6 || !s.resolveKernelMap().memory) return;
+    using Pass = shaders::kernel_impulse_bayer;
+    auto repair = s.passes.useProgram<Pass>();
+    repair.setVar(Pass::NoiseModel, {s.settings.noiseS, s.settings.noiseO});
+    s.cfa = s.scalar(s.image);
+    repair.bindInputs(Pass::InputBuffer(s.mergedBayer)).writeTo(s.cfa);
+}
+
 void Bayer2Float::run(PostState& s) {
-    auto gains = s.gpu.tensorT(settings_.gainMap);
-    s.upload({gains});
-    Rgba map{gains, settings_.mapSize};
+    Rgba map{s.uploadHalf(settings_.gainMap.data(), settings_.mapSize, 4), settings_.mapSize};
     s.gainMap = map;
+    auto configure = [&](auto& p, const std::optional<Color>& chroma) {
+        p.CfaPattern = settings_.cfaPattern;
+        p.RawInvSize = {1.f / s.image.x, 1.f / s.image.y};
+        p.OFFSET = offset_;
+        p.ReconstructHighlights = chroma.has_value();
+        if (chroma) {
+            p.HLCLIP = .987f * settings_.hlClip;
+            p.Chrominance = *chroma;
+        }
+    };
     if (s.settings.demosaicing == Demosaicing::mergedRgb) {
         auto chroma = opposedHighlights<mask_rgb, accum_rgb>(s, settings_, s.rgb);
+        tofloat_rgb::Parameters params;
+        configure(params, chroma);
         auto out = s.nextRgb();
-        if (chroma) {
-            auto program = s.passes.useProgram<tofloat_rgb1>();
-            program.setVar(tofloat_rgb1::CfaPattern, settings_.cfaPattern);
-            program.setVar(tofloat_rgb1::RawInvSize, {1.f / s.image.x, 1.f / s.image.y});
-            program.setVar(tofloat_rgb1::OFFSET, offset_);
-            program.setVar(tofloat_rgb1::HLCLIP, .987f * settings_.hlClip);
-            program.setVar(tofloat_rgb1::Chrominance, *chroma);
-            program.bindInputs(tofloat_rgb1::InputBuffer(s.rgb), tofloat_rgb1::GainMap(map)).writeTo(out);
-        } else {
-            auto program = s.passes.useProgram<tofloat_rgb0>();
-            program.setVar(tofloat_rgb0::CfaPattern, settings_.cfaPattern);
-            program.setVar(tofloat_rgb0::RawInvSize, {1.f / s.image.x, 1.f / s.image.y});
-            program.setVar(tofloat_rgb0::OFFSET, offset_);
-            program.bindInputs(tofloat_rgb0::InputBuffer(s.rgb), tofloat_rgb0::GainMap(map)).writeTo(out);
-        }
+        auto program = s.passes.useProgram<tofloat_rgb>();
+        program.setVars(params);
+        program.bindInputs(tofloat_rgb::InputBuffer(s.rgb), tofloat_rgb::GainMap(map)).writeTo(out);
         s.rgb = out;
-    } else if (s.settings.demosaicing == Demosaicing::quad) {
-        auto chroma = opposedHighlights<mask_quad, accum_quad>(s, settings_, s.cfa);
-        if (chroma)
-            calibrate<tofloat_quad1, true>(s, settings_, map, *chroma, offset_);
-        else
-            calibrate<tofloat_quad0, false>(s, settings_, map, {}, offset_);
     } else {
-        auto chroma = opposedHighlights<mask_bayer, accum_bayer>(s, settings_, s.cfa);
-        if (chroma)
-            calibrate<tofloat_bayer1, true>(s, settings_, map, *chroma, offset_);
+        auto calibrate = [&](auto input, auto shader, auto mask, auto accum) {
+            using Convert = decltype(shader);
+            auto chroma = opposedHighlights<decltype(mask), decltype(accum)>(s, settings_, input);
+            typename Convert::Parameters params;
+            configure(params, chroma);
+            params.QuadBayer = s.settings.demosaicing == Demosaicing::quad;
+            params.RawSize = s.image;
+            params.whitePoint = s.settings.whitePoint;
+            if (chroma) {
+                for (float wp : s.settings.whitePoint)
+                    if (wp > 0 && wp < 1) s.rawClipLevel = std::max(s.rawClipLevel, 1.f / wp);
+            }
+            auto calibrated = s.scalar(s.image);
+            auto program = s.passes.useProgram<Convert>();
+            program.setVars(params);
+            program.bindInputs(Convert::InputBuffer(input), Convert::GainMap(map)).writeTo(calibrated);
+            s.cfa = calibrated;
+        };
+        if (s.cfa.memory)
+            calibrate(s.cfa, tofloat_repaired{}, mask_repaired{}, accum_repaired{});
         else
-            calibrate<tofloat_bayer0, false>(s, settings_, map, {}, offset_);
+            calibrate(s.mergedBayer, tofloat_bayer{}, mask_bayer{}, accum_bayer{});
+        s.mergedBayer = {};
     }
 }
 } // namespace photon::post

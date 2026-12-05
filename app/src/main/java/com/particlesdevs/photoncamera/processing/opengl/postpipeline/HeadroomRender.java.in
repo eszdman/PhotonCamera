@@ -68,7 +68,6 @@ public class HeadroomRender extends Node {
     private void renderHeadroomDefines() {
         PostPipeline pipeline = (PostPipeline) basePipeline;
         glProg.setDefine("FUSION", pipeline.FusionMap != null);
-        glProg.setDefine("NEUTRALPOINT", basePipeline.mParameters.whitePoint);
     }
 
     /**
@@ -130,6 +129,7 @@ public class HeadroomRender extends Node {
 
         renderHeadroomDefines();
         glProg.useAssetProgram("headroom/render");
+        glProg.setVar("NEUTRALPOINT", basePipeline.mParameters.whitePoint);
         renderHeadroomBinds(super.previousNode.WorkingTexture);
     }
 

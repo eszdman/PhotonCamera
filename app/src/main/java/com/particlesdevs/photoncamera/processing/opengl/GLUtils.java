@@ -538,8 +538,6 @@ public class GLUtils {
         glProg.setDefine("tvar",in.mFormat.getTemVar());
         glProg.setDefine("tscal",in.mFormat.getScalar());
         glProg.setDefine("TSAMP",in.mFormat.getTemSamp());
-        glProg.setDefine("INSIZE", in.mSize);
-        glProg.setDefine("GRADSHIFT",gradientShift);
         if(in.mFormat.mChannels >= 3) glProg.setDefine("TEXSIZE", 3);
         glProg.useUtilProgram("convdiff",false);
         glProg.setVar("rotation",rotation);

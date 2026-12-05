@@ -77,69 +77,46 @@ import static com.particlesdevs.photoncamera.util.Math2.mix;
         return ((PostPipeline) basePipeline).FusionMap != null ? 2 : 0;
     }
 
-    /**
-     * Shot defines for the Initial program, shared by production Run() and
-     * every harness band: re-issued before each program bind because useShader
-     * consumes the define list on every use. Pure reads of params/settings;
-     * no GL resources are created here (LUTs are built once in Run()).
-     */
+    // Select the shader features before binding the program for this shot.
     private void renderInitialDefines() {
-        glProg.setDefine("GAMMAX1",  gammax1  );
-        glProg.setDefine("GAMMAX2",  gammax2  );
-        glProg.setDefine("GAMMAX3",  gammax3  );
-        glProg.setDefine("TONEMAPX1",tonemapx1);
-        glProg.setDefine("TONEMAPX2",tonemapx2);
-        glProg.setDefine("TONEMAPX3",tonemapx3);
-        glProg.setDefine("SATURATIONCONST",saturationConst);
-        glProg.setDefine("SATURATIONGAUSS",saturationGauss);
-        glProg.setDefine("SATURATIONRED",  saturationRed);
-        glProg.setDefine("NOISEO",  basePipeline.noiseO);
-        glProg.setDefine("NOISES",  basePipeline.noiseS);
-        glProg.setDefine("EPS", eps);
-        glProg.setDefine("SOFTKNEE", highlightSoftness);
-
-        if(postlut != null && postlut.exists()){
-            glProg.setDefine("POSTLUT",true);
-            int lutBase = (int)(0.1f+Math.pow(lutbm.size.x,1.0/3.0));
-            Log.d(Name,"LutBase:"+lutBase);
-            glProg.setDefine("POSTLUTSIZETILES", (float) lutBase);
-            glProg.setDefine("POSTLUTSIZE", (float) (lutBase*lutBase));
-        }
-
-        glProg.setDefine("FUSIONGAIN",((PostPipeline)(basePipeline)).fusionGain);
-
-        float sat =(float) basePipeline.mSettings.saturation;
-        if(basePipeline.mSettings.cfaPattern == 4) {
-            sat = 0.f;
-        }
-        glProg.setDefine("SATURATION2",sat);
-        glProg.setDefine("SATURATION",sat*highersatmpy);
-        float green = ((((PostPipeline)basePipeline).analyzedBL[0]+((PostPipeline)basePipeline).analyzedBL[2]+0.0002f)/2.f)/
-                        (((PostPipeline)basePipeline).analyzedBL[1]+0.0001f);
-        if(green > 0.0f && green < 1.7f) {
-            float tcor = (green+1.f)/2.f;
-            glProg.setDefine("TINT",tcor);
-            glProg.setDefine("TINT2",((1.f/tcor+1.f)/2.f));
-        }
-        float[] WP = basePipeline.mParameters.whitePoint;
-        float minP = (WP[0]+WP[1]+WP[2])/3.f;
+        if (postlut != null && postlut.exists())
+            glProg.setDefine("POSTLUT", true);
         if (basePipeline.mParameters.HSVMap != null)
             glProg.setDefine("USE_HSV", 1);
         if (basePipeline.mParameters.LookMap != null)
             glProg.setDefine("LOOKUP", 1);
-        glProg.setDefine("MINP",minP);
-        glProg.setDefine("NEUTRALPOINT",WP);
-        glProg.setDefine("INSIZE",basePipeline.workSize);
-        glProg.setDefine("CONTRAST", (float) basePipeline.mSettings.contrastMpy);
-        glProg.setDefine("SHADOWS", (float) basePipeline.mSettings.shadows);
-        glProg.setDefine("VIGNETTE", vignetteCorrection);
-        glProg.setDefine("LTMMIX", ltmMix);
-        ColorCorrectionTransform.CorrectionMode mode =  basePipeline.mParameters.CCT.correctionMode;
-        if(mode == ColorCorrectionTransform.CorrectionMode.CUBES || mode == ColorCorrectionTransform.CorrectionMode.CUBE){
-            glProg.setDefine("CCT", 1);
-        }
         if(((PostPipeline)basePipeline).FusionMap != null) glProg.setDefine("FUSION", 1);
         if(((PostPipeline)basePipeline).exposureCurve != null) glProg.setDefine("EXPOCURVE", 1);
+    }
+
+    private void bindShotUniforms() {
+        glProg.setVar("GAMMAX1", gammax1);
+        glProg.setVar("GAMMAX2", gammax2);
+        glProg.setVar("GAMMAX3", gammax3);
+        glProg.setVar("SOFTKNEE", highlightSoftness);
+        glProg.setVar("TONEMAPX1", tonemapx1);
+        glProg.setVar("TONEMAPX2", tonemapx2);
+        glProg.setVar("TONEMAPX3", tonemapx3);
+        glProg.setVar("SATURATIONRED", saturationRed);
+        glProg.setVar("NOISEO", basePipeline.noiseO);
+        glProg.setVar("NOISES", basePipeline.noiseS);
+        glProg.setVar("NEUTRALPOINT", basePipeline.mParameters.whitePoint);
+        glProg.setVar("CONTRAST", (float) basePipeline.mSettings.contrastMpy);
+        glProg.setVar("SHADOWS", (float) basePipeline.mSettings.shadows);
+        glProg.setVar("VIGNETTE", vignetteCorrection);
+        glProg.setVar("LTMMIX", ltmMix);
+        float sat = (float) basePipeline.mSettings.saturation;
+        if(basePipeline.mSettings.cfaPattern == 4) {
+            sat = 0.f;
+        }
+        glProg.setVar("SATURATION2", sat);
+        glProg.setVar("SATURATION", sat*highersatmpy);
+        if (postlut != null && postlut.exists()) {
+            int lutBase = (int)(0.1f+Math.pow(lutbm.size.x,1.0/3.0));
+            Log.d(Name,"LutBase:"+lutBase);
+            glProg.setVar("POSTLUTSIZETILES", (float) lutBase);
+            glProg.setVar("POSTLUTSIZE", (float) (lutBase*lutBase));
+        }
     }
 
     /**
@@ -152,6 +129,8 @@ import static com.particlesdevs.photoncamera.util.Math2.mix;
      */
     private void renderInitialBinds(GLTexture input) {
         ColorCorrectionTransform.CorrectionMode mode =  basePipeline.mParameters.CCT.correctionMode;
+        glProg.setVar("UseColorCube", mode == ColorCorrectionTransform.CorrectionMode.CUBES
+                || mode == ColorCorrectionTransform.CorrectionMode.CUBE ? 1 : 0);
         float[][] cube = null;
         if(mode == ColorCorrectionTransform.CorrectionMode.CUBES || mode == ColorCorrectionTransform.CorrectionMode.CUBE){
             if(basePipeline.mParameters.CCT.correctionMode == ColorCorrectionTransform.CorrectionMode.CUBES)
@@ -160,9 +139,9 @@ import static com.particlesdevs.photoncamera.util.Math2.mix;
                 cube = basePipeline.mParameters.CCT.cubes[0].cube;
         }
         if(mode == ColorCorrectionTransform.CorrectionMode.CUBE || mode == ColorCorrectionTransform.CorrectionMode.CUBES){
-            glProg.setVar("CUBE0",cube[0]);
-            glProg.setVar("CUBE1",cube[1]);
-            glProg.setVar("CUBE2",cube[2]);
+            glProg.setVar("CUBE0", cube[0]);
+            glProg.setVar("CUBE1", cube[1]);
+            glProg.setVar("CUBE2", cube[2]);
         }
         float[] cct = basePipeline.mParameters.CCT.matrix;
         if(mode == ColorCorrectionTransform.CorrectionMode.MATRIXES){
@@ -295,7 +274,6 @@ import static com.particlesdevs.photoncamera.util.Math2.mix;
             postLut = new GLTexture(lutbm,GL_LINEAR,GL_CLAMP_TO_EDGE,0);
         }
 
-        // Shot defines live in renderInitialDefines() (re-issued per band).
         // Program bind plus uniforms/textures live in renderInitialBinds().
         float[] gamma = new float[1024];
         for (int i = 0; i < gamma.length; i++) {
@@ -329,6 +307,7 @@ import static com.particlesdevs.photoncamera.util.Math2.mix;
         //glProg.setTexture("TonemapTex",TonemapCoeffs);
         renderInitialDefines();
         glProg.useAssetProgram("Initial/initial");
+        bindShotUniforms();
         renderInitialBinds(super.previousNode.WorkingTexture);
         // Historical position: set after the program bind, so it stays out of
         // Initial's own compile key exactly as before (pending downstream).

@@ -9,6 +9,7 @@
 #include "Shader.hpp"
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstring>
 #include <fstream>
 #include <kompute/Kompute.hpp>
@@ -16,11 +17,16 @@
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <cinttypes>
+#endif
 
 namespace photon::esd4d {
 namespace {
 struct Layout {
-    unsigned storage, uniforms, pushBytes;
+    unsigned bindings, uniforms, pushBytes;
+    unsigned sampledMask = 0;
 };
 
 template <class Shader> constexpr Layout layoutFor() {
@@ -178,24 +184,50 @@ std::size_t preparePipelines(const std::filesystem::path &directory) {
     StartupCache active(gpu, cacheFile(directory, gpu.getDeviceProperties()));
     std::vector<uint64_t> current;
     std::shared_ptr<kp::Tensor> storage, uniform;
+    std::shared_ptr<kp::Image> sampled;
     const auto limits = gpu.getDeviceProperties().limits;
     std::size_t prepared = 0;
-    auto prepare = [&](const char* name, Layout layout, auto load) {
-        if (layout.storage > limits.maxPerStageDescriptorStorageBuffers ||
-            layout.storage > limits.maxDescriptorSetStorageBuffers ||
-            layout.storage + layout.uniforms > limits.maxPerStageResources ||
+    const auto halfStorage = post::postStorage(gpu);
+    auto prepare = [&](const char* name, Layout layout, auto load, const post::HalfTexels& texels = {}) {
+        const unsigned samplerCount = std::bitset<32>(layout.sampledMask).count();
+        const unsigned storageTexels = std::count_if(texels.begin(), texels.end(), [](const auto& b) {
+            return b.type == vk::DescriptorType::eStorageTexelBuffer || b.type == vk::DescriptorType::eStorageImage;
+        });
+        const unsigned sampledImages = samplerCount + texels.size() - storageTexels;
+        const unsigned samplers = halfStorage == post::HalfStorage::image ? sampledImages : samplerCount;
+        const unsigned bufferCount = layout.bindings - samplerCount - texels.size();
+        if (bufferCount > limits.maxPerStageDescriptorStorageBuffers ||
+            bufferCount > limits.maxDescriptorSetStorageBuffers ||
+            samplers > limits.maxPerStageDescriptorSamplers || samplers > limits.maxDescriptorSetSamplers ||
+            sampledImages > limits.maxPerStageDescriptorSampledImages || sampledImages > limits.maxDescriptorSetSampledImages ||
+            storageTexels > limits.maxPerStageDescriptorStorageImages || storageTexels > limits.maxDescriptorSetStorageImages ||
+            layout.bindings + layout.uniforms > limits.maxPerStageResources ||
             layout.pushBytes > limits.maxPushConstantsSize)
             return;
         auto code = load(name);
-        std::array<unsigned, 3> abi{layout.storage, layout.uniforms, layout.pushBytes};
-        auto key = hashBytes(abi.data(), sizeof(abi), hashBytes(code.data(), code.size() * sizeof(code[0])));
+        std::array<unsigned, 3> abi{layout.bindings, layout.uniforms, layout.pushBytes};
+        const auto spirvHash = hashBytes(code.data(), code.size() * sizeof(code[0]));
+        auto key = hashBytes(abi.data(), sizeof(abi), spirvHash);
+        if (layout.sampledMask) key = hashBytes(&layout.sampledMask, sizeof(layout.sampledMask), key);
         if (std::find(current.begin(), current.end(), key) != current.end()) return;
         current.push_back(key);
         if (std::find(snapshot.keys.begin(), snapshot.keys.end(), key) != snapshot.keys.end())
             return;
         if (!storage)
-            storage = gpu.tensorT<uint32_t>(1);
-        std::vector<std::shared_ptr<kp::Memory>> bindings(layout.storage, storage);
+            storage = gpu.tensorT<uint32_t>(4);
+        std::vector<std::shared_ptr<kp::Memory>> bindings(layout.bindings, storage);
+        if (layout.sampledMask) {
+            if (!sampled) sampled = gpu.sampledR16f(1, 1);
+            for (unsigned i = 0; i < layout.bindings; ++i)
+                if (layout.sampledMask & (1u << i)) bindings[i] = sampled;
+        }
+        if (halfStorage == post::HalfStorage::image) {
+            for (const auto& b : texels) {
+                unsigned channels = b.format == vk::Format::eR16Sfloat ? 1 :
+                    b.format == vk::Format::eR16G16Sfloat ? 2 : 4;
+                bindings[b.slot] = gpu.halfImage(1, 1, channels);
+            }
+        }
         if (layout.uniforms) {
             uint32_t zero = 0;
             if (!uniform)
@@ -203,8 +235,14 @@ std::size_t preparePipelines(const std::filesystem::path &directory) {
                                      kp::Memory::MemoryTypes::eDevice, true);
             bindings.push_back(uniform);
         }
-        gpu.algorithm<float, uint32_t>(bindings, code, {1, 1, 1}, {},
-                                       std::vector<uint32_t>(layout.pushBytes / 4));
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "PhotonPipeline", "Begin %s spv=%016" PRIx64, name, spirvHash);
+#endif
+        post::postAlgorithm(gpu, bindings, code, {1, 1, 1},
+                            std::vector<uint32_t>(layout.pushBytes / 4), texels, halfStorage);
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "PhotonPipeline", "Ready %s spv=%016" PRIx64, name, spirvHash);
+#endif
         ++prepared;
     };
     const bool useRows = usesRowShaders(gpu);
@@ -215,8 +253,9 @@ std::size_t preparePipelines(const std::filesystem::path &directory) {
         using Pass = decltype(pass);
         // Large post parameter blocks are SSBOs, whereas merge uses a UBO.
         constexpr Layout layout{Pass::count + Pass::parameterBuffer, 0,
-                                Pass::parameterBuffer ? 0u : unsigned(sizeof(typename Pass::Parameters))};
-        prepare(Pass::asset, layout, post::shaderWords);
+                                Pass::parameterBuffer ? 0u : unsigned(sizeof(typename Pass::Parameters)), Pass::sampledMask};
+        prepare(Pass::asset, layout, [&](const char* name) { return post::shaderWords(halfStorage, name); },
+                post::postDescriptors(halfStorage, Pass::halfTexels()));
     });
     if (prepared || current != snapshot.keys) {
         snapshot.keys = std::move(current);

@@ -5,37 +5,8 @@ uniform sampler2D u_cd2;     // vcd', hcd'
 uniform sampler2D u_nyq2; // @post-r32f
 uniform sampler2D u_grad;    // cfa rides in .a (written by gradcd)
 
-const int HALO = 2;
-const int TW = LW + 2 * HALO;
-const int TH = LH + 2 * HALO;
-const int TN = TW * TH;
-
-ivec2 T0() { return ivec2(gl_WorkGroupID.xy * uvec2(LW, LH)) - HALO; }
-int SIDX(ivec2 q) { ivec2 l = q - T0(); return l.y * TW + l.x; }
-int SIDX_H(ivec2 q) { ivec2 l = ivec2(q.x & ~1, q.y) - T0(); return l.y * TW + l.x; }
-
-shared float s_hvwt[TN];
-shared float s_nyq2[TN];
-shared vec4 s_cd2[TN];
-shared float s_cfa[TN];
-float hv(ivec2 q) { return s_hvwt[SIDX_H(q)]; }
-float n2(ivec2 q) { return s_nyq2[SIDX_H(q)]; }
-float V(ivec2 p) { return s_cd2[SIDX(p)].r; }
-float H(ivec2 p) { return s_cd2[SIDX(p)].g; }
-float Cf(ivec2 q) { return s_cfa[SIDX(q)]; }
-
-void load_tile() {
-    ivec2 t0 = T0();
-    for (int i = int(gl_LocalInvocationIndex); i < TN; i += LW * LH) {
-        ivec2 q = clamp(t0 + ivec2(i % TW, i / TW), ivec2(0), u_size - 1);
-        s_hvwt[i] = texelFetch(u_hvwt, q, 0).r;
-        s_nyq2[i] = texelFetch(u_nyq2, q, 0).r;
-        s_cd2[i] = texelFetch(u_cd2, q, 0);
-        s_cfa[i] = texelFetch(u_grad, q, 0).a;
-    }
-    memoryBarrierShared();
-    barrier();
-}
+float hv(ivec2 q) { return texelFetch(u_hvwt, ivec2(q.x & ~1, q.y), 0).r; }
+float Cf(ivec2 q) { return texelFetch(u_grad, q, 0).a; }
 
 layout(binding = 0, rgba16f) writeonly uniform highp image2D img_gd;
 layout(binding = 1, r32f) writeonly uniform highp image2D img_hv;
@@ -47,40 +18,34 @@ float firm(ivec2 s) {   // firming of hvwt at R/B site s
     float alt = 0.25 * (hv(s + ivec2(1, 1)) + hv(s + ivec2(1, -1)) + hv(s + ivec2(-1, -1)) + hv(s + ivec2(-1, 1)));
     return abs(0.5 - own) < abs(0.5 - alt) ? alt : own;
 }
-float d0_at(ivec2 s) {  // colour difference G-R/G-B at R/B site s
-    float hvf = firm(s);
-    return hvf * V(s) + (1.0 - hvf) * H(s);
+float colorDifference(ivec2 site, float weight) {
+    vec2 cd = texelFetch(u_cd2, site, 0).rg;
+    return weight * cd.r + (1.0 - weight) * cd.g;
 }
+
 void main() {
-    load_tile();
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (p.x >= u_size.x || p.y >= u_size.y) return;
-    float ohv = 0.0;
-    if ((p.x & 1) == 1) {
-        // odd column: only the per-pixel green channel is meaningful
-        vec4 ogd = (!isG(p.y, p.x) && inside(p, 8)) ? vec4(Cf(p) + d0_at(p), 0.0, 0.0, 0.0)
-                                                    : vec4(Cf(p), 0.0, 0.0, 0.0);
-        emit_hv(p, ohv);
-        emit_gd(p, ogd);
-        return;
-    }
-    ivec2 s = ivec2(site_x(p), p.y);   // R/B site anchored at this even texel
-    vec4 ogd;
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
+    if (any(greaterThanEqual(p, u_size))) return;
+    ivec2 next = p + ivec2(1, 0);
+    ivec2 s = ivec2(site_x(p), p.y);
+    vec4 gd = vec4(Cf(p), 0.0, 0.0, 0.0);
+    float nextGreen = Cf(next);
+    float weight = 0.0;
     if (inside(s, 8)) {
-        float d0 = d0_at(s);
-        float green = Cf(s) + d0;
-        float d2h = 0.0, d2v = 0.0;
-        if (n2(s) > 0.5) {
-            // neighbouring G values are the cfa samples
-            d2h = sq(green - 0.5 * (Cf(s + ivec2(-1, 0)) + Cf(s + ivec2(1, 0))));
-            d2v = sq(green - 0.5 * (Cf(s + ivec2(0, -1)) + Cf(s + ivec2(0, 1))));
+        weight = firm(s);
+        gd.g = colorDifference(s, weight);
+        float green = Cf(s) + gd.g;
+        if (texelFetch(u_nyq2, p, 0).r > 0.5) {
+            gd.b = sq(green - 0.5 * (Cf(s + ivec2(-1, 0)) + Cf(s + ivec2(1, 0))));
+            gd.a = sq(green - 0.5 * (Cf(s + ivec2(0, -1)) + Cf(s + ivec2(0, 1))));
         }
-        ohv = firm(s);
-        // .r is the green of THIS pixel; site values go to the half-grid channels
-        ogd = (s == p) ? vec4(green, d0, d2h, d2v) : vec4(Cf(p), d0, d2h, d2v);
-    } else {
-        ogd = vec4(Cf(p), 0.0, 0.0, 0.0);
+        if (s.x == p.x) gd.r = green;
+        // Keep the odd pixel's interpolation at its own coordinate. Reusing
+        // green here changes FP16 rounding on some GLSL compilers.
+        else nextGreen = Cf(next) + colorDifference(next, weight);
     }
-    emit_hv(p, ohv);
-    emit_gd(p, ogd);
+    emit_hv(p, weight);
+    emit_hv(next, 0.0);
+    emit_gd(p, gd);
+    emit_gd(next, vec4(nextGreen, 0.0, 0.0, 0.0));
 }

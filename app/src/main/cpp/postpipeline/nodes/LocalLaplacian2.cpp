@@ -13,8 +13,8 @@ struct LocalLaplacian2 {
 
     TUNABLE("LLF", "Detail",
             "Local contrast amplification near the local average; 0 is neutral",
-            -1.0f, 4.0f, 0.05f)
-    float detail = 0.15f;
+            -1.0f, 1.0f, 0.01f)
+    float detail = 0.2f;
 
     TUNABLE("LLF", "Highlights",
             "Slope for details darker than the local average; below 1 compresses",
@@ -43,7 +43,6 @@ struct LocalLaplacian2 {
 #include "coarse_recon.hpp"
 #include "recon_luma.hpp"
 #include "recon_rgb.hpp"
-#include "Bayer.hpp"
 #include "halfConvert.h"
 #include <algorithm>
 #include <cmath>
@@ -52,9 +51,9 @@ namespace photon::post {
 using namespace shaders;
 namespace {
 constexpr int anchors = 24, samples = 512, maxLevels = 12;
-Scalar remapLut(PostState& s, const settings::LocalLaplacian2& t) {
+SampledR16f remapLut(PostState& s, const settings::LocalLaplacian2& t) {
     const float sigma = std::clamp(t.midtone, .001f, 1.f);
-    std::vector<float> values(samples * anchors);
+    std::vector<uint16_t> values(samples * anchors);
     for (int k = 0; k < anchors; ++k) {
         float anchor = (k + .5f) / anchors;
         for (int i = 0; i < samples; ++i) {
@@ -64,12 +63,10 @@ Scalar remapLut(PostState& s, const settings::LocalLaplacian2& t) {
             float v = d > 2 * sigma ? sigma + slope * (d - sigma)
                                     : sigma * 2 * (1 - w) * w + w * w * (sigma + sigma * slope);
             v = anchor + (c > 0 ? v : -v) + t.detail * c * std::exp(-c * c / (2 * sigma * sigma / 3));
-            values[k * samples + i] = esd4d::halfValue(f32ToF16(v));
+            values[k * samples + i] = f32ToF16(v);
         }
     }
-    auto tensor = s.gpu.tensorT(values);
-    s.upload({tensor});
-    return {tensor, {samples, anchors}};
+    return s.uploadLinearR16f(values, {samples, anchors});
 }
 
 template <class Pass, Format F> Scalar down(PostState& s, Plane<F> input) {
@@ -80,7 +77,7 @@ template <class Pass, Format F> Scalar down(PostState& s, Plane<F> input) {
     return out;
 }
 template <class Pass, Format F>
-void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, Scalar lut, Plane<F> out) {
+void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, const SampledR16f& lut, Plane<F> out) {
     auto program = s.passes.useProgram<Pass>();
     program.setVar(Pass::coarseSize, coarse.size);
     program

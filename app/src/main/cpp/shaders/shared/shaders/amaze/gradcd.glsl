@@ -1,8 +1,11 @@
 #import amaze
+#ifdef PHOTON_AMAZE_VULKAN
+#import amaze_mirror
+#endif
 // AMaZE pass 1+2 (fused): horizontal / vertical gradients (C++ lines 368-375)
 // and directional colour differences (C++ lines 449-531).  The gradients are
-// cheap to recompute, so they are evaluated into shared memory for the 12x12
-// region the cd math reads (p +/- 2 of the 8x8 block); their own Cf taps
+// evaluated in shared memory for the output block plus the two-pixel
+// halo read by the colour differences. Their own CFA taps
 // (q +/- 2) exactly fill the staged tile.  The grad texture is still written
 // (hvwt / gcorr consume it later).
 const int HALO = 4;
@@ -29,6 +32,9 @@ void load_tile() {
     ivec2 t0 = T0();
     for (int i = int(gl_LocalInvocationIndex); i < TN; i += LW * LH) {
         ivec2 q = clamp(t0 + ivec2(i % TW, i / TW), ivec2(0), u_size - 1);
+#ifdef PHOTON_AMAZE_VULKAN
+        q = mirroredCfa(q, u_off, u_insize);
+#endif
         s_cfa[i] = texelFetch(u_cfa, q, 0).r;
     }
     memoryBarrierShared();
@@ -39,6 +45,7 @@ void load_tile() {
 // uniform key from the last token of the line
 layout(binding = 0, rgba16f) writeonly uniform highp image2D img_grad;
 layout(binding = 1, rgba16f) writeonly uniform highp image2D img_a;
+// @post-rg16f img_b
 layout(binding = 2, rgba16f) writeonly uniform highp image2D img_b;
 // img_grad: d0, d1, delhvsqsum, cfa (in .a); img_a: vcd, hcd, vcdalt, hcdalt; img_b: dgintv, dginth
 
@@ -59,7 +66,7 @@ void main() {
     for (int i = int(gl_LocalInvocationIndex); i < TN; i += LW * LH) {
         ivec2 q = t0 + ivec2(i % TW, i / TW);
         vec4 g = vec4(0.0);
-        if (q.x >= b0.x - 2 && q.x <= b0.x + 9 && q.y >= b0.y - 2 && q.y <= b0.y + 9) {
+        if (q.x >= b0.x - 2 && q.x <= b0.x + LW + 1 && q.y >= b0.y - 2 && q.y <= b0.y + LH + 1) {
             g = grad_val(q);
         }
         s_grad[i] = g;
@@ -68,8 +75,7 @@ void main() {
     barrier();
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p.x >= u_size.x || p.y >= u_size.y) return;
-    // .a carries the CFA forward at fp16 cost (lossless: the input is fp16),
-    // so the r32f padded CFA texture dies with this pass
+    // Later passes read the CFA from grad.a at the original FP16 checkpoint.
     imageStore(img_grad, p, vec4(s_grad[SIDX(p)].rgb, Cf(p)));
     if (!inside(p, 4)) {
         imageStore(img_a, p, vec4(0.0));

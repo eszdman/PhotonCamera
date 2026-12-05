@@ -9,6 +9,7 @@
 // run unconditionally on every tile (measured: the bbox almost always
 // covered the whole window on real content anyway).
 uniform sampler2D u_cd2;   // vcd', hcd', cddiffsq
+// @post-rg16f u_cdb
 uniform sampler2D u_cdb;   // dgintv, dginth
 uniform sampler2D u_grad;
 
@@ -66,17 +67,16 @@ float nyq_val(ivec2 s) {
 }
 
 void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
+    if (any(greaterThanEqual(p, u_size))) return;
+    ivec2 s = ivec2(site_x(p), p.y);
     float hv = 0.0, val = 0.0;
-    if (p.x < u_size.x && p.y < u_size.y) {
-        if ((p.x & 1) == 0) {
-            ivec2 s = ivec2(site_x(p), p.y);
-            if (inside(s, 6)) {
-                hv = hvwt_val(s);
-                val = nyq_val(s);
-            }
-        }
-        imageStore(img_hvwt, p, vec4(hv));
-        imageStore(img_nyq, p, vec4(val));
+    if (inside(s, 6)) {
+        hv = hvwt_val(s);
+        val = nyq_val(s);
     }
+    imageStore(img_hvwt, p, vec4(hv));
+    imageStore(img_nyq, p, vec4(val));
+    imageStore(img_hvwt, p + ivec2(1, 0), vec4(0.0));
+    imageStore(img_nyq, p + ivec2(1, 0), vec4(0.0));
 }

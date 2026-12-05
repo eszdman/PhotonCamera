@@ -9,9 +9,11 @@ precision highp int;
 precision highp sampler2D;
 precision highp image2D;
 
-// 8x8 = 64 invocations per workgroup: the minimum local work group size
-// guaranteed by every GLES 3.1 implementation (mobile target).
+// The Java GLES dispatcher uses 8x8. Vulkan generates its layout and
+// matching C++ dispatch dimensions in compile_amaze.py.
+#ifndef PHOTON_AMAZE_VULKAN
 layout(local_size_x = 8, local_size_y = 8) in;
+#endif
 
 uniform sampler2D u_cfa; // @post-r32f — R32F, padded CFA in [0, 1]
 uniform ivec2 u_size;         // (W, H) of the padded image, both even
@@ -59,5 +61,5 @@ bool inside(ivec2 p, int m) {
     return p.x >= m && p.y >= m && p.x < u_size.x - m && p.y < u_size.y - m;
 }
 
-const int LW = 8;   // workgroup output block (keep in sync with local_size_*)
-const int LH = 8;
+const int LW = int(gl_WorkGroupSize.x);   // workgroup output block (keep in sync with local_size_*)
+const int LH = int(gl_WorkGroupSize.y);

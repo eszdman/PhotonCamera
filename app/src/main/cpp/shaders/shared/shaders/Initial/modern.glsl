@@ -17,15 +17,15 @@ uniform ivec4 activeSize;
 out vec3 Output;
 
 #define EXPOCURVE 0
-#define NEUTRALPOINT 1.0,1.0,1.0
-#define SATURATION 1.0
-#define CONTRAST 1.0
-#define SHADOWS 0.0
-#define BASECONTRAST 0.0
-#define HIGHLIGHTRANGE 1.0
+uniform vec3 NEUTRALPOINT;
+uniform float SATURATION;
+uniform float CONTRAST;
+uniform float SHADOWS;
+uniform float BASECONTRAST;
+uniform float HIGHLIGHTRANGE;
 #define USE_HSV 0
 #define LOOKUP 0
-#define PI (3.1415926535)
+const float PI = (3.1415926535);
 #define luminocity(x) dot(x.rgb, vec3(0.299, 0.587, 0.114))
 #import coords
 #import interpolation

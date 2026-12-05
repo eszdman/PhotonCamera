@@ -28,7 +28,7 @@ public class CaptureSharpening extends Node {
 
     @Override
     public int halo() {
-        return 5; // capturesharpening 11x11 (SHARPSIZE is a fixed define)
+        return 5; // capturesharpening 11x11 (fixed five-pixel radius)
     }
 
     // True while the active (non-passthrough) branch rendered this shot.
@@ -159,7 +159,7 @@ public class CaptureSharpening extends Node {
     }
 
     /**
-     * Once-per-shot bind: defines, program and program id. Shared by the
+     * Binds the program and its sharpening uniforms once per shot. Shared by the
      * legacy path and the T4 production driver (which binds without drawing;
      * the driver issues draws per band itself).
      */
@@ -170,10 +170,10 @@ public class CaptureSharpening extends Node {
         if (basePipeline.mParameters.isCropped) {
             strength *= ((PostPipeline) basePipeline).upscaleSharpenScale;
         }
-        glProg.setDefine("SHARPSTR",strength);
-        glProg.setDefine("SHARPSIZEKER",size);
-        glProg.setDefine("INSIZE",basePipeline.workSize);
         glProg.useAssetProgram("CaptureSharpening/capturesharpening");
+        glProg.setVar("SHARPSTR", strength);
+        glProg.setVar("SHARPSIZEKER", size);
+        glProg.setVar("INSIZE", basePipeline.workSize);
         tileProgram = glProg.mCurrentProgramActive;
     }
 

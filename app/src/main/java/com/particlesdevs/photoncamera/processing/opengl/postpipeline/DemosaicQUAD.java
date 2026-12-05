@@ -12,10 +12,6 @@ public class DemosaicQUAD extends Node {
     @Override
     public void Compile() {}
     float gradSize = 1.5f;
-    float fuseMin = 0.f;
-    float fuseMax = 1.f;
-    float fuseShift = -0.3f;
-    float fuseMpy = 0.0f;
     @Override
     public int halo() {
         return 8; // 4x4 quad cells + taps; harness-proven
@@ -23,10 +19,6 @@ public class DemosaicQUAD extends Node {
 
     public void Run() {
         gradSize = getTuning("GradSize",gradSize);
-        fuseMin = getTuning("FuseMin",fuseMin);
-        fuseMax = getTuning("FuseMax",fuseMax);
-        fuseShift = getTuning("FuseShift",fuseShift);
-        fuseMpy = getTuning("FuseMpy",fuseMpy);
         GLTexture glTexture;
         glTexture = previousNode.WorkingTexture;
         //Gradients
@@ -40,14 +32,10 @@ public class DemosaicQUAD extends Node {
 
 
         //Green channel
-        glProg.setDefine("GRADSIZE",gradSize);
-        glProg.setDefine("FUSEMIN",fuseMin);
-        glProg.setDefine("FUSEMAX",fuseMax);
-        glProg.setDefine("FUSESHIFT",fuseShift);
-        glProg.setDefine("FUSEMPY",fuseMpy);
-        glProg.setDefine("NOISES",basePipeline.noiseS);
-        glProg.setDefine("NOISEO",basePipeline.noiseO);
         glProg.useAssetProgram("demosaic/demosaicp12quad");
+        glProg.setVar("GRADSIZE", gradSize);
+        glProg.setVar("NOISES", basePipeline.noiseS);
+        glProg.setVar("NOISEO", basePipeline.noiseO);
         glProg.setTexture("RawBuffer",previousNode.WorkingTexture);
         glProg.setTexture("GradBuffer",basePipeline.getMain3());
         glProg.setVar("CfaPattern", basePipeline.mParameters.cfaPattern);

@@ -80,8 +80,9 @@ public class Amaze extends Node {
     }
 
     // fixed-size tile scratch, allocated once in Run() and reused per tile
-    private GLTexture cfa, grad, cdA, cdB, cd2, hvwt, nyqTest, nyq2, hvwt2,
+    private GLTexture cfa, grad, cdA, cdB, cd2, hvwt, nyqTest, nyq2,
             hvwt3, greenD, greenD2, rbpm, pmrbint, greenD3, dgrb01;
+    private Point pairs;
     private Point window;   // padded window size shared by every tile
     private Point inner;    // interior origin in window coords (PAD + BORDER)
     private GLTexture inTex;
@@ -105,6 +106,7 @@ public class Amaze extends Node {
         imgH = inTex.mSize.y;
         window = new Point(TILE + 2 * BORDER + 2 * PAD, TILE + 2 * BORDER + 2 * PAD);
         inner = new Point(PAD + BORDER, PAD + BORDER);
+        pairs = new Point(window.x / 2, window.y);
         WorkingTexture = basePipeline.getMain3();
 
         cfa = alloc(window, 1);
@@ -115,7 +117,6 @@ public class Amaze extends Node {
         hvwt = alloc(window, 1);
         nyqTest = alloc(window, 1);
         nyq2 = alloc(window, 1);
-        hvwt2 = alloc(window, 1);
         hvwt3 = alloc(window, 1);
         greenD = alloc(window, 4);
         greenD2 = alloc(window, 4);
@@ -141,7 +142,6 @@ public class Amaze extends Node {
         hvwt.close();
         nyqTest.close();
         nyq2.close();
-        hvwt2.close();
         hvwt3.close();
         greenD.close();
         greenD2.close();
@@ -251,34 +251,33 @@ public class Amaze extends Node {
         glProg.setTexture("u_grad", grad);
         glProg.setTextureCompute("img_hvwt", hvwt, true);
         glProg.setTextureCompute("img_nyq", nyqTest, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 6: nyquist flag dilate/erode
         glProg.useAssetProgram("amaze/nyq2", true);
         setAmazeUniforms();
         glProg.setTexture("u_nyqtest", nyqTest);
         glProg.setTextureCompute("img_out", nyq2, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 7: area interpolation in nyquist regions
         glProg.useAssetProgram("amaze/area", true);
         setAmazeUniforms();
         glProg.setTexture("u_grad", grad);
         glProg.setTexture("u_nyq2", nyq2);
-        glProg.setTexture("u_hvwt", hvwt);
-        glProg.setTextureCompute("img_out", hvwt2, true);
-        dispatch(window);
+        glProg.setTextureCompute("img_out", hvwt, true);
+        dispatch(pairs);
 
         // pass 8: populate G at R/B sites + hvwt firming
         glProg.useAssetProgram("amaze/green", true);
         setAmazeUniforms();
         glProg.setTexture("u_grad", grad);
-        glProg.setTexture("u_hvwt", hvwt2);
+        glProg.setTexture("u_hvwt", hvwt);
         glProg.setTexture("u_cd2", cd2);
         glProg.setTexture("u_nyq2", nyq2);
         glProg.setTextureCompute("img_gd", greenD, true);
         glProg.setTextureCompute("img_hv", hvwt3, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 8b: nyquist refinement using G curvatures
         glProg.useAssetProgram("amaze/nyqref", true);
@@ -288,14 +287,14 @@ public class Amaze extends Node {
         glProg.setTexture("u_cd2", cd2);
         glProg.setTexture("u_nyq2", nyq2);
         glProg.setTextureCompute("img_out", greenD2, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 9+10 (fused): diagonal gradients + diagonal chroma interpolation
         glProg.useAssetProgram("amaze/rbpm", true);
         setAmazeUniforms();
         glProg.setTexture("u_grad", grad);
         glProg.setTextureCompute("img_out", rbpm, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 11: pmwt firming + R+B interpolation
         glProg.useAssetProgram("amaze/pmrbint", true);
@@ -303,7 +302,7 @@ public class Amaze extends Node {
         glProg.setTexture("u_grad", grad);
         glProg.setTexture("u_rbpm", rbpm);
         glProg.setTextureCompute("img_out", pmrbint, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 12: G via R+B + Dgrb split
         glProg.useAssetProgram("amaze/gcorr", true);
@@ -313,14 +312,14 @@ public class Amaze extends Node {
         glProg.setTexture("u_hvwt", hvwt3);
         glProg.setTexture("u_grad", grad);
         glProg.setTextureCompute("img_out", greenD3, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 14: fancy chroma smoothing
         glProg.useAssetProgram("amaze/chroma", true);
         setAmazeUniforms();
         glProg.setTexture("u_gd3", greenD3);
         glProg.setTextureCompute("img_out", dgrb01, true);
-        dispatch(window);
+        dispatch(pairs);
 
         // pass 15: final RGB assembly; folds the tile skirt crop, stores the
         // interior at (ox, oy) in the full-size output

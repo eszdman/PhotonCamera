@@ -3,7 +3,7 @@ precision highp float;
 // steering. A tap must match BOTH the raw center (strict -> keeps edges
 // sharp) and the self-guided reference (stable -> no tap-selection flips);
 // the two robust weights are multiplied. Optional tone-aware shadow sigma
-// (TONEAWARE / TONESTRENGTH defines).
+// (TONESTRENGTH uniform).
 // Requires GradBuffer (gx, gy) in .rg.
 precision highp sampler2D;
 uniform sampler2D InputBuffer;
@@ -16,24 +16,14 @@ uniform float noiseS;
 uniform float noiseO;
 out vec4 Output;
 
-#define SIGMA 10.0
-#define BSIGMA 0.1
-#define KERNELSIZE 3.5
+uniform float KERNELSIZE;
 uniform int kernelRadius;
-#define TRANSPOSE 1
-#define INSIZE 1,1
-#define NRcancell (0.90)
-#define NRshift (+0.6)
-#define maxNR (7.)
-#define minNR (0.2)
-#define NOISES 0.0
-#define NOISEO 0.0
-#define INTENSE 1.0
-#define MOIRE 1.0
-#define LUMA 0.0
-#define TONEAWARE 0
-#define TONESTRENGTH 1.0
-#define PI 3.1415926535897932384626433832795
+uniform float NOISES;
+uniform float NOISEO;
+uniform float MOIRE;
+uniform float LUMA;
+uniform float TONESTRENGTH;
+const float PI = 3.1415926535897932384626433832795;
 
 float normpdf(in float x, in float sigma)
 {
@@ -106,10 +96,7 @@ void main() {
     float nfRaw = max(max(cavg.r, max(cavg.g, cavg.b)), 0.0001);
     float xC = clamp(NOISEO/max(NOISES,0.000000001), 0.0001, 0.02);
     float deepFade = 1.0 - smoothstep(0.25*xC, 2.0*xC, nfRaw);
-    float toneBoost = 1.0;
-#if TONEAWARE == 1
-    toneBoost = 1.0 + (min(1.0/nfRaw, 144.0) - 1.0) * deepFade * TONESTRENGTH;
-#endif
+    float toneBoost = 1.0 + (min(1.0/nfRaw, 144.0) - 1.0) * deepFade * TONESTRENGTH;
     float sigY = max((NOISES*noisefactor + NOISEO) * toneBoost, 0.0000001);
     vec3 chromaDiff = (abs(cavg-cinX)+abs(cavg-cinY)+abs(cavg-cinXY)+abs(cavg-cin))/4.0;
     //chromaDiff *= (length(chromaDiff)/(length(chromaDiff)+sigY*64.0));

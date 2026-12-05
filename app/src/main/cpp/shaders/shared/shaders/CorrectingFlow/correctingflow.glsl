@@ -4,15 +4,14 @@ uniform sampler2D InputBuffer;
 // Tiled rendering origin (output coords of this tile's row 0). (0,0) on the
 // legacy path: identical.
 uniform ivec2 u_tileOrigin;
-#define SIZE 0,0
 out vec3 Output;
-#define C 0.5,0.5
-#define RC 0.0,0.0
-#define GC 0.0,0.0
-#define BC 0.0,0.0
+uniform vec2 C;
+uniform vec2 RC;
+uniform vec2 GC;
+uniform vec2 BC;
 void main() {
     ivec2 xy = ivec2(gl_FragCoord.xy);
-    vec2 uv = (gl_FragCoord.xy + vec2(u_tileOrigin))/vec2(SIZE);
+    vec2 uv = (gl_FragCoord.xy + vec2(u_tileOrigin))/vec2(textureSize(InputBuffer, 0));
     vec2 center = (uv-vec2(C))*abs((uv-vec2(C)));
     vec2 dxyR = center*vec2(RC);
     vec2 dxyG = center*vec2(GC);
@@ -23,13 +22,13 @@ void main() {
 
 
     /*
-    vec4 flowRG = texture(CorrectingFlowRG,vec2(xy.x,xy.y)/vec2(SIZE));
-    //flowRG*=vec2(SIZE)/4.0;
+    vec4 flowRG = texture(CorrectingFlowRG,vec2(xy.x,xy.y)/vec2(textureSize(InputBuffer, 0)));
+    //flowRG*=vec2(textureSize(InputBuffer, 0))/4.0;
     vec2 flowB = flowRG.rg;
-    //vec2 flowB = texture(CorrectingFlowB, vec2(xy.x,xy.y)/vec2(SIZE)).xy;
-    //flowB*=vec2(SIZE)/4.0;
-    flowRG*=vec2(SIZE).x/4.0;
-    flowB*=vec2(SIZE).x/4.0;
+    //vec2 flowB = texture(CorrectingFlowB, vec2(xy.x,xy.y)/vec2(textureSize(InputBuffer, 0))).xy;
+    //flowB*=vec2(textureSize(InputBuffer, 0))/4.0;
+    flowRG*=vec2(textureSize(InputBuffer, 0)).x/4.0;
+    flowB*=vec2(textureSize(InputBuffer, 0)).x/4.0;
     float Rc = texelFetch(InputBuffer, (xy+ivec2(flowRG.xy)), 0).r;
     float Gc = texelFetch(InputBuffer, (xy+ivec2(flowRG.ba)), 0).g;
     float Bc = texelFetch(InputBuffer, (xy+ivec2(flowB)), 0).b;*/

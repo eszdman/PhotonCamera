@@ -27,5 +27,14 @@ if bindings != list(range(len(bindings))) or re.search(r'OpDecorate %\w+ Descrip
     raise ValueError(f"{module}: descriptor set or binding layout differs from the host")
 storage_params = 'false' if block == 'Tile' else f'photon::post::shaders::{shader}::parameterBuffer'
 lines.append(f'static_assert(photon::post::shaders::{shader}::count + {storage_params} == {len(bindings)}, "{shader} descriptors");')
+# Combined samplers use UniformConstant pointers to OpTypeSampledImage.
+sampled_types = set(re.findall(r'(%\w+) = OpTypeSampledImage ', assembly))
+sampled_ptrs = {ptr for ptr, pointee in re.findall(r'(%\w+) = OpTypePointer UniformConstant (%\w+)', assembly)
+                if pointee in sampled_types}
+sampled_vars = {var for var, ptr in re.findall(r'(%\w+) = OpVariable (%\w+) UniformConstant', assembly)
+                if ptr in sampled_ptrs}
+sampled_mask = sum(1 << int(slot) for var, slot in re.findall(r'OpDecorate (%\w+) Binding (\d+)', assembly)
+                   if var in sampled_vars)
+lines.append(f'static_assert(photon::post::shaders::{shader}::sampledMask == {sampled_mask}, "{shader} samplers");')
 with Path(header).open('a') as out:
     out.write('\n'+'\n'.join(lines)+'\n')

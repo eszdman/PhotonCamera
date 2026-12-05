@@ -2,26 +2,25 @@
 // AMaZE pass 14: fancy chroma smoothing (C++ lines 1426-1435)
 uniform sampler2D u_gd3;   // rgbgreen'', D0, D1
 
-const int HALO = 4;
-const int TW = LW + 2 * HALO;
-const int TH = LH + 2 * HALO;
-const int TN = TW * TH;
-
-ivec2 T0() { return ivec2(gl_WorkGroupID.xy * uvec2(LW, LH)) - HALO; }
-int SIDX(ivec2 q) { ivec2 l = q - T0(); return l.y * TW + l.x; }
-int SIDX_H(ivec2 q) { ivec2 l = ivec2(q.x & ~1, q.y) - T0(); return l.y * TW + l.x; }
-
-shared vec4 s_gd3[TN];
-float D0(ivec2 q) { return s_gd3[SIDX_H(q)].g; }
-float D1(ivec2 q) { return s_gd3[SIDX_H(q)].b; }
+// Chroma differences live in even columns. One invocation covers one
+// Bayer pair; only its red/blue site needs the diagonal interpolation.
+const int TW = LW + 4;
+const int TH = LH + 8;
+shared vec2 differences[TW * TH];
+ivec2 tileOrigin() { return ivec2(gl_WorkGroupID.xy) * ivec2(LW, LH) - ivec2(2, 4); }
+int indexOf(ivec2 q) {
+    ivec2 local = ivec2(q.x >> 1, q.y) - tileOrigin();
+    return local.y * TW + local.x;
+}
+float D0(ivec2 q) { return differences[indexOf(q)].x; }
+float D1(ivec2 q) { return differences[indexOf(q)].y; }
 
 void load_tile() {
-    ivec2 t0 = T0();
-    for (int i = int(gl_LocalInvocationIndex); i < TN; i += LW * LH) {
-        ivec2 q = clamp(t0 + ivec2(i % TW, i / TW), ivec2(0), u_size - 1);
-        s_gd3[i] = texelFetch(u_gd3, q, 0);
+    for (int i = int(gl_LocalInvocationIndex); i < TW * TH; i += LW * LH) {
+        ivec2 cell = tileOrigin() + ivec2(i % TW, i / TW);
+        ivec2 q = clamp(ivec2(2 * cell.x, cell.y), ivec2(0), u_size - 1);
+        differences[i] = texelFetch(u_gd3, q, 0).gb;
     }
-    memoryBarrierShared();
     barrier();
 }
 
@@ -29,11 +28,12 @@ layout(binding = 0, rgba16f) writeonly uniform highp image2D img_out;
 void emit(ivec2 p, vec4 v) { imageStore(img_out, p, v); }
 void main() {
     load_tile();
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
     if (p.x >= u_size.x || p.y >= u_size.y) return;
-    vec4 base = s_gd3[SIDX(p)];
+    ivec2 next = p + ivec2(1, 0);
+    emit(next, vec4(texelFetch(u_gd3, next, 0).gbr, 0.0));
+    vec4 base = texelFetch(u_gd3, p, 0);
     vec4 o = vec4(base.g, base.b, base.r, 0.0);
-    if ((p.x & 1) == 1) { emit(p, o); return; }
     ivec2 s = ivec2(site_x(p), p.y);
     if (!inside(s, 14)) { emit(p, o); return; }
     bool cb = FC(s.y, s.x) == 2;   // c = 0 at B sites (smooth D0), c = 1 at R sites (smooth D1)

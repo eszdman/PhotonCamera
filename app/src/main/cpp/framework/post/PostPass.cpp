@@ -8,16 +8,43 @@
 CMRC_DECLARE(post);
 
 namespace photon::post {
-std::vector<uint32_t> shaderWords(const char* shader) {
-    const auto file = cmrc::post::get_filesystem().open(std::string(shader) + ".spv");
+HalfStorage postStorage(const kp::Manager& gpu, std::initializer_list<Size> extents) {
+#if !defined(PHOTON_POST_FORCE_BUFFERS)
+    if (gpu.supportsHalfImages()) {
+        const auto limit = gpu.getDeviceProperties().limits.maxImageDimension2D;
+        const auto fits = [limit](Size extent) { return extent.x <= int64_t(limit) && extent.y <= int64_t(limit); };
+        if (std::all_of(extents.begin(), extents.end(), fits)) return HalfStorage::image;
+    }
+#endif
+    return gpu.supportsHalfTexelBuffers() ? HalfStorage::texelBuffer : HalfStorage::packedBuffer;
+}
+
+HalfTexels postDescriptors(HalfStorage storage, const HalfTexels& texels) {
+    HalfTexels result;
+    if (storage == HalfStorage::packedBuffer) return result;
+    for (auto binding : texels) {
+        using Type = vk::DescriptorType;
+        if (storage == HalfStorage::image) {
+            if (binding.type == Type::eUniformTexelBuffer) binding.type = Type::eCombinedImageSampler;
+            if (binding.type == Type::eStorageTexelBuffer) binding.type = Type::eStorageImage;
+        } else if (binding.type == Type::eStorageImage || binding.type == Type::eCombinedImageSampler) {
+            continue;
+        }
+        result.push_back(binding);
+    }
+    return result;
+}
+
+std::vector<uint32_t> shaderWords(HalfStorage storage, const char* shader) {
+    const auto suffix = storage == HalfStorage::image ? ".spv.image" : storage == HalfStorage::texelBuffer ? ".spv.fp16" : ".spv";
+    const auto file = cmrc::post::get_filesystem().open(std::string(shader) + suffix);
     std::vector<uint32_t> words(file.size() / sizeof(uint32_t));
     std::memcpy(words.data(), file.begin(), file.size());
     return words;
 }
 
-void TilePasses::prepare(const char* shader, Size extent, Resources buffers) {
-    const auto groups = esd4d::ImageWorkgroup{}.groups(extent.x, extent.y);
-    auto algorithm = gpu_.algorithm<float, Tile>(buffers, shaderWords(shader), groups, {}, {Tile{}});
+void TilePasses::prepare(const char* shader, const kp::Workgroup& groups, Resources buffers, const HalfTexels& texels) {
+    auto algorithm = postAlgorithm(gpu_, buffers, shaderWords(storage_, shader), groups, std::vector{Tile{}}, texels, storage_);
     passes_.push_back({std::move(buffers), std::move(algorithm)});
 }
 

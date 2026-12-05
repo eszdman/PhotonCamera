@@ -11,10 +11,7 @@ uniform vec3 whitePoint;
 uniform int CfaPattern;
 uniform int MinimalInd;
 uniform int yOffset;
-#define BLR (0.0)
-#define BLG (0.0)
-#define BLB (0.0)
-#define QUAD 0
+uniform int QuadBayer;
 #define RGBLAYOUT 0
 #define TESTPATTERN 0
 // smooth test pattern selector when TESTPATTERN == 1
@@ -26,15 +23,14 @@ uniform int yOffset;
 //   3 = radial hue sweep / cone (hue from angle, luminance from radius, clipped rim)
 #define TP 2
 // white component mixed into each hue [0..1]; 1/3 is the min that reaches white at l=3
-#define WHITE 0.7
-#define OFFSET 0,0
-#define USEGAIN 1
+const float WHITE = 0.7;
+uniform ivec2 OFFSET;
 // inpaint-opposed highlight reconstruction (port of darktable's
 // _process_opposed): clipped photosites are inpainted from their opposed
 // colours; Chrominance is the global per-channel offset measured on the
 // unclipped ring around clipped areas (see OpposedChroma.java)
-#define HLRECON 0
-#define HLCLIP 0.987
+uniform int ReconstructHighlights;
+uniform float HLCLIP;
 #import interpolation
 
 vec3 hue2rgb(float h) {
@@ -53,13 +49,12 @@ out vec3 Output;
 out float Output;
 #endif
 
-#if HLRECON == 1
 uniform vec3 Chrominance;
 
 // channel (0=R,1=G,2=B) of the raw photosite p, same anchoring as main()
 int hlFcol(ivec2 p) {
     ivec2 ph = ivec2(CfaPattern % 2, CfaPattern / 2);
-    ivec2 f = (QUAD == 1) ? (((p - ph * 2) / 2) & 1) : ((p - ph) & 1);
+    ivec2 f = (QuadBayer == 1) ? (((p - ph * 2) / 2) & 1) : ((p - ph) & 1);
     return (f.x + f.y == 1) ? 1 : (f.x == 0 ? 0 : 2);
 }
 
@@ -104,35 +99,29 @@ float hlRefavg(ivec2 p, int c) {
     float opp = c == 0 ? 0.5 * (m1 + m2) : (c == 1 ? 0.5 * (m0 + m2) : 0.5 * (m0 + m1));
     return opp * opp * opp;
 }
-#endif
 
 
 void main() {
     ivec2 xy = ivec2(gl_FragCoord.xy) + ivec2(0, yOffset) - ivec2(OFFSET);
     ivec2 fact = (xy)%2;
     xy+=ivec2(CfaPattern%2,CfaPattern/2);
-    #if QUAD == 1
+    if (QuadBayer == 1) {
         fact = (xy/2)%2;
         xy+=ivec2(CfaPattern%2,CfaPattern/2)*2;
-    #endif
+    }
     float balance;
-    #if USEGAIN == 1
     vec4 gains;
     // GainMap has already been resampled to this RAW buffer's crop.
     gains = texture(GainMap, vec2(xy)*vec2(RawInvSize));
     gains.rgb = vec3(gains.r,(gains.g+gains.b)/2.0,gains.a);
     // Prevent division by zero
     gains.rgb /= max(dot(gains.rgb,vec3(1.0/3.0)), 1e-4);
-    #else
-    vec3 gains = vec3(1.0);
-    #endif
     //gains.rgb = vec3(1.f);
     vec3 level = vec3(blackLevel.r,(blackLevel.g+blackLevel.b)/2.0,blackLevel.a);
     #if RGBLAYOUT == 1
     vec3 hlRGB = texelFetch(InputBuffer, (xy), 0).rgb;
     hlRGB = (hlRGB - level.rgb)/(vec3(1.0)-level.rgb);
-    #if HLRECON == 1
-    {
+    if (ReconstructHighlights != 0) {
         vec3 u = max(hlRGB, vec3(0.0));
         // Safeguard pow() base against negative or zero values
         vec3 roots = mix(vec3(0.0), pow(max(u, vec3(1e-6)), vec3(1.0/3.0)), step(vec3(1e-6), u));
@@ -140,7 +129,6 @@ void main() {
         vec3 rec = max(u, opp*opp*opp + Chrominance);
         hlRGB = mix(u, rec, step(vec3(HLCLIP), u));
     }
-    #endif
     Output = gains.rgb*hlRGB;
     #else
     vec3 col = vec3(0.0);
@@ -171,17 +159,14 @@ void main() {
     float denom = max(1.0 - levelC, 1e-4);
     float hlVal = (Output - levelC)/denom/balance;
     
-    #if HLRECON == 1
-    if (hlVal >= HLCLIP) {
+    if (ReconstructHighlights != 0 && hlVal >= HLCLIP) {
         // inpaint the clipped photosite from its opposed colours; the value
         // stays scene-referred and may exceed 1.0 instead of clipping
         
         // Prevent dynamic vector indexing issues on some mobile drivers
         float chromaC = (ci == 0) ? Chrominance.r : ((ci == 1) ? Chrominance.g : Chrominance.b);
         Output = gainC * max(hlVal, hlRefavg(xy, ci) + chromaC);
-    } else
-    #endif
-    {
+    } else {
         Output = clamp(gainC * hlVal, 0.0, 1.0);
     }
     #endif
@@ -214,6 +199,10 @@ void main() {
             l = min(length(c-vec2(0.5))*2.2, 3.0);
             col2 = base*l;
         #endif
+        #if RGBLAYOUT == 1
+        Output = col2;
+        #else
         Output = length(col*col2)*balance;
+        #endif
     #endif
 }

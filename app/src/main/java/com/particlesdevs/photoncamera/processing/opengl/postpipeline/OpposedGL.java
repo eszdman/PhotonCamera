@@ -39,13 +39,13 @@ final class OpposedGL {
     }
 
     /**
-     * @param raw         the merged raw texture (normalized fp16, 1 or 3 channels) Bayer2Float samples
+     * @param raw         the merged raw texture (normalized fp16, single channel) Bayer2Float samples
      * @param blackLevel  per-CFA-position black level in the input's normalized domain (zeros)
-     * @param whitePoint  camera neutral point (unused for rgbLayout)
+     * @param whitePoint  camera neutral point
      * @param clip        clip point in white-balanced normalized space, incl. {@link #CLIP_MAGIC}
      * @return null when no photosite is clipped, otherwise the vec3 uniform for tofloat.glsl
      */
-    static float[] compute(GLProg prog, GLTexture raw, Point size, int cfaPattern, boolean rgbLayout,
+    static float[] compute(GLProg prog, GLTexture raw, Point size, int cfaPattern,
                            float whiteLevel, float[] blackLevel, float[] whitePoint, float clip) {
         final int mw = size.x / 3, mh = size.y / 3;
         if (size.x < 16 || size.y < 16 || mw < 8 || mh < 8 || whiteLevel <= 0.f) return null;
@@ -55,7 +55,7 @@ final class OpposedGL {
                 (blackLevel[1] + blackLevel[2]) * 0.5f / whiteLevel,
                 blackLevel[3] / whiteLevel};
         float[] wp = {1.f, 1.f, 1.f};
-        if (!rgbLayout && whitePoint != null) {
+        if (whitePoint != null) {
             for (int c = 0; c < 3; c++) wp[c] = whitePoint[c] > 0.f ? whitePoint[c] : 1.f;
         }
         float[] clipThr = new float[3];
@@ -73,14 +73,13 @@ final class OpposedGL {
         try {
             // pass 1: per-cell clip mask + clipped-cell count
             prog.setLayout(8, 8, 1);
-            prog.setDefine("QUAD", cfaPattern == -2);
-            prog.setDefine("RGBLAYOUT", rgbLayout);
             prog.useAssetProgram("Bayer2Float/opposedmask", true);
             prog.setTexture("u_raw", raw);
             prog.setVar("u_size", size.x, size.y);
             prog.setVar("u_msize", mw, mh);
             prog.setVar("u_level", lvl);
             prog.setVar("u_clipthr", clipThr);
+            prog.setVar("QuadBayer", cfaPattern == -2 ? 1 : 0);
             prog.setVar("CfaPattern", cfaPattern);
             prog.setBufferCompute("MaskOut", maskA);
             prog.setBufferCompute("ClipCount", counter);
@@ -100,8 +99,6 @@ final class OpposedGL {
 
             // pass 3: accumulate (value - refavg) per row
             prog.setLayout(64, 1, 1);
-            prog.setDefine("QUAD", cfaPattern == -2);   // useProgram clears the define list per program
-            prog.setDefine("RGBLAYOUT", rgbLayout);
             prog.useAssetProgram("Bayer2Float/opposedaccum", true);
             prog.setTexture("u_raw", raw);
             prog.setVar("u_size", size.x, size.y);
@@ -110,6 +107,7 @@ final class OpposedGL {
             prog.setVar("u_whitepoint", wp);
             prog.setVar("u_loclip", loClip);
             prog.setVar("u_clip", clip);
+            prog.setVar("QuadBayer", cfaPattern == -2 ? 1 : 0);
             prog.setVar("CfaPattern", cfaPattern);
             prog.setBufferCompute("Mask", maskB);
             prog.setBufferCompute("RowSums", rows);
