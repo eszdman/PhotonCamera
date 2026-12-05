@@ -1,5 +1,6 @@
 package com.particlesdevs.photoncamera.processing.processor;
 
+import com.particlesdevs.photoncamera.processing.encoder.NativeJpeg;
 import android.graphics.Bitmap;
 import com.particlesdevs.photoncamera.BuildConfig;
 import android.graphics.Point;
@@ -111,6 +112,12 @@ public class HdrxProcessor extends ProcessorBase {
     }
 
     private void ApplyHdrX() {
+        try (NativeJpeg jpeg = new NativeJpeg()) {
+            ApplyHdrX(jpeg);
+        }
+    }
+
+    private void ApplyHdrX(NativeJpeg jpeg) {
         callback.onStarted();
         processingEventsListener.onProcessingStarted("HDRX");
         long processingStartMs = SystemClock.elapsedRealtime();
@@ -433,6 +440,7 @@ public class HdrxProcessor extends ProcessorBase {
         }
         Bitmap img;
         PostPipeline pipeline = null;
+        long postSetupNs, renderNs, gainMapNs = 0, overlayNs = 0;
         try {
             if (ImageFormatConfig.savesRaw(saveMode) && alignAlgorithm != 2) {
                 // DNG carries uint16 raw counts: re-encode the fp16 merge back to
@@ -459,6 +467,8 @@ public class HdrxProcessor extends ProcessorBase {
             // PostPipeline consumes normalized fp16 raw (Bayer2Float uploads a
             // FLOAT_16 texture). The single-frame path skips ESD4D, so its raw
             // uint16 buffer is normalized here with the sensor levels.
+            // Startup owns Vulkan compilation. Keep its wait outside the post-processing metric.
+            PhotonCamera.awaitVulkanPipelines();
             long renderStartNs = SystemClock.elapsedRealtimeNanos();
             if (!outputF16) {
                 ByteBuffer f16 = Allocator.createF16(output, width, height,
@@ -485,8 +495,11 @@ public class HdrxProcessor extends ProcessorBase {
                 esd4d.kernelsMapBase = null;
             }
 
-            img = pipeline.Run(output, processingParameters);
-            processingParameters.postProcessingTimeNs = SystemClock.elapsedRealtimeNanos() - renderStartNs;
+            long renderCallStartNs = SystemClock.elapsedRealtimeNanos();
+            postSetupNs = renderCallStartNs - renderStartNs;
+            img = pipeline.runCapture(output, processingParameters, useHeic ? null : jpeg);
+            renderNs = SystemClock.elapsedRealtimeNanos() - renderCallStartNs;
+            processingParameters.postProcessingTimeNs = postSetupNs + renderNs;
             Allocator.logStage(TAG, "post-render");
             Allocator.logProc(TAG, "post-render");
         } finally {
@@ -508,14 +521,15 @@ public class HdrxProcessor extends ProcessorBase {
         System.gc();
 
         PostPipeline.GainMapRaw gm = null;
-        if (PhotonCamera.getSettings().ultraHdr) {
+        if (!jpeg.isReady() && PhotonCamera.getSettings().ultraHdr) {
             long gainMapStartNs = SystemClock.elapsedRealtimeNanos();
             try {
                 gm = pipeline.RunHDRGainMap(processingParameters, img, GainMapComputer.SCALE);
             } catch (Exception e) {
                 Log.e(TAG, "Ultra HDR gain-map pass failed, falling back to SDR JPEG", e);
             } finally {
-                processingParameters.postProcessingTimeNs += SystemClock.elapsedRealtimeNanos() - gainMapStartNs;
+                gainMapNs = SystemClock.elapsedRealtimeNanos() - gainMapStartNs;
+                processingParameters.postProcessingTimeNs += gainMapNs;
             }
         }
         Allocator.logStage(TAG, "post-gainmap");
@@ -523,13 +537,18 @@ public class HdrxProcessor extends ProcessorBase {
         if (!pipeline.debugData.isEmpty()) {
             long overlayStartNs = SystemClock.elapsedRealtimeNanos();
             img = overlay(img, pipeline.debugData.toArray(new Bitmap[0]));
-            processingParameters.postProcessingTimeNs += SystemClock.elapsedRealtimeNanos() - overlayStartNs;
+            overlayNs = SystemClock.elapsedRealtimeNanos() - overlayStartNs;
+            processingParameters.postProcessingTimeNs += overlayNs;
         }
+        processingParameters.postPhases = String.format(java.util.Locale.US,
+                "setup=%.1f render=%.1f gainMap=%.1f overlay=%.1f",
+                postSetupNs / 1e6, renderNs / 1e6, gainMapNs / 1e6, overlayNs / 1e6);
+        Log.d("CaptureTiming", "Post wall ms " + processingParameters.postPhases);
         if (PhotonCamera.DEBUG) {
             processingParameters.peakVramMB = GLTexture.getPeakVramMB();
             processingParameters.peakMemoryMB = Allocator.getPeakMemoryMB();
         }
-        exifData.IMAGE_DESCRIPTION = processingParameters.toString();
+        exifData.setRenderedProcessing(processingParameters, useHeic);
         if (PhotonCamera.DEBUG) {
             Log.d(TAG, processingParameters.processingTimeDescription()
                     + " PeakVram=" + processingParameters.peakVramMB
@@ -544,7 +563,7 @@ public class HdrxProcessor extends ProcessorBase {
         imageFile = Paths.get(imageFile.toAbsolutePath()
                 + (useHeic ? ".heic" : ".jpg"));
         StillEncoder.Result still = StillEncoder.encodeStill(
-                imageFile, img, gm, exifData, useHeic);
+                imageFile, img, gm, exifData, useHeic, jpeg);
         boolean imageSaved = still.saved;
         imageFile = still.file;
 

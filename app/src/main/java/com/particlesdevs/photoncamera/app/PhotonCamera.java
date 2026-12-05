@@ -47,6 +47,7 @@ import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.util.SimpleStorageHelper;
 import com.particlesdevs.photoncamera.util.ObjectLoader;
 import com.particlesdevs.photoncamera.util.log.ActivityLifecycleMonitor;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -237,6 +238,13 @@ public class PhotonCamera extends Application {
     }
     private static native int prepareVulkanPipelines(String cacheDirectory);
     private static native boolean prepareBurstKernelNet(int rawWidth, int rawHeight, int cfa);
+    private final CompletableFuture<Boolean> vulkanPipelinesReady = new CompletableFuture<>();
+
+    /** Called from processing workers before the first native post render. */
+    public static boolean awaitVulkanPipelines() {
+        return BuildConfig.BUILD_ESD4D && sPhotonCamera.vulkanPipelinesReady.join();
+    }
+
     private boolean burstKernelPrepared; // Accessed on executorService.
 
     public void warmBurstKernelNet(int width, int height, int cfa) {
@@ -265,13 +273,18 @@ public class PhotonCamera extends Application {
         SimpleStorageHelper.init(this);
         if (BuildConfig.BUILD_ESD4D) {
             executorService.execute(() -> {
+                boolean ready = false;
                 try {
                     System.loadLibrary("ncnnMl");
                     long start = System.nanoTime();
                     int prepared = prepareVulkanPipelines(getCacheDir().getAbsolutePath());
-                    Log.d("PhotonCamera", "Prepared " + prepared + " Vulkan merge/post pipelines");
-                } catch (RuntimeException | UnsatisfiedLinkError e) {
+                    Log.d("PhotonCamera", "Prepared " + prepared + " Vulkan merge/post pipelines in "
+                            + (System.nanoTime() - start) / 1_000_000 + " ms");
+                    ready = true;
+                } catch (RuntimeException | LinkageError e) {
                     android.util.Log.w("PhotonCamera", "Vulkan pipeline warm-up unavailable", e);
+                } finally {
+                    vulkanPipelinesReady.complete(ready);
                 }
             });
         }

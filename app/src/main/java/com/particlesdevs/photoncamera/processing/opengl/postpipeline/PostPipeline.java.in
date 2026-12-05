@@ -1,5 +1,6 @@
 package com.particlesdevs.photoncamera.processing.opengl.postpipeline;
 
+import com.particlesdevs.photoncamera.processing.encoder.NativeJpeg;
 import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.opengl.GLES30;
@@ -177,7 +178,6 @@ public class PostPipeline extends GLBasePipeline {
     // mid-pipeline (the same pixels runAll would stream into afterwards).
     Bitmap sinkBitmap = null;
 
-    public float kernelSigma;
     public boolean singleSensorFrame;
 
     void computeNoise(Parameters parameters) {
@@ -272,6 +272,47 @@ public class PostPipeline extends GLBasePipeline {
         } finally {
             second.recycle();
         }
+    }
+
+    public float kernelSigma;
+    private GainMapRaw nativeGain;
+
+    /** Live capture entry point. The GLES Run method also serves the replay oracle. */
+    public Bitmap runCapture(ByteBuffer input, Parameters parameters) {
+        return runCapture(input, parameters, null);
+    }
+
+    /** A ready JPEG owns the native pixels. Other capture paths return a Bitmap. */
+    public Bitmap runCapture(ByteBuffer input, Parameters parameters, NativeJpeg jpeg) {
+        nativeGain = null;
+        stackFrameReleased = false;
+        if (PhotonCamera.awaitVulkanPipelines()) {
+            long prepareStart = android.os.SystemClock.elapsedRealtimeNanos();
+            mSettings = PhotonCamera.getSettings();
+            computeNoise(parameters);
+            boolean zoomed = PhotonCamera.getCaptureController() != null
+                    && PhotonCamera.getCaptureController().zoomController.isZoomed();
+            try {
+                NativePost shot = new NativePost(this, parameters, mSettings.aspect169 && !zoomed);
+                long prepareNs = android.os.SystemClock.elapsedRealtimeNanos() - prepareStart;
+                Bitmap[] result = shot.run(input, kernelParams, GainMapComputer.SCALE,
+                        android.os.Build.VERSION.SDK_INT >= 30 && debugData.isEmpty() ? jpeg : null);
+                parameters.postStages = String.format(java.util.Locale.US, " javaMetadata=%.1f loadAssets=%.1f",
+                        prepareNs / 1e6, shot.prepareAssetsNs / 1e6) + shot.wallStages;
+                parameters.postGpuStages = shot.gpuStages;
+                Log.d("CaptureTiming", "Vulkan post wall ms" + parameters.postStages);
+                if (!shot.gpuStages.isEmpty()) Log.d("CaptureTiming", "Vulkan post GPU ms" + shot.gpuStages);
+                if (result[1] != null) {
+                    Bitmap gain = result[1];
+                    nativeGain = new GainMapRaw(gain, gain.getWidth(), gain.getHeight(), GainMapComputer.SCALE);
+                }
+                return result[0];
+            } catch (RuntimeException | LinkageError e) {
+                if (jpeg != null) jpeg.close();
+                Log.w("PostPipeline", "C++ post render unavailable, using GLES for this capture: " + e);
+            }
+        }
+        return Run(input, parameters);
     }
 
     public Bitmap Run(ByteBuffer inBuffer, Parameters parameters) {
@@ -613,6 +654,12 @@ public class PostPipeline extends GLBasePipeline {
      * @return the encoded RGBA8 gain map plus its dimensions and scale
      */
     public GainMapRaw RunHDRGainMap(Parameters parameters, Bitmap sdr, float scale) {
+        if (nativeGain != null) {
+            GainMapRaw gain = nativeGain;
+            if (gain.scale != scale) throw new IllegalArgumentException("Native gain-map encoding scale differs");
+            nativeGain = null;
+            return gain;
+        }
         if ((demosaicLinear == null || demosaicLinearSize == null) && sceneLumaCPU == null) {
             throw new IllegalStateException("Linear buffer missing; Run() must complete first with ultraHdr enabled");
         }
@@ -1306,6 +1353,10 @@ public class PostPipeline extends GLBasePipeline {
 
     @Override
     public void close() {
+        if (nativeGain != null) {
+            nativeGain.bitmap.recycle();
+            nativeGain = null;
+        }
         // Safety net for paths where the gain-map pass never ran.
         releaseDemosaicLinear();
         // Safety net for the KernelNet params ferry: UpscaleCrop frees it on

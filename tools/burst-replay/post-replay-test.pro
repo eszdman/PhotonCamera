@@ -1,0 +1,32 @@
+# Optional TestNG integrations are absent from the isolated replay test APK.
+-dontwarn com.google.inject.Guice
+-dontwarn com.google.inject.Injector
+-dontwarn com.google.inject.Module
+-dontwarn com.google.inject.Stage
+-dontwarn java.beans.BeanInfo
+-dontwarn java.beans.IntrospectionException
+-dontwarn java.beans.Introspector
+-dontwarn java.beans.PropertyDescriptor
+-dontwarn javax.annotation.Nonnull
+-dontwarn javax.annotation.Nullable
+-dontwarn javax.script.ScriptContext
+-dontwarn javax.script.ScriptEngine
+-dontwarn javax.script.ScriptEngineFactory
+-dontwarn javax.script.ScriptException
+-dontwarn org.yaml.snakeyaml.LoaderOptions
+-dontwarn org.yaml.snakeyaml.TypeDescription
+-dontwarn org.yaml.snakeyaml.Yaml
+-dontwarn org.yaml.snakeyaml.constructor.BaseConstructor
+-dontwarn org.yaml.snakeyaml.constructor.Constructor$ConstructMapping
+-dontwarn org.yaml.snakeyaml.constructor.Constructor$ConstructScalar
+-dontwarn org.yaml.snakeyaml.constructor.Constructor
+-dontwarn org.yaml.snakeyaml.nodes.MappingNode
+-dontwarn org.yaml.snakeyaml.nodes.Node
+-dontwarn org.yaml.snakeyaml.nodes.NodeId
+-dontwarn org.yaml.snakeyaml.nodes.NodeTuple
+-dontwarn org.yaml.snakeyaml.nodes.ScalarNode
+-keep class com.particlesdevs.photoncamera.processing.opengl.PostPipelineReplayTest { *; }
+-keep class kotlin.jvm.internal.Intrinsics { *; }
+-keep class androidx.tracing.** { *; }
+-keep class kotlin.** { *; }
+-keep interface kotlin.** { *; }

@@ -38,7 +38,14 @@ public class GLProg implements AutoCloseable {
         }
     }
     private final Map<String, ComputeAsset> computeAssets = new HashMap<>();
-    private final int vertexShader;
+    // Counts actual compiler calls across render contexts for the release replay benchmark.
+    private static final java.util.concurrent.atomic.AtomicInteger shaderCompilations =
+            new java.util.concurrent.atomic.AtomicInteger();
+    public static int shaderCompilationCount() {
+        return shaderCompilations.get();
+    }
+
+    private int vertexShader;
     private final GLSquareModel mSquare = new GLSquareModel();
     public int mCurrentProgramActive;
     private final Map<String, Integer> mTextureBinds = new HashMap<>();
@@ -174,7 +181,6 @@ public class GLProg implements AutoCloseable {
             "}\n";
 
     public GLProg() {
-        this.vertexShader = compileShader(GL_VERTEX_SHADER, vertexShaderSource);
         mFlushBuffer.mark();
     }
     boolean changedDef = false;
@@ -281,6 +287,7 @@ public class GLProg implements AutoCloseable {
             if (program == 0) {
                 int nShader;
                 if(!compute) {
+                    if (vertexShader == 0) vertexShader = compileShader(GL_VERTEX_SHADER, vertexShaderSource);
                     nShader = compileShader(GL_FRAGMENT_SHADER, shader);
                     program = createProgram(vertexShader, nShader);
                 } else {
@@ -334,6 +341,7 @@ public class GLProg implements AutoCloseable {
             // Pass in the shader source.
             glShaderSource(shaderHandle, shaderSource);
             // Compile the shader.
+            shaderCompilations.incrementAndGet();
             glCompileShader(shaderHandle);
             // Get the compilation status.
             final int[] compileStatus = new int[1];

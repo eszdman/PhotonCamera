@@ -43,6 +43,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Photon.BaseApp"
         tools:targetApi="q">
+        <uses-native-library
+            android:name="libiGraphicsCore.huawei.so"
+            android:required="false" />
+
         <activity
             android:name="com.particlesdevs.photoncamera.ui.settings.SettingsActivity"
             android:theme="@style/Theme.Photon.SettingsActivity" />

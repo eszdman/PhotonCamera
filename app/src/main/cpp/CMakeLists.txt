@@ -342,7 +342,9 @@ if(PHOTON_BUILD_ESD4D)
     add_subdirectory(esd4d)
     # Keep exception handling enabled in the Kompute JNI wrappers while linking
     # them into the same shared library as the ncnn inference wrappers.
-    add_library(esd4d_jni OBJECT framework/android/esd4dStartup.cpp framework/android/esd4dCapture.cpp)
+    add_library(esd4d_jni OBJECT framework/android/esd4dStartup.cpp framework/android/esd4dCapture.cpp
+            framework/android/postCapture.cpp
+            framework/android/NativeJpeg.cpp)
     target_link_libraries(esd4d_jni PUBLIC photon_esd4d)
     target_link_libraries(ncnnMl PRIVATE esd4d_jni allocator jnigraphics dl)
 endif()

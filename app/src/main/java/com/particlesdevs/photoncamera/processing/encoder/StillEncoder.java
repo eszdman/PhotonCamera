@@ -111,6 +111,25 @@ public final class StillEncoder {
         }
     }
 
+    public static Result encodeStill(Path dest, Bitmap sdr, PostPipeline.GainMapRaw gain,
+                                     ParseExif.ExifData exif, boolean useHeic, NativeJpeg jpeg) {
+        if (!jpeg.isReady()) return encodeStill(dest, sdr, gain, exif, useHeic);
+        try {
+            jpeg.save(dest, exif);
+            return new Result(true, dest);
+        } catch (Exception | OutOfMemoryError failure) {
+            Log.e(TAG, "Native JPEG save failed, retrying from the same pixels: " + failure);
+            try {
+                return encodeStill(dest, jpeg.fallbackBitmap(), null, exif, false);
+            } catch (RuntimeException | OutOfMemoryError fallbackFailure) {
+                Log.e(TAG, "JPEG fallback failed: " + fallbackFailure);
+                return new Result(false, dest);
+            }
+        } finally {
+            jpeg.close();
+        }
+    }
+
     private static String describe(Throwable t) {
         java.io.StringWriter sw = new java.io.StringWriter();
         t.printStackTrace(new java.io.PrintWriter(sw));

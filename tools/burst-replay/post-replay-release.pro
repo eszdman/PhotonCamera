@@ -1,0 +1,24 @@
+-keep class com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline { public <init>(); public android.graphics.Bitmap Run(...); public android.graphics.Bitmap runCapture(...); public *** RunHDRGainMap(...); public void startTimeMeasure(); protected void postDrawOracle(...); }
+-keepclassmembers class com.particlesdevs.photoncamera.processing.opengl.GLBasePipeline { public void startTimeMeasure(); protected void postDrawOracle(...); public boolean isStackFrameReleased(); }
+-keepnames class com.particlesdevs.photoncamera.processing.opengl.postpipeline.**
+-keep class com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline$GainMapRaw { public android.graphics.Bitmap bitmap; }
+-keep class com.particlesdevs.photoncamera.processing.render.Parameters { public <init>(); public <fields>; }
+-keep class com.particlesdevs.photoncamera.processing.render.SpecificSettingSensor { public <init>(); }
+-keep class com.particlesdevs.photoncamera.processing.render.NoiseModeler { public <init>(...); public <fields>; }
+-keep class com.particlesdevs.photoncamera.processing.render.ColorCorrectionTransform { public <init>(); public <fields>; }
+-keep class com.particlesdevs.photoncamera.api.Settings { public <fields>; }
+-keep class com.particlesdevs.photoncamera.app.PhotonCamera { public static *** getSettings(); public static *** getSettingsManagerStatic(); }
+-keep class com.particlesdevs.photoncamera.settings.SettingsManager { public *** getDefaultPreferences(); }
+-keep class com.particlesdevs.photoncamera.util.Allocator { public static *** allocate(...); public static *** free(...); }
+-keep class com.particlesdevs.photoncamera.processing.opengl.nodes.Node { public <fields>; }
+-keep class com.particlesdevs.photoncamera.processing.opengl.GLTexture { public *** BufferLoad(...); public *** textureBufferHalfFloat(...); }
+-keep class kotlin.jvm.internal.Intrinsics { *; }
+-keepclassmembers class com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline { public boolean isStackFrameReleased(); }
+-keep class androidx.tracing.** { *; }
+-keep class kotlin.** { *; }
+-keep interface kotlin.** { *; }
+-keepclassmembers class com.particlesdevs.photoncamera.app.PhotonCamera { public static boolean awaitVulkanPipelines(); }
+-keepclassmembers class com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline { public java.nio.ShortBuffer kernelParams; public android.graphics.Point kernelParamsSize; public float kernelSigma; }
+-keep class com.particlesdevs.photoncamera.processing.opengl.GLProg { private void useShader(java.lang.String, boolean); private static java.util.Map sBinaryCache; }
+-keep class com.particlesdevs.photoncamera.processing.opengl.GLContext { public <init>(int,int); public *** mProgram; public void close(); }
+-keepclassmembers class com.particlesdevs.photoncamera.processing.opengl.GLProg { public static int shaderCompilationCount(); }

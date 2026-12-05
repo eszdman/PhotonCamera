@@ -1,5 +1,6 @@
 package com.particlesdevs.photoncamera.processing.processor;
 
+import com.particlesdevs.photoncamera.processing.encoder.NativeJpeg;
 import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.hardware.camera2.CameraCharacteristics;
@@ -112,6 +113,12 @@ public class UnlimitedProcessor extends ProcessorBase {
     }
 
     private void processUnlimited() {
+        try (NativeJpeg jpeg = new NativeJpeg()) {
+            processUnlimited(jpeg);
+        }
+    }
+
+    private void processUnlimited(NativeJpeg jpeg) {
         callback.onStarted();
 //        parameters.path = ImageSaver.jpgFilePathToSave.getAbsolutePath();
         processingEventsListener.onProcessingStarted("Unlimited");
@@ -152,6 +159,7 @@ public class UnlimitedProcessor extends ProcessorBase {
 
         // PostPipeline consumes normalized fp16 raw; IncreaseWLBL above set
         // wl = FAKE_WL / black = 0, so this is a plain v/65535 conversion.
+        PhotonCamera.awaitVulkanPipelines();
         long renderStartNs = SystemClock.elapsedRealtimeNanos();
         {
             ByteBuffer unlimitedF16 = Allocator.createF16(unlimitedBuffer,
@@ -163,7 +171,7 @@ public class UnlimitedProcessor extends ProcessorBase {
 
 
         PostPipeline pipeline = new PostPipeline();
-        Bitmap bitmap = pipeline.Run(unlimitedBuffer, parameters);
+        Bitmap bitmap = pipeline.runCapture(unlimitedBuffer, parameters, useHeic ? null : jpeg);
         parameters.postProcessingTimeNs = SystemClock.elapsedRealtimeNanos() - renderStartNs;
 
         // The stacked RAW frame is dead once it has been rendered - free it
@@ -180,7 +188,7 @@ public class UnlimitedProcessor extends ProcessorBase {
         System.gc();
 
         PostPipeline.GainMapRaw gm = null;
-        if (PhotonCamera.getSettings().ultraHdr) {
+        if (!jpeg.isReady() && PhotonCamera.getSettings().ultraHdr) {
             long gainMapStartNs = SystemClock.elapsedRealtimeNanos();
             try {
                 gm = pipeline.RunHDRGainMap(parameters, bitmap, GainMapComputer.SCALE);
@@ -197,7 +205,7 @@ public class UnlimitedProcessor extends ProcessorBase {
             parameters.peakVramMB = GLTexture.getPeakVramMB();
             parameters.peakMemoryMB = Allocator.getPeakMemoryMB();
         }
-        exifData.IMAGE_DESCRIPTION = parameters.toString();
+        exifData.setRenderedProcessing(parameters, useHeic);
         if (PhotonCamera.DEBUG) {
             Log.d(TAG, parameters.processingTimeDescription()
                     + " PeakVram=" + parameters.peakVramMB
@@ -205,7 +213,7 @@ public class UnlimitedProcessor extends ProcessorBase {
         }
         imageFile = Paths.get(imageFile.toAbsolutePath() + (useHeic ? ".heic" : ".jpg"));
         StillEncoder.Result still = StillEncoder.encodeStill(
-                imageFile, bitmap, gm, exifData, useHeic);
+                imageFile, bitmap, gm, exifData, useHeic, jpeg);
         boolean imageSaved = still.saved;
         imageFile = still.file;
 
