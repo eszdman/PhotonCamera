@@ -16,7 +16,6 @@ import com.particlesdevs.photoncamera.processing.DngCreator;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
 import com.particlesdevs.photoncamera.processing.ProcessingEventsListener;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
-import com.particlesdevs.photoncamera.util.Allocator;
 import com.particlesdevs.photoncamera.util.FlacAudioRecorder;
 import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.util.McrawWriter;
@@ -166,6 +165,7 @@ public class RawVideoProcessor extends ProcessorBase {
                            CaptureRequest captureRequest,
                            int cameraRotation,
                            ProcessingCallback callback) {
+        isRecording = false;
         this.outputFolder = outputFolder;
         this.exifData = exifData;
         this.characteristics = characteristics;
@@ -241,6 +241,7 @@ public class RawVideoProcessor extends ProcessorBase {
         } else {
             PhotonCamera.getGyro().startVideoRecording(outputFolder, resolveFrameRate());
         }
+        isRecording = true;
     }
 
     private void initMcrawState(Path outputFolder) {
@@ -328,8 +329,31 @@ public class RawVideoProcessor extends ProcessorBase {
     }
 
     int shift = 0;
+    private int dngFrameRate;
+
+    private static byte bcd(int value) {
+        return (byte) ((value / 10 << 4) | value % 10);
+    }
+
+    // Recording-relative non-drop SMPTE timecode for our 24/30/60 fps modes.
+    static byte[] dngTimecode(int frame, int fps) {
+        int seconds = frame / fps;
+        int withinSecond = frame % fps;
+        byte[] code = new byte[8];
+        code[0] = bcd(fps == 60 ? withinSecond / 2 : withinSecond);
+        code[1] = bcd(seconds % 60);
+        if (fps == 60 && (withinSecond & 1) != 0) code[1] |= (byte) 0x80;
+        code[2] = bcd(seconds / 60 % 60);
+        code[3] = bcd(seconds / 3600 % 24);
+        return code;
+    }
     @SuppressLint("DefaultLocale")
     public synchronized void videoCycle(Image image) {
+        // Mode changes can route queued camera images here before a recording starts.
+        if (!isRecording) {
+            image.close();
+            return;
+        }
         if (isContainerMode()) {
             videoCycleMcraw(image);
         } else {
@@ -350,11 +374,11 @@ public class RawVideoProcessor extends ProcessorBase {
             Log.d(TAG, "videoCycle: " + this + " " + image + " " + startCounter);
             int width = image.getWidth();
             int height = image.getHeight();
+            shift = 0;
             if(format == ImageFormat.RAW_SENSOR){
-                width = image.getPlanes()[0].getRowStride() / image.getPlanes()[0].getPixelStride();
                 // Crop to 16:9
                 if(PreferenceKeys.isRawVideoCrop169()) {
-                    height = width * 9 / 16;
+                    height = Math.min(image.getHeight(), width * 9 / 16);
                     if (ImageSaver.SETTINGS.cropType) {
                         shift = 0;
                     } else {
@@ -366,11 +390,6 @@ public class RawVideoProcessor extends ProcessorBase {
                     height = image.getHeight();
                 }
             }
-            if(format == ImageFormat.RAW10){
-                width = image.getPlanes()[0].getRowStride() * 8 / 10; // Include padding pixels into output DNG
-                height = image.getHeight();
-            }
-
             frameWidth = width;
             frameHeight = height;
 
@@ -383,7 +402,9 @@ public class RawVideoProcessor extends ProcessorBase {
             dngCreator = new DngCreator();
             dngCreator.setParameters(parameters);
             dngCreator.setBinning(PreferenceKeys.isRawVideoDownscale4x());
-            dngCreator.setFrameRate(resolveFrameRate());
+            dngFrameRate = (int) resolveFrameRate();
+            dngCreator.setFrameRate(dngFrameRate);
+            dngCreator.setTimeCode(dngTimecode(0, dngFrameRate));
             dngCreator.setCompression(false);
             if(PreferenceKeys.isRawVideoWriteZip()) {
                 String archivePath = outputFolder.resolve("dng.zip").toString();
@@ -394,18 +415,14 @@ public class RawVideoProcessor extends ProcessorBase {
                     dngCreator.openArchive(archivePath);
                 }
             }
-            /*if(format == ImageFormat.RAW_SENSOR) {
-                dngCreator.setBitsPerSample(16);
-            }
-            if (format == ImageFormat.RAW10) {
-                dngCreator.setBitsPerSample(10);
-            }*/
             dngCreator.setBitsPerSample(10);
-            dngBuffers[0] = dngCreator.dngBuffer(image.getPlanes()[0].getBuffer(), parameters.rawSize.x, parameters.rawSize.y);
+            ByteBuffer first = image.getPlanes()[0].getBuffer().duplicate();
+            first.position(shift);
+            dngBuffers[0] = dngCreator.dngBuffer(first.slice(), width, height,
+                    image.getPlanes()[0].getRowStride(), format == ImageFormat.RAW10);
             for (int i = 1; i < writeBufferSize; i++) {
-                dngBuffers[i] = Allocator.allocateAndCopy(dngBuffers[0].capacity(), dngBuffers[0], 0);
-                dngBuffers[i].put(dngBuffers[0]);
-                dngBuffers[i].position(0);
+                dngBuffers[i] = ByteBuffer.allocateDirect(dngBuffers[0].capacity());
+                dngBuffers[i].put(dngBuffers[0].duplicate()).rewind();
             }
             ByteBuffer firstPlane = image.getPlanes()[0].getBuffer();
             int rawBufferCapacity = firstPlane.remaining();
@@ -415,16 +432,14 @@ public class RawVideoProcessor extends ProcessorBase {
             }
             Log.d(TAG, "DNG buffer allocated, size: " + dngBuffers[0].capacity());
             image.close();
-            isRecording = true;
         } else {
-            if (!isRecording || writeExecutor == null || dngBuffers[0] == null || rawBuffers == null) {
+            if (writeExecutor == null || dngBuffers[0] == null || rawBuffers == null) {
                 image.close();
                 return;
             }
             if (pendingWrites.get() >= writeBufferSize) {
                 image.close();
                 Log.d(TAG, "Dropped frame");
-                writeBufferCounter++;
                 return;
             }
             final int slot = writeBufferCounter % writeBufferSize;
@@ -445,7 +460,8 @@ public class RawVideoProcessor extends ProcessorBase {
             writeExecutor.execute(() -> {
                 try {
                     if (fillParams && dngCreator != null) {
-                        dngCreator.writeFile(dngBuffers[slot], rawBuffers[slot], selectedPath, shift);
+                        dngCreator.writeFile(dngBuffers[slot], rawBuffers[slot], selectedPath, shift,
+                                dngTimecode(startCounter, dngFrameRate));
                     }
                 } finally {
                     pendingWrites.decrementAndGet();
@@ -968,7 +984,10 @@ public class RawVideoProcessor extends ProcessorBase {
             if (interrupted) Thread.currentThread().interrupt();
         }
         if (dngCreator != null) {
-            dngCreator.closeArchive();
+            dngCreator.close();
+            dngCreator = null;
+            dngBuffers = null;
+            rawBuffers = null;
         }
         if (mcrawEncodedFrames > 0) {
             Log.d(TAG, "mcraw summary: frames=" + mcrawEncodedFrames

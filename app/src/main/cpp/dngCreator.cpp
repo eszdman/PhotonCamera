@@ -4,6 +4,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <cstdlib>
+#include <new>
 #include <string>
 #include <sstream>
 #include <cmath>
@@ -15,8 +16,9 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <sys/types.h>
-#define TINY_DNG_WRITER_IMPLEMENTATION
-#include "deps/tiny_dng_writer.h"
+#include <tinydng.h>
+#include <cstring>
+#include <memory>
 #include "dngCreator.h"
 
 // libarchive public headers — used for opaque types, constants, and function
@@ -121,7 +123,16 @@ static LibArchive g_libarchive;
 extern "C" {
 
 class DngCreator {
-    tinydngwriter::DNGImage *dng_image0 = nullptr;
+    tinydng_context *context = tinydng_context_create(nullptr, nullptr);
+    tinydng_camera_metadata camera{};
+    tinydng_video_metadata video{};
+    std::string make, model, uniqueModel, software, description, dateTime;
+    std::vector<uint8_t> xmp;
+    std::vector<double> noise;
+    tinydng_gainmap gainMaps[4]{};
+    std::vector<float> gains[4];
+    size_t stripBytes = 0, timecodeOffset = 0;
+
 
     // libarchive write state (nullptr when no archive is open)
     struct archive*       archive_handle  = nullptr;
@@ -133,8 +144,7 @@ class DngCreator {
 
 
     /** Build linearization + encoding tables when input white level > 10-bit and target bps is 10. Uses gamma curve. */
-    void build_compression_tables() {
-        const double whiteLevel = metadata.white_level;
+    void build_compression_tables(double whiteLevel) {
         if (whiteLevel <= 1023.0 || metadata.bps != 10) return;
         const int inputLevels = static_cast<int>(whiteLevel) + 1;
         const int tableSize = std::min(inputLevels, MAX_INPUT_LEVELS);
@@ -173,24 +183,18 @@ public:
     DngMetadata metadata;
     DngCreator() {
         LOGD("DngCreator initialized");
-        dng_image0 = new tinydngwriter::DNGImage();
-        dng_image0->SetSubfileType(false, false, false);
-        dng_image0->SetBigEndian(false);
-        dng_image0->SetSamplesPerPixel(1);
-        dng_image0->SetPhotometric(tinydngwriter::PHOTOMETRIC_CFA);
-        dng_image0->SetPlanarConfig(tinydngwriter::PLANARCONFIG_CONTIG);
-        //dng_image0->SetCompression(tinydngwriter::COMPRESSION_NEW_JPEG);
-        dng_image0->SetDNGVersion(1, 3, 0, 0);
-        dng_image0->SetExifVersion("0220");
+        static const uint8_t exifVersion[] = "0220";
+        camera.exif_version = exifVersion;
+        camera.resolution = 72;
+        camera.resolution_unit = 2;
+        camera.black_repeat_dim[0] = camera.black_repeat_dim[1] = 2;
         metadata.bps = 16;
     }
 
     ~DngCreator() {
         if (archive_handle) closeArchive();
         closeArchiveFd();
-        if (dng_image0) {
-            delete dng_image0;
-        }
+        tinydng_context_destroy(context);
         if (encoding_table) {
             delete[] encoding_table;
             encoding_table = nullptr;
@@ -319,13 +323,7 @@ public:
     }
 
     void setCompression(bool compression) {
-        if (compression) {
-            dng_image0->SetCompression(tinydngwriter::COMPRESSION_NEW_JPEG);
-            metadata.compression = true;
-        } else {
-            dng_image0->SetCompression(tinydngwriter::COMPRESSION_NONE);
-            metadata.compression = false;
-        }
+        metadata.compression = compression;
     }
 
     void setOrientation(int orientation) {
@@ -413,62 +411,70 @@ public:
     }
 
     void setUniqueCameraModel(const std::string& model) {
-        dng_image0->SetUniqueCameraModel(model);
+        uniqueModel = model;
     }
 
     void setDescription(std::string description){
-        dng_image0->SetImageDescription(description);
+        this->description = description;
+    }
+
+    void setXmp(const unsigned char* packet, size_t size) {
+        if (size) xmp.assign(packet, packet + size);
+        else xmp.clear();
     }
 
     void setSoftware(std::string software){
-        dng_image0->SetSoftware(software);
+        this->software = software;
     }
 
     void setIso(unsigned short iso) {
-        dng_image0->SetIso(iso);
+        camera.iso = iso;
     }
 
     void setExposureTime(double exposureTime) {
-        dng_image0->SetExposureTime(exposureTime);
+        camera.exposure_seconds = exposureTime;
     }
 
     void setAperture(double aperture) {
-        dng_image0->SetAperture(aperture);
+        camera.f_number = aperture;
     }
 
     void setFocalLength(double focalLength) {
-        dng_image0->SetFocalLength(focalLength);
+        camera.focal_length_mm = focalLength;
     }
 
     void setMake(const std::string& make) {
-        dng_image0->SetMake(make);
+        this->make = make;
     }
 
     void setModel(const std::string& model) {
-        dng_image0->SetModel(model);
+        this->model = model;
     }
 
     void setTimeCode(const unsigned char* timecode) {
-        unsigned char tc[8];
-        for (int i = 0; i < 8; i++) {
-            tc[i] = timecode[i];
-        }
-        dng_image0->SetTimeCode(tc);
+        memcpy(video.timecode, timecode, sizeof(video.timecode));
+        video.has_timecode = 1;
     }
 
     void setDateTime(const std::string& datetime) {
-        dng_image0->SetDateTime(datetime);
+        dateTime = datetime;
     }
 
     void setNoiseProfile(const double* noiseProfile, int numValues) {
-        unsigned int numPlanes = numValues / 2;
-        dng_image0->SetNoiseProfile(numPlanes, noiseProfile);
+        if (numValues >= 0 && numValues <= 8 && numValues % 2 == 0)
+            noise.assign(noiseProfile, noiseProfile + numValues);
     }
 
     void setFrameRate(double frameRate) {
-        metadata.frame_rate = frameRate;
-        metadata.has_frame_rate = true;
-        dng_image0->SetFrameRate(frameRate);
+        if (std::isfinite(frameRate) && frameRate > 0 && frameRate <= 2000) {
+            // Preserve common NTSC rates exactly when supplied as N/1001.
+            int denominator = 1000000;
+            if (std::floor(frameRate) == frameRate) denominator = 1;
+            else if (std::abs(frameRate * 1001 - std::round(frameRate * 1001)) < 1e-6)
+                denominator = 1001;
+            video.frame_rate_num = static_cast<int32_t>(std::llround(frameRate * denominator));
+            video.frame_rate_den = denominator;
+        }
     }
 
     void setCFAPattern(int pattern) {
@@ -516,13 +522,25 @@ public:
         // pixels, so all maps share the same Area bounds (top/left/bottom/right
         // from the active array rect) and differ only in the Area's top/left
         // corner, offset to that channel's position in the 2x2 Bayer cell.
-        std::vector<float> plane(static_cast<size_t>(width) * static_cast<size_t>(height));
-        std::vector<tinydngwriter::GainMap> gainMaps;
-        for (int c = 0; c < 4; c++) {
-            for (int i = 0; i < width * height; i++) {
-                plane[static_cast<size_t>(i)] = gainMap[4 * i + c];
+        for (int c = 0; c < 4; ++c) {
+            auto &g = gainMaps[c];
+            auto &plane = gains[c];
+            plane.resize(size_t(width) * height);
+            for (size_t i = 0; i < plane.size(); ++i) {
+                float value = gainMap[4 * i + c];
+                plane[i] = std::isfinite(value) ? value : 1.0f;
             }
-            gainMaps.push_back(tinydngwriter::GainMap(plane.data(), width, height, xmin, ymin, xmax, ymax));
+            g.opcode_list = 2;
+            g.planes = g.map_planes = 1;
+            g.row_pitch = g.col_pitch = 2;
+            g.right = xmax;
+            g.bottom = ymax;
+            g.map_points_h = width;
+            g.map_points_v = height;
+            g.map_spacing_h = 1.0 / std::max(width - 1, 1);
+            g.map_spacing_v = 1.0 / std::max(height - 1, 1);
+            g.pixels = plane.data();
+            g.pixel_count = plane.size();
         }
         // Camera2 channel order is fixed (R, G, G, B); each channel's position
         // in the Bayer cell depends on the CFA pattern.
@@ -543,7 +561,7 @@ public:
             gainMaps[c].top = static_cast<unsigned int>(ymin + phaseRow[pattern][c]);
             gainMaps[c].left = static_cast<unsigned int>(xmin + phaseCol[pattern][c]);
         }
-        dng_image0->SetGainMap(gainMaps);
+
     }
 
     void setBinning(bool binning) {
@@ -655,17 +673,50 @@ public:
         return output;
     }
 
-    void* createDng(void* imageData, int width, int height, size_t &size) {
+    int sourceStride = 0;
+    bool sourceRaw10 = false;
+
+    // Camera2 RAW10 has four high bytes followed by four two-bit tails.
+    // TIFF stores a continuous MSB-first bitstream for each scanline.
+    const uint16_t *sourcePixels(const void *data, jlong capacity, int width, int height,
+                                 std::vector<uint16_t> &scratch) const {
+        if (!data || width <= 0 || height <= 0 || capacity < 0 ||
+            (sourceRaw10 && width % 4)) return nullptr;
+        const int64_t rowBytes = sourceRaw10 ? int64_t(width) * 5 / 4 : int64_t(width) * 2;
+        const int64_t stride = sourceStride ? sourceStride : rowBytes;
+        if (stride < rowBytes || rowBytes + (height - 1) * stride > capacity ||
+            uint64_t(width) * height > SIZE_MAX / sizeof(uint16_t)) return nullptr;
+        if (!sourceRaw10 && stride == rowBytes && (uintptr_t(data) & 1u) == 0)
+            return static_cast<const uint16_t *>(data);
+        scratch.resize(size_t(width) * height);
+        for (int y = 0; y < height; ++y) {
+            const auto *row = static_cast<const uint8_t *>(data) + size_t(y) * stride;
+            auto *dst = scratch.data() + size_t(y) * width;
+            if (!sourceRaw10) {
+                memcpy(dst, row, rowBytes);
+                continue;
+            }
+            for (int x = 0; x < width; x += 4, row += 5)
+                for (int c = 0; c < 4; ++c)
+                    dst[x + c] = (uint16_t(row[c]) << 2) | ((row[4] >> (2*c)) & 3);
+        }
+        return scratch.data();
+    }
+
+    void* createDng(const void* imageData, int width, int height, size_t &size) {
         metadata.original_width  = width;
         metadata.original_height = height;
 
-        void*     dataToProcess = imageData;
+        const void* dataToProcess = imageData;
         int       actualWidth   = width;
         int       actualHeight  = height;
         uint16_t* binnedData    = nullptr;
 
+        double whiteLevel = metadata.white_level;
+        unsigned short blackLevel[4];
+        memcpy(blackLevel, metadata.black_level, sizeof(blackLevel));
         if (metadata.binning) {
-            bool useAverage = (metadata.white_level >= 65535.0);
+            bool useAverage = (whiteLevel >= 65535.0);
             metadata.binning_uses_average = useAverage;
             binnedData    = applyBayerBinning(imageData, width, height,
                                               actualWidth, actualHeight, useAverage);
@@ -675,139 +726,146 @@ public:
             // the mean when averaging — not 4x/1x of a single phase like R/B.
             const bool oddDiag = (metadata.cfa == 0 || metadata.cfa == 3);
             const uint32_t gsum =
-                (uint32_t)metadata.black_level[oddDiag ? 1 : 0] +
-                (uint32_t)metadata.black_level[oddDiag ? 2 : 3];
+                (uint32_t)blackLevel[oddDiag ? 1 : 0] +
+                (uint32_t)blackLevel[oddDiag ? 2 : 3];
             if (!useAverage) {
-                metadata.white_level = std::min(metadata.white_level * 4.0, 65535.0);
+                whiteLevel = std::min(whiteLevel * 4.0, 65535.0);
             }
             for (int i = 0; i < 4; i++) {
                 uint32_t bl;
                 if (metadata.cfa_pattern[i] == 1)
                     bl = useAverage ? (gsum + 1) / 2 : 2u * gsum;
                 else
-                    bl = useAverage ? metadata.black_level[i]
-                                    : static_cast<uint32_t>(metadata.black_level[i]) * 4u;
-                metadata.black_level[i] = static_cast<unsigned short>(
+                    bl = useAverage ? blackLevel[i]
+                                    : static_cast<uint32_t>(blackLevel[i]) * 4u;
+                blackLevel[i] = static_cast<unsigned short>(
                     std::min(bl, (uint32_t)65535u));
             }
         }
 
         metadata.width  = actualWidth;
         metadata.height = actualHeight;
-        tinydngwriter::DNGWriter dng_writer(false);
-        dng_image0->SetBitsPerSample(1, &metadata.bps);
-        dng_image0->SetOrientation(metadata.orientation);
-        dng_image0->SetImageWidth(static_cast<unsigned int>(actualWidth));
-        dng_image0->SetImageLength(static_cast<unsigned int>(actualHeight));
-        dng_image0->SetRowsPerStrip(actualHeight);
-        dng_image0->SetActiveArea(new unsigned int[4]{0, 0, static_cast<unsigned int>(actualHeight), static_cast<unsigned int>(actualWidth)});
-        dng_image0->SetResolutionUnit(tinydngwriter::RESUNIT_CENTIMETER);
-        dng_image0->SetXResolution(72.f);
-        dng_image0->SetYResolution(72.f);
+        std::unique_ptr<uint16_t[]> ownedBinned(binnedData);
+        tinydng_raw_info raw{};
+        tinydng_cfa cfa{};
+        tinydng_write_image image{};
+        tinydng_write_options options{};
+        image.width = actualWidth;
+        image.height = actualHeight;
+        image.bits_per_sample = metadata.bps;
+        image.samples_per_pixel = 1;
+        image.raw = &raw;
+        image.cfa = &cfa;
+        image.camera = &camera;
+        image.video = &video;
+        image.xmp_packet = xmp.data();
+        image.xmp_size = static_cast<uint32_t>(xmp.size());
+        options.as_dng = 1;
+        options.compression = metadata.compression && metadata.bps == 16
+                ? TINYDNG_COMPRESSION_NEW_JPEG : TINYDNG_COMPRESSION_NONE;
 
-        // Set black level repeat dimensions
-        dng_image0->SetBlackLevelRepeatDim(2, 2);
-
-        // Set CFA pattern
-        dng_image0->SetCFARepeatPatternDim(2, 2);
-        dng_image0->SetCFAPattern(4, metadata.cfa_pattern);
-    
-        // When input white level is >10-bit and we output 10-bit, use gamma compression + linearization table
-        if (metadata.bps == 10 && metadata.white_level > 1023.0) {
-            build_compression_tables();
-            if (encoding_table) {
-                dng_image0->SetLinearizationTable(static_cast<unsigned int>(STORED_LEVELS_10), linearization_table);
-                const double newLevel = 65535;
-                dng_image0->SetWhiteLevelRational(1, &newLevel);
-                // set Black level too
-                unsigned short compressedBlackLevel[4];
-                for(int i =0; i<4;i++)
-                    compressedBlackLevel[i] = static_cast<unsigned short>((newLevel / metadata.white_level) * metadata.black_level[i]);
-                dng_image0->SetBlackLevel(4, compressedBlackLevel);
-            }
-        } else {
-            dng_image0->SetBlackLevel(4, metadata.black_level);
-            dng_image0->SetWhiteLevelRational(1, &metadata.white_level);
-        }
-
-        // Set color matrices
+        cfa.present = 1;
+        cfa.pattern_size = 4;
+        cfa.pattern_dim[0] = cfa.pattern_dim[1] = 2;
+        memcpy(cfa.pattern, metadata.cfa_pattern, 4);
+        raw.has_dng_version = 1;
+        raw.dng_version[0] = 1;
+        raw.dng_version[1] = 3;
+        raw.has_active_area = 1;
+        raw.active_area[2] = actualHeight;
+        raw.active_area[3] = actualWidth;
+        raw.black_level_present = raw.white_level_present = 1;
+        raw.white_level[0] = static_cast<int>(whiteLevel);
+        std::copy(blackLevel, blackLevel + 4, raw.black_level);
         if (metadata.has_color_matrix1) {
-            dng_image0->SetColorMatrix1(3, metadata.color_matrix1);
+            raw.color_matrix_present = 1;
+            memcpy(raw.color_matrix1, metadata.color_matrix1, sizeof(raw.color_matrix1));
         }
-        if (metadata.has_color_matrix2) {
-            dng_image0->SetColorMatrix2(3, metadata.color_matrix2);
-        }
-
-        // Set forward matrices
-        if (metadata.has_forward_matrix1) {
-            dng_image0->SetForwardMatrix1(3, metadata.forward_matrix1);
-        }
-        if (metadata.has_forward_matrix2) {
-            dng_image0->SetForwardMatrix2(3, metadata.forward_matrix2);
-        }
-        
-        // Set camera calibration matrices
         if (metadata.has_camera_calibration1) {
-            dng_image0->SetCameraCalibration1(3, metadata.camera_calibration1);
+            raw.camera_calibration_present = 1;
+            memcpy(raw.camera_calibration1, metadata.camera_calibration1, sizeof(raw.camera_calibration1));
         }
-        if (metadata.has_camera_calibration2) {
-            dng_image0->SetCameraCalibration2(3, metadata.camera_calibration2);
-        }
+        raw.has_as_shot_neutral = metadata.has_as_shot_neutral;
+        memcpy(raw.as_shot_neutral, metadata.as_shot_neutral, sizeof(raw.as_shot_neutral));
+        raw.has_analog_balance = metadata.has_analog_balance;
+        memcpy(raw.analog_balance, metadata.analog_balance, sizeof(raw.analog_balance));
+        raw.calibration_illuminant1 = metadata.calibration_illuminant1;
+        raw.calibration_illuminant2 = metadata.calibration_illuminant2;
+        raw.noise_profile_count = static_cast<uint16_t>(noise.size());
+        std::copy(noise.begin(), noise.end(), raw.noise_profile);
+        raw.gainmaps = gainMaps;
+        raw.gainmap_count = gains[0].empty() ? 0 : 4;
 
-        // Set white balance info
-        if (metadata.has_as_shot_neutral) {
-            dng_image0->SetAsShotNeutral(3, metadata.as_shot_neutral);
-        }
-        if (metadata.has_as_shot_white_xy) {
-            dng_image0->SetAsShotWhiteXY(metadata.as_shot_white_xy[0], metadata.as_shot_white_xy[1]);
-        }
-        if (metadata.has_analog_balance) {
-            dng_image0->SetAnalogBalance(3, metadata.analog_balance);
-        }
+        camera.make = make.c_str();
+        camera.model = model.c_str();
+        camera.unique_model = uniqueModel.c_str();
+        camera.software = software.c_str();
+        camera.description = description.c_str();
+        camera.datetime = dateTime.c_str();
+        camera.orientation = metadata.orientation;
+        camera.color_matrix2 = metadata.has_color_matrix2 ? metadata.color_matrix2 : nullptr;
+        camera.forward_matrix1 = metadata.has_forward_matrix1 ? metadata.forward_matrix1 : nullptr;
+        camera.forward_matrix2 = metadata.has_forward_matrix2 ? metadata.forward_matrix2 : nullptr;
+        camera.camera_calibration2 = metadata.has_camera_calibration2 ? metadata.camera_calibration2 : nullptr;
+        camera.as_shot_white_xy = metadata.has_as_shot_white_xy ? metadata.as_shot_white_xy : nullptr;
 
-        // Set illuminants
-        dng_image0->SetCalibrationIlluminant1(metadata.calibration_illuminant1);
-        dng_image0->SetCalibrationIlluminant2(metadata.calibration_illuminant2);
-
-        if(metadata.compression && metadata.bps == 16) {
-            dng_image0->SetImageDataJpeg(
-                    reinterpret_cast<const unsigned short *>(dataToProcess),
-                    static_cast<unsigned int>(actualWidth),
-                    static_cast<unsigned int>(actualHeight),
-                    metadata.bps);
-        } else {
-            // When encoding tables exist (10-bit output from >10-bit input), apply encoding + packing in-place
-            if (metadata.bps == 10) {
-                const size_t num_samples = static_cast<size_t>(actualWidth) * static_cast<size_t>(actualHeight);
-                const size_t packed_size = (num_samples * 10 + 7) / 8;  // Round up to bytes
-                LOGD("Applying in-place encoding+packing: %zu samples -> %zu bytes (10-bit)", num_samples, packed_size);
-                // In-place: read as uint16_t*, write as uint8_t* (safe because packed is smaller)
-                pack_10bit_big_endian_fast(
-                        reinterpret_cast<const uint16_t*>(dataToProcess),
-                        reinterpret_cast<uint8_t*>(dataToProcess),
-                        num_samples,
-                        encoding_table,
-                        encoding_table_size);
-                dng_image0->SetImageData(reinterpret_cast<const unsigned char*>(dataToProcess), packed_size);
+        std::vector<uint8_t> packed;
+        image.data_size = size_t(((uint64_t(actualWidth) * metadata.bps + 7) / 8) * actualHeight);
+        image.data = static_cast<const uint8_t *>(dataToProcess);
+        if (metadata.bps == 10) {
+            if (whiteLevel > 1023) {
+                build_compression_tables(whiteLevel);
+                raw.linearization_table = linearization_table;
+                raw.linearization_table_count = STORED_LEVELS_10;
+                raw.white_level[0] = 65535;
+                for (int i = 0; i < 4; ++i)
+                    raw.black_level[i] = static_cast<int>(65535.0 * blackLevel[i] / whiteLevel);
             } else {
-                dng_image0->SetImageData(reinterpret_cast<const unsigned char*>(dataToProcess),
-                                         actualWidth * actualHeight * metadata.bps / 8);
+                delete[] encoding_table;
+                encoding_table = nullptr;
+                encoding_table_size = 0;
             }
+            packed.resize(packedRowBytes(actualWidth) * actualHeight);
+            packRows(static_cast<const uint16_t *>(dataToProcess), packed.data());
+            image.data = packed.data();
+            image.data_size = packed.size();
         }
-        dng_writer.AddImage(dng_image0);
-
-        size_t writeSize = 0;
-        std::string err;
-        auto res = dng_writer.WriteToMemory(&writeSize, &err, &metadata.strip_offset);
-        if (!err.empty()) {
-            LOGE("WriteToMemory error: %s", err.c_str());
+        tinydng_error err{};
+        tinydng_write_layout layout{};
+        uint8_t *buffer = nullptr;
+        if (tinydng_write_memory_with_layout(context, &image, &options, &buffer, &size,
+                                             &layout, &err) != TINYDNG_OK) {
+            LOGE("DNG write failed: %s", err.message);
+            return nullptr;
         }
-        if (binnedData) {
-            delete[] binnedData;
-        }
-        size = writeSize;
-        return res;
+        metadata.strip_offset = layout.strip_offset;
+        stripBytes = layout.strip_bytes;
+        timecodeOffset = layout.timecode_offset;
+        return buffer;
     }
+
+    void freeBuffer(void *buffer) {
+        tinydng_buffer_free(context, static_cast<uint8_t *>(buffer));
+    }
+
+    static size_t packedRowBytes(int width) { return (size_t(width) * 10 + 7) / 8; }
+
+    void packRows(const uint16_t *src, uint8_t *dst) {
+        for (int y = 0; y < metadata.height; ++y)
+            pack_10bit_big_endian_fast(src + size_t(y) * metadata.width,
+                                      dst + size_t(y) * packedRowBytes(metadata.width),
+                                      metadata.width, encoding_table, encoding_table_size);
+    }
+
+    bool updateFrame(uint8_t *data, size_t size, const uint16_t *pixels, const uint8_t *tc) {
+        if (metadata.bps != 10 || stripBytes != packedRowBytes(metadata.width) * metadata.height ||
+            metadata.strip_offset > size || stripBytes > size - metadata.strip_offset ||
+            (tc && (!timecodeOffset || timecodeOffset > size || size - timecodeOffset < 8))) return false;
+        packRows(pixels, data + metadata.strip_offset);
+        if (tc) memcpy(data + timecodeOffset, tc, 8);
+        return true;
+    }
+
     /** Packs 10-bit samples to big-endian bytes. If encoding_table is non-null, input values are mapped through it first (for >10-bit linear to 10-bit gamma-compressed). */
     void pack_10bit_big_endian_fast(const uint16_t* input, uint8_t* output, size_t num_samples,
                                     const unsigned short* encoding_table = nullptr, int encoding_table_size = 0) {
@@ -881,23 +939,38 @@ public:
         return reinterpret_cast<jlong>(creator);
     }
 
-    JNIEXPORT jobject JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_createDNG(JNIEnv *env, jobject obj, jlong creatorPtr, jint width, jint height, jobject imageData) {
+    JNIEXPORT jobject JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_createDNG(JNIEnv *env, jobject obj, jlong creatorPtr, jint width, jint height, jobject imageData, jint stride, jboolean raw10) {
         DngCreator* creator = reinterpret_cast<DngCreator*>(creatorPtr);
         if (!creator) {
             LOGE("DngCreator is null");
             return nullptr;
         }
         void* data = env->GetDirectBufferAddress(imageData);
+        creator->sourceStride = stride;
+        creator->sourceRaw10 = raw10;
+        std::vector<uint16_t> scratch;
+        const void *pixels = data;
+        jlong capacity = env->GetDirectBufferCapacity(imageData);
+        const auto &m = creator->metadata;
+        if (m.bps == 10 || m.bps == 16) {
+            pixels = creator->sourcePixels(data, capacity, width, height, scratch);
+        } else {
+            // Other v3 depths pass through in the writer's native/packed row format.
+            if ((m.bps != 8 && m.bps != 12 && m.bps != 14 && m.bps != 32) ||
+                m.binning || raw10 || stride || width <= 0 || height <= 0 ||
+                capacity < 0 || ((uint64_t(width) * m.bps + 7) / 8) > uint64_t(capacity) / height)
+                return nullptr;
+        }
+        if (!pixels || (m.binning && (width < 4 || height < 4))) return nullptr;
         size_t size = 0;
-
-
-        void* dngData = creator->createDng(data, width, height, size);
+        void* dngData = creator->createDng(pixels, width, height, size);
         if (!dngData) {
             return nullptr;
         }
         
         // Create ByteBuffer to return
         jobject byteBuffer = env->NewDirectByteBuffer(dngData, size);
+        if (!byteBuffer) creator->freeBuffer(dngData);
         return byteBuffer;
     }
 
@@ -1062,6 +1135,25 @@ public:
         }
     }
 
+    JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_setXmp(
+            JNIEnv *env, jobject, jlong creatorPtr, jbyteArray packet) {
+        auto* creator = reinterpret_cast<DngCreator*>(creatorPtr);
+        if (!creator) return;
+        if (!packet) {
+            creator->setXmp(nullptr, 0);
+            return;
+        }
+        const auto size = env->GetArrayLength(packet);
+        jbyte* bytes = env->GetByteArrayElements(packet, nullptr);
+        if (!bytes) return;
+        try {
+            creator->setXmp(reinterpret_cast<const unsigned char*>(bytes), size);
+        } catch (const std::bad_alloc&) {
+            env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "Cannot store DNG XMP packet");
+        }
+        env->ReleaseByteArrayElements(packet, bytes, JNI_ABORT);
+    }
+
     JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_setSoftware(JNIEnv *env, jobject obj, jlong creatorPtr, jstring model) {
         DngCreator* creator = reinterpret_cast<DngCreator*>(creatorPtr);
         if (creator && model) {
@@ -1173,7 +1265,8 @@ public:
 
     JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_setGainMap(JNIEnv *env, jobject obj, jlong creatorPtr, jfloatArray gainMap, jint xmin, jint ymin, jint xmax, jint ymax, jint width, jint height) {
         DngCreator* creator = reinterpret_cast<DngCreator*>(creatorPtr);
-        if (creator && gainMap) {
+        if (creator && gainMap && width > 0 && height > 0 &&
+            int64_t(width) * height <= env->GetArrayLength(gainMap) / 4) {
             jfloat* map = env->GetFloatArrayElements(gainMap, nullptr);
             if (map) {
                 creator->setGainMap(map, xmin, ymin, xmax, ymax, width, height);
@@ -1211,40 +1304,34 @@ JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator
     }
 }
 
-    JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_writeFile(JNIEnv *env, jobject obj, jlong creatorPtr, jobject dngData, jobject rawData, jstring path, jint offset) {
+    JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_writeFile(JNIEnv *env, jobject obj, jlong creatorPtr, jobject dngData, jobject rawData, jstring path, jint offset, jbyteArray timecode) {
         DngCreator *creator = reinterpret_cast<DngCreator *>(creatorPtr);
         if (creator) {
             void *data = env->GetDirectBufferAddress(dngData);
-            size_t size = env->GetDirectBufferCapacity(dngData);
-            void *raw = env->GetDirectBufferAddress(rawData);
-            uint8_t* input = static_cast<uint8_t*>(raw) + offset;
-
-            uint16_t* binnedInput = nullptr;
-            const uint16_t* packInput = reinterpret_cast<const uint16_t*>(input);
-            size_t numSamples = static_cast<size_t>(creator->metadata.width) *
-                                static_cast<size_t>(creator->metadata.height);
-
-            if (creator->metadata.binning && creator->metadata.original_width > 0) {
-                int binnedW, binnedH;
-                binnedInput = creator->applyBayerBinning(
-                        input,
-                        creator->metadata.original_width,
-                        creator->metadata.original_height,
-                        binnedW, binnedH,
-                        creator->metadata.binning_uses_average);
-                packInput  = binnedInput;
-                numSamples = static_cast<size_t>(binnedW) * static_cast<size_t>(binnedH);
+            const jlong size = env->GetDirectBufferCapacity(dngData);
+            const jlong capacity = env->GetDirectBufferCapacity(rawData);
+            const auto *raw = static_cast<const uint8_t *>(env->GetDirectBufferAddress(rawData));
+            if (!data || !raw || offset < 0 || offset > capacity || size < 0) return;
+            std::vector<uint16_t> scratch;
+            const auto &m = creator->metadata;
+            const auto *pixels = creator->sourcePixels(raw + offset, capacity - offset,
+                                                       m.original_width, m.original_height, scratch);
+            if (!pixels) return;
+            std::unique_ptr<uint16_t[]> binned;
+            if (m.binning) {
+                int w, h;
+                binned.reset(creator->applyBayerBinning(pixels, m.original_width, m.original_height,
+                                                        w, h, m.binning_uses_average));
+                pixels = binned.get();
             }
-
-            creator->pack_10bit_big_endian_fast(
-                    packInput,
-                    reinterpret_cast<uint8_t*>(data) + creator->metadata.strip_offset + 8,
-                    numSamples,
-                    creator->encoding_table,
-                    creator->encoding_table_size);
-
-            if (binnedInput) {
-                delete[] binnedInput;
+            uint8_t tc[8];
+            if (timecode) {
+                if (env->GetArrayLength(timecode) != 8) return;
+                env->GetByteArrayRegion(timecode, 0, 8, reinterpret_cast<jbyte *>(tc));
+            }
+            if (!creator->updateFrame(static_cast<uint8_t *>(data), size, pixels, timecode ? tc : nullptr)) {
+                LOGE("Invalid CinemaDNG template layout");
+                return;
             }
 
             const char *pathStr = env->GetStringUTFChars(path, nullptr);
@@ -1297,10 +1384,9 @@ JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator
         }
     }
 
-    // Frees a buffer returned by createDNG (malloc'd by WriteToMemory).
-    // NewDirectByteBuffer does not take ownership: without this the ~128 MB+
-    // per DNG leaks permanently (GC cannot free malloc'd memory).
-    JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_freeDNG(JNIEnv *env, jobject obj, jobject dngData) {
+    // The v3 context owns buffers returned by createDNG.
+    // Java direct buffers do not release their native backing storage.
+    JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_freeDNG(JNIEnv *env, jobject obj, jlong creatorPtr, jobject dngData) {
         if (dngData == nullptr) {
             return;
         }
@@ -1308,6 +1394,6 @@ JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator
         if (ptr == nullptr) {
             return;
         }
-        free(ptr);
+        reinterpret_cast<DngCreator *>(creatorPtr)->freeBuffer(ptr);
     }
 }

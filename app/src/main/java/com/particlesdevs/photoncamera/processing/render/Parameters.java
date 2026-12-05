@@ -111,6 +111,7 @@ public class Parameters {
     public int physicalID = 0;
     public int logicalID = 0;
     /** Elapsed time in the merge and render stages, accumulated per shot. */
+    public String mergeStages = "", postStages = "", postGpuStages = "", postPhases = "";
     public long mergeTimeNs;
     public long postProcessingTimeNs;
     /** Highest VramStage (live+renderbuffer) sample this shot, MB. 0 = not measured. */
@@ -727,12 +728,16 @@ public class Parameters {
         params.cameraRotation = cameraRotation;
         params.gyroCalibration = gyroCalibration;
         params.CCT = CCT;
+        params.mergeStages = mergeStages;
+        params.postStages = postStages;
+        params.postGpuStages = postGpuStages;
+        params.postPhases = postPhases;
         params.mergeTimeNs = mergeTimeNs;
         params.postProcessingTimeNs = postProcessingTimeNs;
         return params;
     }
 
-    public String processingTimeDescription() {
+    private String processingTimeSummary() {
         long mergeMs = TimeUnit.NANOSECONDS.toMillis(mergeTimeNs);
         long postMs = TimeUnit.NANOSECONDS.toMillis(postProcessingTimeNs);
         return "TotalProcessingTime=" + (mergeMs + postMs) + "ms"
@@ -740,9 +745,28 @@ public class Parameters {
                 + "\n PostProcessingTime=" + postMs + "ms";
     }
 
+    public String processingStageDescription() {
+        return (mergeStages == null || mergeStages.isEmpty() ? "" : "\n VulkanMergeWallMs=" + mergeStages)
+                + (postPhases == null || postPhases.isEmpty() ? "" : "\n PostWallMs=" + postPhases)
+                + (postStages == null || postStages.isEmpty() ? "" : "\n VulkanPostWallMs=" + postStages)
+                + (postGpuStages == null || postGpuStages.isEmpty() ? "" : "\n VulkanPostGpuMs=" + postGpuStages);
+    }
+
+    public String processingTimeDescription() {
+        return processingTimeSummary() + processingStageDescription();
+    }
+
+    public String descriptionWithTimingTotals() {
+        return describe(processingTimeSummary());
+    }
+
     @NonNull
     @Override
     public String toString() {
+        return describe(processingTimeDescription());
+    }
+
+    private String describe(String timings) {
         return "parameters:\n" +
                 "\n hasGainMap=" + hasGainMap +
                 "\n FrameCount=" + FrameNumberSelector.frameCount +
@@ -760,7 +784,7 @@ public class Parameters {
                 "\n Color=" + PhotonCamera.getSettings().colorMethod +
                 "\n PreviewFormat=" + PhotonCamera.getSettings().previewFormat +
                 "\n FocalL=" + FltFormat(focalLength) +
-                "\n " + processingTimeDescription() +
+                "\n " + timings +
                 (PhotonCamera.DEBUG
                         ? "\n PeakVram=" + peakVramMB + "MB"
                         + "\n PeakMemory=" + peakMemoryMB + "MB"

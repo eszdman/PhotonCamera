@@ -4,16 +4,27 @@
 
 package com.particlesdevs.photoncamera.processing;
 
+import com.particlesdevs.photoncamera.api.ParseExif;
+import com.particlesdevs.photoncamera.api.Settings;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
+import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 
 import org.junit.Test;
 import org.mockito.MockedStatic;
+
+import java.io.StringReader;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
@@ -39,6 +50,38 @@ public class StackedDngTimingTest {
         parameters.postProcessingTimeNs = 85_000_000L;
         assertEquals("TotalProcessingTime=335ms\n MergeTime=250ms\n PostProcessingTime=85ms",
                 parameters.processingTimeDescription());
+    }
+
+    @Test
+    public void jpegMovesPerStageValuesIntoOrderedXmpWhileKeepingTotals() throws Exception {
+        Parameters parameters = mock(Parameters.class, CALLS_REAL_METHODS);
+        parameters.mergeTimeNs = 250_000_000;
+        parameters.postProcessingTimeNs = 85_000_000;
+        parameters.mergeStages = " javaSetup=1.5\n VulkanMergeGpuMs= upload=2.0\n HalideWorkerOverlapMs= matchFrames=3.0";
+        parameters.postPhases = "render=85.0";
+        parameters.postStages = "A&B=20.0";
+        parameters.postGpuStages = "A&B=18.5";
+        ParseExif.ExifData data = new ParseExif.ExifData();
+        try (MockedStatic<PhotonCamera> camera = mockStatic(PhotonCamera.class);
+             MockedStatic<PreferenceKeys> preferences = mockStatic(PreferenceKeys.class)) {
+            camera.when(PhotonCamera::getSettings).thenReturn(new Settings());
+            data.setRenderedProcessing(parameters, false);
+        }
+        assertTrue(data.IMAGE_DESCRIPTION.contains("TotalProcessingTime=335ms\n MergeTime=250ms\n PostProcessingTime=85ms"));
+        assertTrue(data.IMAGE_DESCRIPTION.contains("FrameCount="));
+        assertFalse(data.IMAGE_DESCRIPTION.contains("WallMs="));
+        assertFalse(data.IMAGE_DESCRIPTION.contains("GpuMs="));
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        NodeList stages = factory.newDocumentBuilder().parse(new InputSource(new StringReader(
+                ProcessingXmp.packet(data.timingRdf)))).getElementsByTagNameNS(
+                "http://www.w3.org/1999/02/22-rdf-syntax-ns#", "li");
+        assertEquals(6, stages.getLength());
+        Element gpu = (Element) stages.item(5);
+        String namespace = gpu.lookupNamespaceURI("photon");
+        assertEquals("VulkanPostGpuMs", gpu.getAttributeNS(namespace, "Group"));
+        assertEquals("A&B", gpu.getAttributeNS(namespace, "Stage"));
+        assertEquals("18.5", gpu.getAttributeNS(namespace, "Milliseconds"));
     }
 
     @Test

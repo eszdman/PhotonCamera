@@ -27,7 +27,7 @@ import java.nio.file.Path;
  */
 public final class UltraHdrEncoder {
 
-    private static final int DEFAULT_QUALITY = 95;
+    public static final int JPEG_QUALITY = 95;
 
     private UltraHdrEncoder() {}
 
@@ -38,10 +38,6 @@ public final class UltraHdrEncoder {
      * @return Ultra HDR JPEG bytes
      */
     public static byte[] encode(Bitmap sdr, GainMapComputer.Result gm, ParseExif.ExifData exif) {
-        if (sdr != null && !sdr.isRecycled() && exif != null) {
-            exif.IMAGE_WIDTH = String.valueOf(sdr.getWidth());
-            exif.IMAGE_LENGTH = String.valueOf(sdr.getHeight());
-        }
         // The two compresses are independent (distinct bitmaps, deterministic
         // per-input encoders): run them together, so latency is the max
         // instead of the sum. Byte-identical outputs either way.
@@ -50,7 +46,7 @@ public final class UltraHdrEncoder {
         final Throwable[] failure = new Throwable[1];
         Thread sdrThread = new Thread(() -> {
             try {
-                sdrHolder[0] = compress(sdr, DEFAULT_QUALITY);
+                sdrHolder[0] = compress(sdr, JPEG_QUALITY);
             } catch (Throwable t) {
                 failure[0] = t;
             }
@@ -58,7 +54,7 @@ public final class UltraHdrEncoder {
         Thread gainThread = new Thread(() -> {
             try {
                 final ByteArrayOutputStream gainOut = new ByteArrayOutputStream();
-                if (!gm.gainMap.compress(Bitmap.CompressFormat.JPEG, DEFAULT_QUALITY, gainOut)) {
+                if (!gm.gainMap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, gainOut)) {
                     throw new RuntimeException("Failed to compress gain map");
                 }
                 gainHolder[0] = gainOut.toByteArray();
@@ -81,12 +77,18 @@ public final class UltraHdrEncoder {
             }
             throw new RuntimeException("Parallel compress failed", failure[0]);
         }
-        final byte[] sdrJpeg = sdrHolder[0];
-        final byte[] sdrJpegExif = (exif != null) ? injectExif(sdrJpeg, exif) : sdrJpeg;
-        final byte[] gainMapJpeg = gainHolder[0];
-
-        return UltraHdrContainer.encode(sdrJpegExif, gainMapJpeg,
+        return assemble(sdrHolder[0], gainHolder[0], sdr.getWidth(), sdr.getHeight(), exif,
                 gm.gainMapMin, gm.gainMapMax, gm.hdrCapacityMax);
+    }
+
+    public static byte[] assemble(byte[] base, byte[] gain, int width, int height,
+                                  ParseExif.ExifData exif, float min, float max, float capacity) {
+        if (exif != null) {
+            exif.IMAGE_WIDTH = String.valueOf(width);
+            exif.IMAGE_LENGTH = String.valueOf(height);
+            base = injectExif(base, exif);
+        }
+        return UltraHdrContainer.encode(base, gain, min, max, capacity, exif == null ? "" : exif.timingRdf);
     }
 
     private static byte[] compress(Bitmap bmp, int quality) {
@@ -116,7 +118,7 @@ public final class UltraHdrEncoder {
         try {
             tmp = File.createTempFile("uhdr_exif_", ".jpg");
             Files.write(tmp.toPath(), jpeg);
-            ExifInterface inter = ParseExif.setAllAttributes(tmp, exif);
+            ExifInterface inter = ParseExif.setJpegAttributes(tmp, exif);
             if (inter != null) inter.saveAttributes();
             return Files.readAllBytes(tmp.toPath());
         } catch (IOException e) {

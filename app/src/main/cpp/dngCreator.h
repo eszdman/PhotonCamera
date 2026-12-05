@@ -50,10 +50,8 @@ struct DngMetadata {
     bool has_as_shot_neutral = false;
     bool has_as_shot_white_xy = false;
     bool has_analog_balance = false;
-    size_t strip_offset = 0;
+    size_t strip_offset = 0; // Absolute byte position in the serialized DNG.
     unsigned short* delinearizationTable = nullptr;
-    double frame_rate = 0.0;
-    bool has_frame_rate = false;
     bool binning = false;
     bool binning_uses_average = false;
     int original_width = 0;
@@ -68,7 +66,7 @@ extern "C" {
 JNIEXPORT jlong JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_create(JNIEnv *env, jobject obj);
 
 JNIEXPORT jobject JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_createDNG(
-    JNIEnv *env, jobject obj, jlong creatorPtr, jint width, jint height, jobject imageData);
+    JNIEnv *env, jobject obj, jlong creatorPtr, jint width, jint height, jobject imageData, jint stride, jboolean raw10);
 
 JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_setOrientation(
         JNIEnv *env, jobject obj, jlong creatorPtr, jint orientation);
@@ -122,6 +120,8 @@ JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator
 
 JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_setDescription(
         JNIEnv *env, jobject obj, jlong creatorPtr, jstring model);
+JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_setXmp(
+        JNIEnv *env, jobject obj, jlong creatorPtr, jbyteArray packet);
 JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_DngCreator_setSoftware(
         JNIEnv *env, jobject obj, jlong creatorPtr, jstring model);
 

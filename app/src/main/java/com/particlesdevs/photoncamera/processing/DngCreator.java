@@ -7,6 +7,7 @@ import com.particlesdevs.photoncamera.processing.render.Parameters;
 
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -27,8 +28,8 @@ public class DngCreator {
 
     // Native methods
     private native long create();
-    private native ByteBuffer createDNG(long nativePtr, int width, int height, ByteBuffer rawImageData);
-    private native void freeDNG(ByteBuffer dngData);
+    private native ByteBuffer createDNG(long nativePtr, int width, int height, ByteBuffer rawImageData, int stride, boolean raw10);
+    private native void freeDNG(long nativePtr, ByteBuffer dngData);
     private native void setOrientation(long nativePtr, int orientation);
     private native void setWhiteLevel(long nativePtr, double whiteLevel);
     private native void setBlackLevel(long nativePtr, short[] blackLevel);
@@ -45,6 +46,7 @@ public class DngCreator {
     private native void setCalibrationIlluminant2(long nativePtr, short illuminant);
     private native void setUniqueCameraModel(long nativePtr, String model);
     private native void setDescription(long nativePtr, String desc);
+    private native void setXmp(long nativePtr, byte[] packet);
     private native void setSoftware(long nativePtr, String soft);
     private native void setIso(long nativePtr, short iso);
     private native void setExposureTime(long nativePtr, double exposureTime);
@@ -62,7 +64,7 @@ public class DngCreator {
     private native void setBitsPerSample(long nativePtr, int bps);
     private native void setBinning(long nativePtr, boolean binning);
     private native void destroy(long nativePtr);
-    private native void writeFile(long nativePtr, ByteBuffer dngBuffer, ByteBuffer raw, String path, int offset);
+    private native void writeFile(long nativePtr, ByteBuffer dngBuffer, ByteBuffer raw, String path, int offset, byte[] timecode);
     private native void openArchive(long nativePtr, String path);
     private native void openArchiveByFd(long nativePtr, int fd);
     private native void closeArchive(long nativePtr);
@@ -421,12 +423,23 @@ public class DngCreator {
     }
 
     public ByteBuffer dngBuffer(ByteBuffer buffer, int width, int height) {
-        ByteBuffer dngData = createDNG(nativePtr, width, height, buffer);
-        return dngData;
+        return dngBuffer(buffer, width, height, 0, false);
+    }
+
+    public ByteBuffer dngBuffer(ByteBuffer buffer, int width, int height, int stride, boolean raw10) {
+        ByteBuffer nativeBuffer = createDNG(nativePtr, width, height, buffer, stride, raw10);
+        if (nativeBuffer == null) throw new IllegalArgumentException("Unable to create DNG template");
+        try {
+            ByteBuffer template = ByteBuffer.allocateDirect(nativeBuffer.capacity());
+            template.put(nativeBuffer).rewind();
+            return template;
+        } finally {
+            freeDNG(nativePtr, nativeBuffer);
+        }
     }
 
     public void writeBuffer(OutputStream outputStream, ByteBuffer buffer, int width, int height) {
-        ByteBuffer dngData = createDNG(nativePtr, width, height, buffer);
+        ByteBuffer dngData = createDNG(nativePtr, width, height, buffer, 0, false);
         if (dngData == null) {
             throw new RuntimeException("Failed to create DNG data");
         }
@@ -443,14 +456,16 @@ public class DngCreator {
         } catch (Exception e) {
             throw new RuntimeException("Failed to write DNG data to output stream", e);
         } finally {
-            // malloc'd by WriteToMemory: NewDirectByteBuffer takes no
-            // ownership, so an explicit free is the only release path.
-            freeDNG(dngData);
+            freeDNG(nativePtr, dngData);
         }
     }
 
     public void writeFile(ByteBuffer dngBuffer, ByteBuffer raw, String path, int offset) {
-        writeFile(nativePtr, dngBuffer, raw, path, offset);
+        writeFile(nativePtr, dngBuffer, raw, path, offset, null);
+    }
+
+    public void writeFile(ByteBuffer dngBuffer, ByteBuffer raw, String path, int offset, byte[] timecode) {
+        writeFile(nativePtr, dngBuffer, raw, path, offset, timecode);
     }
 
     double[] toDouble(float[] array) {
@@ -466,7 +481,10 @@ public class DngCreator {
         for (int i = 0; i < 4; i++) {
             blackLevel[i] = (short) parameters.blackLevel[i];
         }
-        setDescription(parameters.toString());
+        setDescription(parameters.descriptionWithTimingTotals());
+        String timingRdf = ProcessingXmp.rdfDescription(parameters.processingStageDescription());
+        setXmp(nativePtr, timingRdf.isEmpty() ? null
+                : ProcessingXmp.packet(timingRdf).getBytes(StandardCharsets.UTF_8));
         setSoftware("PhotonCamera v" + BuildConfig.VERSION_NAME+BuildConfig.VERSION_CODE);
         
         // Set current date and time

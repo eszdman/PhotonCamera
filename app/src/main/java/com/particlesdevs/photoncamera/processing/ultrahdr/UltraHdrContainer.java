@@ -1,5 +1,7 @@
 package com.particlesdevs.photoncamera.processing.ultrahdr;
 
+import com.particlesdevs.photoncamera.processing.ProcessingXmp;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -26,8 +28,6 @@ import java.nio.charset.StandardCharsets;
  */
 public final class UltraHdrContainer {
 
-    private static final byte[] XMP_IDENTIFIER =
-            "http://ns.adobe.com/xap/1.0/\u0000".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] MPF_IDENTIFIER = {'M', 'P', 'F', 0};
 
     private UltraHdrContainer() {}
@@ -42,14 +42,19 @@ public final class UltraHdrContainer {
      */
     public static byte[] encode(byte[] sdrJpeg, byte[] gainMapJpeg,
                                 float gainMapMin, float gainMapMax, float hdrCapacityMax) {
+        return encode(sdrJpeg, gainMapJpeg, gainMapMin, gainMapMax, hdrCapacityMax, "");
+    }
+
+    static byte[] encode(byte[] sdrJpeg, byte[] gainMapJpeg, float gainMapMin, float gainMapMax,
+                         float hdrCapacityMax, String timingRdf) {
         // Gain-map image XMP must be assembled first so the primary GContainer can
         // reference the gain-map image's full (XMP-inclusive) length.
         final byte[] gainMapXmp = buildGainMapXmp(gainMapMin, gainMapMax, hdrCapacityMax);
-        final byte[] gainMapApp1 = buildApp1(gainMapXmp);
+        final byte[] gainMapApp1 = ProcessingXmp.app1(gainMapXmp);
         final byte[] gainMapJpegXmp = prependApp1(gainMapJpeg, gainMapApp1);
 
-        final byte[] primaryXmp = buildPrimaryXmp(gainMapJpegXmp.length);
-        final byte[] xmpApp1 = buildApp1(primaryXmp);
+        final byte[] primaryXmp = buildPrimaryXmp(gainMapJpegXmp.length, timingRdf);
+        final byte[] xmpApp1 = ProcessingXmp.app1(primaryXmp);
 
         // Locate insertion point: right before the first non APPn/COM marker.
         int insertPos = 2; // skip SOI
@@ -91,7 +96,7 @@ public final class UltraHdrContainer {
     // XMP packets
     // ------------------------------------------------------------------------
 
-    private static byte[] buildPrimaryXmp(int gainMapLen) {
+    private static byte[] buildPrimaryXmp(int gainMapLen, String timingRdf) {
         final String xml = "<?xpacket begin=\"﻿\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
                 + "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"PhotonCamera\">\n"
                 + " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
@@ -112,6 +117,7 @@ public final class UltraHdrContainer {
                 + "    </rdf:Seq>\n"
                 + "   </Container:Directory>\n"
                 + "  </rdf:Description>\n"
+                + timingRdf
                 + " </rdf:RDF>\n"
                 + "</x:xmpmeta>\n"
                 + "<?xpacket end=\"w\"?>\n";
@@ -149,24 +155,6 @@ public final class UltraHdrContainer {
     // ------------------------------------------------------------------------
     // APP1 wrapper (XMP)
     // ------------------------------------------------------------------------
-
-    private static byte[] buildApp1(byte[] packet) {
-        int total = 2 + XMP_IDENTIFIER.length + packet.length;
-        byte[] padded = packet;
-        if (total % 2 != 0) {
-            padded = new byte[packet.length + 1];
-            System.arraycopy(packet, 0, padded, 0, packet.length);
-            padded[packet.length] = (byte) ' ';
-            total++;
-        }
-        final ByteBuffer bb = ByteBuffer.allocate(total + 2).order(ByteOrder.BIG_ENDIAN);
-        bb.put((byte) 0xFF);
-        bb.put((byte) 0xE1);
-        bb.putShort((short) (2 + XMP_IDENTIFIER.length + padded.length));
-        bb.put(XMP_IDENTIFIER);
-        bb.put(padded);
-        return bb.array();
-    }
 
     private static byte[] prependApp1(byte[] jpeg, byte[] app1) {
         final ByteBuffer bb = ByteBuffer.allocate(jpeg.length + app1.length).order(ByteOrder.BIG_ENDIAN);

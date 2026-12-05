@@ -7,6 +7,7 @@ import android.os.Build;
 import com.particlesdevs.photoncamera.util.Log;
 import androidx.exifinterface.media.ExifInterface;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import java.io.ByteArrayOutputStream;
@@ -120,7 +121,15 @@ public class ParseExif {
         data.IMAGE_DESCRIPTION = parameters.toString();
     }
 
+    public static ExifInterface setJpegAttributes(File file, ExifData data) {
+        return setAllAttributes(file, data, data.jpegDescription == null ? data.IMAGE_DESCRIPTION : data.jpegDescription);
+    }
+
     public static ExifInterface setAllAttributes(File file, ExifData data) {
+        return setAllAttributes(file, data, data.IMAGE_DESCRIPTION);
+    }
+
+    private static ExifInterface setAllAttributes(File file, ExifData data, String description) {
         ExifInterface inter = null;
         try {
             inter = new ExifInterface(file);
@@ -141,7 +150,7 @@ public class ParseExif {
         inter.setAttribute(TAG_COMPRESSION, data.COMPRESSION);
         inter.setAttribute(TAG_COLOR_SPACE, data.COLOR_SPACE);
         inter.setAttribute(TAG_EXIF_VERSION, data.EXIF_VERSION);
-        inter.setAttribute(TAG_IMAGE_DESCRIPTION, data.IMAGE_DESCRIPTION);
+        inter.setAttribute(TAG_IMAGE_DESCRIPTION, description);
         if (data.WHITE_BALANCE != null) inter.setAttribute(TAG_WHITE_BALANCE, data.WHITE_BALANCE);
         // Rendered still dimensions (set by encoders from the Bitmap; readers
         // such as gallery details rely on these, notably for HEIC where
@@ -177,7 +186,7 @@ public class ParseExif {
             stub.recycle();
             tmp = File.createTempFile("exif_app1_", ".jpg");
             Files.write(tmp.toPath(), os.toByteArray());
-            ExifInterface inter = setAllAttributes(tmp, data);
+            ExifInterface inter = setJpegAttributes(tmp, data);
             if (inter != null) {
                 inter.saveAttributes();
             }
@@ -260,6 +269,21 @@ public class ParseExif {
     }
 
     public static class ExifData {
+        private String jpegDescription;
+        public String timingRdf = "";
+
+        public void setRenderedProcessing(Parameters parameters, boolean heic) {
+            timingRdf = ProcessingXmp.rdfDescription(parameters.processingStageDescription());
+            jpegDescription = parameters.descriptionWithTimingTotals();
+            IMAGE_DESCRIPTION = heic ? parameters.toString() : jpegDescription;
+        }
+
+        public void setRenderedJpeg(int width, int height, int quality) {
+            IMAGE_WIDTH = String.valueOf(width);
+            IMAGE_LENGTH = String.valueOf(height);
+            COMPRESSION = String.valueOf(quality);
+        }
+
         public final String MODEL = Build.MODEL;
         public final String MAKE = Build.BRAND;
         public final String COPYRIGHT = "PhotonCamera";

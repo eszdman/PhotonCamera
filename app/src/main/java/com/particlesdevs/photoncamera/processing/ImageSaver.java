@@ -127,24 +127,29 @@ public class ImageSaver {
 
     public static class Util {
         public static boolean saveBitmapAsJPG(Path fileToSave, Bitmap img, int jpgQuality, ParseExif.ExifData exifData) {
-            exifData.COMPRESSION = String.valueOf(jpgQuality);
-            if (img != null && !img.isRecycled()) {
-                exifData.IMAGE_WIDTH = String.valueOf(img.getWidth());
-                exifData.IMAGE_LENGTH = String.valueOf(img.getHeight());
-            }
             try {
-                OutputStream outputStream = Files.newOutputStream(fileToSave);
-                img.compress(Bitmap.CompressFormat.JPEG, jpgQuality, outputStream);
-                outputStream.flush();
-                outputStream.close();
+                try (OutputStream out = Files.newOutputStream(fileToSave)) {
+                    if (!img.compress(Bitmap.CompressFormat.JPEG, jpgQuality, out)) return false;
+                }
+                int width = img.getWidth(), height = img.getHeight();
                 img.recycle();
-                ExifInterface inter = ParseExif.setAllAttributes(fileToSave.toFile(), exifData);
-                inter.saveAttributes();
+                writeJpegExif(fileToSave, width, height, jpgQuality, exifData);
                 return true;
             } catch (IOException e) {
                 e.printStackTrace();
                 return false;
             }
+        }
+
+        public static void writeJpegExif(Path file, int width, int height, int quality,
+                                         ParseExif.ExifData exif) throws IOException {
+            if (exif == null) return;
+            exif.setRenderedJpeg(width, height, quality);
+            ExifInterface inter = ParseExif.setJpegAttributes(file.toFile(), exif);
+            if (inter == null) throw new IOException("Cannot open rendered JPEG for EXIF");
+            if (!exif.timingRdf.isEmpty())
+                inter.setAttribute(ExifInterface.TAG_XMP, ProcessingXmp.packet(exif.timingRdf));
+            inter.saveAttributes();
         }
 
         /*public static boolean saveBitmapAsAVIF(Path fileToSave, Bitmap img, int jpgQuality, ParseExif.ExifData exifData) {
@@ -296,7 +301,7 @@ public class ImageSaver {
                                             ByteBuffer buffer, Parameters parameters) {
             DngCreator dngCreator = new DngCreator();
             dngCreator.setParameters(parameters);
-            dngCreator.setCompression(false);
+            dngCreator.setCompression(true);
             //dngCreator.setBinning(true);
             try {
                 OutputStream outputStream = Files.newOutputStream(dngFilePath);

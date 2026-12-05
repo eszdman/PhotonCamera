@@ -21,9 +21,12 @@ set(VERSION_BUILD ${CMAKE_MATCH_1})
 string(REGEX MATCH "VERSION_NAME=([0-9,.]*)" _ ${ver})
 set(VERSION_NAME ${CMAKE_MATCH_1})
 
-file(DOWNLOAD
-        https://raw.githubusercontent.com/ParticlesDevs/tinydng/refs/heads/master/tiny_dng_writer.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/deps/tiny_dng_writer.h)
+# PhotonCamera's v3 CinemaDNG writer.
+include(FetchContent)
+FetchContent_Declare(tinydng_v3
+    URL https://codeload.github.com/ParticlesDevs/tinydng/tar.gz/90968ed327f9ba181d9c77019e6827a039a21681
+    URL_HASH SHA256=65e677fb5a69235019dff716197f8c3b508225cbefd9d71b850a6c9019a211f0)
+FetchContent_MakeAvailable(tinydng_v3)
 
 if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/deps/technicallyflac.h)
     file(DOWNLOAD
@@ -226,6 +229,7 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
+        tinydng
         log
         dl
 )
