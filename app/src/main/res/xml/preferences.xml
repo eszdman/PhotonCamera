@@ -527,8 +527,8 @@
                 android:entryValues="@array/viewfinder_background_entryValues"
                 android:defaultValue="@string/pref_viewfinder_background_default_value"/>
     </PreferenceCategory>
-    <PreferenceCategory
-            android:layout="@layout/preference_category_layout"
+    <com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup
+            android:layout="@layout/preference_category_collapsible"
             android:key="@string/pref_category_advanced_key"
             android:title="@string/advanced">
         <ListPreference
@@ -653,7 +653,7 @@
                 android:icon="@drawable/ic_bayer">
             <!-- Sensor config preferences will be added here dynamically -->
         </PreferenceScreen>
-    </PreferenceCategory>
+    </com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup>
     <PreferenceCategory
             android:layout="@layout/preference_category_layout"
             android:key="@string/pref_category_device_key"

@@ -15,6 +15,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.MarginLayoutParams;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
@@ -22,6 +23,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.widget.SearchView;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -30,6 +32,7 @@ import androidx.fragment.app.DialogFragment;
 import androidx.fragment.app.FragmentTransaction;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
+import androidx.preference.PreferenceGroup;
 import androidx.preference.PreferenceManager;
 import androidx.preference.PreferenceScreen;
 
@@ -45,6 +48,7 @@ import com.particlesdevs.photoncamera.settings.BackupRestoreUtil;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.settings.SettingsManager;
 import com.particlesdevs.photoncamera.settings.TunablePreferenceGenerator;
+import com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.ResetPreferences;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
 import com.particlesdevs.photoncamera.util.Log;
@@ -103,10 +107,12 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
         // Setup window insets to handle navigation bar
         setupWindowInsets();
 
-        getSupportFragmentManager()
-                .beginTransaction()
-                .replace(R.id.settings_container, new SettingsFragment())
-                .commit();
+        if (savedInstanceState == null) {
+            getSupportFragmentManager()
+                    .beginTransaction()
+                    .replace(R.id.settings_container, new SettingsFragment())
+                    .commit();
+        }
         getSupportFragmentManager().registerFragmentLifecycleCallbacks(new FragmentLifeCycleMonitor(), true);
 
         // Video modes land directly on the Video settings screen; the general
@@ -185,6 +191,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
 
     public static class SettingsFragment extends PreferenceFragmentCompat implements SharedPreferences.OnSharedPreferenceChangeListener, PreferenceManager.OnPreferenceTreeClickListener {
         private static final String KEY_MAIN_PARENT_SCREEN = "prefscreen";
+        private static final String TUNABLE_SCREEN = "pref_tunable_submenu";
+        private static final String STATE_TUNABLE_QUERY = "tunable_search_query";
         private Activity activity;
         private SettingsManager mSettingsManager;
         private Context mContext;
@@ -234,7 +242,7 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
             String rootKey = getArguments() != null ? getArguments().getString(PreferenceFragmentCompat.ARG_PREFERENCE_ROOT) : null;
             Log.d("SettingsFragment", "onCreate with rootKey: " + rootKey);
             
-            if ("pref_tunable_submenu".equals(rootKey)) {
+            if (TUNABLE_SCREEN.equals(rootKey)) {
                 Log.d("SettingsFragment", "This is the tunable submenu fragment, generating preferences now");
                 generateTunablePreferences();
             }
@@ -605,7 +613,61 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
         @Override
         public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
             if (container != null) container.removeAllViews();
-            return super.onCreateView(inflater, container, savedInstanceState);
+            View preferences = super.onCreateView(inflater, container, savedInstanceState);
+            if (!TUNABLE_SCREEN.equals(getPreferenceScreen().getKey())) return preferences;
+
+            LinearLayout layout = (LinearLayout) inflater.inflate(R.layout.tunable_settings_search, container, false);
+            layout.addView(preferences, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            SearchView search = layout.findViewById(R.id.tunable_search);
+            View empty = layout.findViewById(R.id.tunable_search_empty);
+            search.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+                @Override
+                public boolean onQueryTextChange(String text) {
+                    String query = text.trim().toLowerCase(Locale.ROOT);
+                    boolean hasResults = filterTunables(getPreferenceScreen(), query);
+                    empty.setVisibility(hasResults ? View.GONE : View.VISIBLE);
+                    return true;
+                }
+
+                @Override
+                public boolean onQueryTextSubmit(String text) {
+                    search.clearFocus();
+                    return true;
+                }
+            });
+            if (savedInstanceState != null) {
+                search.setQuery(savedInstanceState.getString(STATE_TUNABLE_QUERY, ""), false);
+            }
+            return layout;
+        }
+
+        @Override
+        public void onSaveInstanceState(@NonNull Bundle outState) {
+            super.onSaveInstanceState(outState);
+            if (getView() == null) return;
+            SearchView search = getView().findViewById(R.id.tunable_search);
+            if (search != null) outState.putString(STATE_TUNABLE_QUERY, search.getQuery().toString());
+        }
+
+        private boolean filterTunables(PreferenceGroup group, String query) {
+            boolean hasResults = false;
+            for (int i = 0; i < group.getPreferenceCount(); i++) {
+                Preference preference = group.getPreference(i);
+                boolean matches = query.isEmpty() || containsQuery(preference.getTitle(), query)
+                        || containsQuery(preference.getSummary(), query);
+                if (preference instanceof CollapsiblePreferenceGroup) {
+                    CollapsiblePreferenceGroup category = (CollapsiblePreferenceGroup) preference;
+                    category.setSearchActive(!query.isEmpty());
+                    matches = filterTunables(category, matches ? "" : query);
+                }
+                preference.setVisible(matches);
+                hasResults |= matches;
+            }
+            return hasResults;
+        }
+
+        private boolean containsQuery(CharSequence text, String query) {
+            return text != null && text.toString().toLowerCase(Locale.ROOT).contains(query);
         }
 
         @Override

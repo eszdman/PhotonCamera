@@ -4,12 +4,13 @@ import android.content.Context;
 import android.text.InputType;
 import androidx.preference.EditTextPreference;
 import androidx.preference.ListPreference;
-import androidx.preference.PreferenceCategory;
+import androidx.preference.PreferenceGroup;
 import androidx.preference.PreferenceScreen;
 
 import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.settings.annotations.Tunable;
 import com.particlesdevs.photoncamera.settings.annotations.TunableAction;
+import com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableActionPreference;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableCheckBoxPreference;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableListPreference;
@@ -31,6 +32,7 @@ import java.util.Locale;
  */
 public class TunablePreferenceGenerator {
     private static final String TAG = "TunablePrefGen";
+    private static final int COLLAPSE_AT_COUNT = 8;
     
     // List of classes to scan for @Tunable annotations
     private static final List<Class<?>> TUNABLE_CLASSES = new ArrayList<>();
@@ -94,7 +96,7 @@ public class TunablePreferenceGenerator {
                 fields.sort((a, b) -> Integer.compare(a.order, b.order));
                 
                 // Find or create category in the tunable submenu
-                PreferenceCategory category = findOrCreateCategory(context, tunableSubmenu, categoryName);
+                PreferenceGroup category = findOrCreateCategory(context, tunableSubmenu, categoryName);
                 Log.d(TAG, "Category created/found: " + categoryName);
                 
                 // Add preferences for each field
@@ -117,7 +119,7 @@ public class TunablePreferenceGenerator {
                     String key = "pref_tunable_action_" + clazz.getSimpleName().toLowerCase(Locale.ROOT)
                             + "_" + method.getName().toLowerCase(Locale.ROOT);
                     if (tunableSubmenu.findPreference(key) != null) continue;
-                    PreferenceCategory category = findOrCreateCategory(context, tunableSubmenu, action.category());
+                    PreferenceGroup category = findOrCreateCategory(context, tunableSubmenu, action.category());
                     TunableActionPreference preference = new TunableActionPreference(context, method, action);
                     preference.setKey(key);
                     category.addPreference(preference);
@@ -168,21 +170,14 @@ public class TunablePreferenceGenerator {
         }
     }
     
-    private static PreferenceCategory findOrCreateCategory(Context context, PreferenceScreen screen, String categoryName) {
-        // Try to find existing category
-        String categoryKey = "pref_category_tunable_" + categoryName.toLowerCase().replace(" ", "_");
-        
-        for (int i = 0; i < screen.getPreferenceCount(); i++) {
-            if (screen.getPreference(i) instanceof PreferenceCategory) {
-                PreferenceCategory cat = (PreferenceCategory) screen.getPreference(i);
-                if (categoryKey.equals(cat.getKey())) {
-                    return cat;
-                }
-            }
+    private static PreferenceGroup findOrCreateCategory(Context context, PreferenceScreen screen, String categoryName) {
+        String categoryKey = "pref_category_tunable_" + categoryName.toLowerCase(Locale.ROOT).replace(" ", "_");
+        PreferenceGroup existing = screen.findPreference(categoryKey);
+        if (existing != null) {
+            return existing;
         }
-        
-        // Create new category
-        PreferenceCategory category = new PreferenceCategory(context);
+
+        CollapsiblePreferenceGroup category = new CollapsiblePreferenceGroup(context, COLLAPSE_AT_COUNT);
         category.setKey(categoryKey);
         category.setTitle("Tunable - " + categoryName);
         screen.addPreference(category);
@@ -190,9 +185,10 @@ public class TunablePreferenceGenerator {
         return category;
     }
     
-    private static void addPreference(Context context, PreferenceCategory category, TunableFieldInfo info) {
+    private static void addPreference(Context context, PreferenceGroup category, TunableFieldInfo info) {
         Tunable annotation = info.annotation;
         String prefKey = "pref_tunable_" + info.className.toLowerCase() + "_" + info.fieldName.toLowerCase();
+        if (category.findPreference(prefKey) != null) return;
 
         // String fields with entries/entryValues become a list selector
         if (info.fieldType == String.class
@@ -302,7 +298,7 @@ public class TunablePreferenceGenerator {
      * Creates a plain text input preference (no slider) when the annotation step is 0.
      * The value is stored as a String and parsed back to the field type on injection.
      */
-    private static void addFreeTextPreference(Context context, PreferenceCategory category, String prefKey, TunableFieldInfo info) {
+    private static void addFreeTextPreference(Context context, PreferenceGroup category, String prefKey, TunableFieldInfo info) {
         Tunable annotation = info.annotation;
         float defaultValue = getFieldDefaultValue(info);
         Class<?> fieldType = info.fieldType;
@@ -348,7 +344,7 @@ public class TunablePreferenceGenerator {
      * Creates a ListPreference (dropdown/dialog list) when the annotation provides entries and entryValues.
      * Supports long press to reset to default.
      */
-    private static void addListPreference(Context context, PreferenceCategory category, String prefKey, TunableFieldInfo info) {
+    private static void addListPreference(Context context, PreferenceGroup category, String prefKey, TunableFieldInfo info) {
         Tunable annotation = info.annotation;
         TunableListPreference listPref = new TunableListPreference(context);
         listPref.setKey(prefKey);

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="@dimen/preference_category_text_height"
+    android:gravity="center_vertical"
+    android:paddingStart="@dimen/preference_row_horizontal_padding"
+    android:paddingEnd="@dimen/preference_row_horizontal_padding">
+
+    <TextView
+        android:id="@android:id/title"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:textAppearance="@style/TextAppearance.Material3.TitleSmall"
+        android:textColor="?attr/colorPrimary" />
+
+    <ImageView
+        android:id="@+id/group_chevron"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:importantForAccessibility="no"
+        android:src="@drawable/chevron_up"
+        android:tint="?attr/colorPrimary" />
+</LinearLayout>

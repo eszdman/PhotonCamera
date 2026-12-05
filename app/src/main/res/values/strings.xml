@@ -140,6 +140,10 @@
     <string name="fetch_configurations">Fetch Configurations</string>
     <string name="fetch_configurations_summary">Download device-specific tuning from the network and update cached settings</string>
     <string name="advanced">Advanced</string>
+    <string name="settings_group_expanded">Expanded</string>
+    <string name="settings_group_collapsed">Collapsed</string>
+    <string name="search_tunable_settings">Search tunable settings</string>
+    <string name="no_matching_tunable_settings">No matching settings</string>
     <string name="sensor_configurations">Sensor Configurations</string>
     <string name="sensor_configurations_summary">Per-sensor tuning parameters (physical camera id)</string>
     <string name="pref_category_device_key_title">Device</string>
