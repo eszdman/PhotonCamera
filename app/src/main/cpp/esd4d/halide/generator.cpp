@@ -105,6 +105,13 @@ public:
 
     Output<Buffer<float>> alignments{"alignments", 3};
 
+    GeneratorParam<bool> export_l0{"export_l0", false};
+    Output<Buffer<uint8_t>> *alt_l0 = nullptr;
+
+    void configure() {
+        if (export_l0) alt_l0 = add_output<Buffer<uint8_t>>("alt_l0", 2);
+    }
+
     void generate() {
         if ((int)max_level != 4) {
             std::fprintf(stderr, "alignburst_f16: exactly 5 levels required\n");
@@ -136,7 +143,14 @@ public:
         levels.push_back(wrap(base_l4, "bl4f"));
         Func alt_f("alt_raw_f16");
         alt_f(x, y) = alt_raw(x, y);
-        alignments = build_alignments(levels, alt_f, raw_w, raw_h, p);
+        Func plane;
+        alignments = build_alignments(levels, alt_f, raw_w, raw_h, p, nullptr, nullptr,
+                                      alt_l0 ? &plane : nullptr);
+        if (alt_l0) {
+            *alt_l0 = plane;
+            alt_l0->dim(0).set_bounds(0, raw_w / 2);
+            alt_l0->dim(1).set_bounds(0, raw_h / 2);
+        }
     }
 };
 
@@ -207,6 +221,13 @@ public:
 
     Output<Buffer<float>> alignments{"alignments", 3};
 
+    GeneratorParam<bool> export_l0{"export_l0", false};
+    Output<Buffer<uint16_t>> *alt_l0 = nullptr;
+
+    void configure() {
+        if (export_l0) alt_l0 = add_output<Buffer<uint16_t>>("alt_l0", 2);
+    }
+
     void generate() {
         if ((int)max_level != 4) {
             std::fprintf(stderr, "alignburst_f16: exactly 5 levels required\n");
@@ -250,7 +271,14 @@ public:
         levels.push_back(wrap(base_l4, "bl4f"));
         Func alt_f("alt_raw_f16");
         alt_f(x, y) = alt_raw(x, y);
-        alignments = build_alignments(levels, alt_f, raw_w, raw_h, p);
+        Func plane;
+        alignments = build_alignments(levels, alt_f, raw_w, raw_h, p, nullptr, nullptr,
+                                      alt_l0 ? &plane : nullptr);
+        if (alt_l0) {
+            *alt_l0 = plane;
+            alt_l0->dim(0).set_bounds(0, raw_w / 2);
+            alt_l0->dim(1).set_bounds(0, raw_h / 2);
+        }
     }
 };
 

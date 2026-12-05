@@ -1,7 +1,9 @@
 package com.particlesdevs.photoncamera.processing.cpu;
 
 import android.annotation.SuppressLint;
+import android.content.res.AssetManager;
 import android.graphics.Point;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
 import android.os.SystemClock;
 
 import com.particlesdevs.photoncamera.processing.ImageFrame;
@@ -9,7 +11,6 @@ import com.particlesdevs.photoncamera.processing.opengl.GLFormat;
 import com.particlesdevs.photoncamera.processing.opengl.GLProg;
 import com.particlesdevs.photoncamera.processing.opengl.GpuGyroPrewarp;
 import com.particlesdevs.photoncamera.processing.opengl.GLTexture;
-import com.particlesdevs.photoncamera.processing.opengl.scripts.PyramidAlignment;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.util.BufferUtils;
 import com.particlesdevs.photoncamera.util.Log;
@@ -23,13 +24,10 @@ import static android.opengl.GLES20.GL_CLAMP_TO_EDGE;
 import static android.opengl.GLES20.GL_NEAREST;
 
 /**
- * CPU (Halide / NEON) burst alignment - drop-in replacement for
- * {@link PyramidAlignment}, using the same Result atlas encoding. With gyro
- * prealignment the atlas contains residuals in prewarped coordinates; the
- * merge stage must compose them with the same reference-to-source homography.
+ * CPU (Halide / NEON) burst alignment. With gyro prealignment, the atlas contains
+ * residuals in prewarped coordinates. The merge stage must compose them with the same reference-to-source homography.
  *
- * Structure mirrors PyramidAlignment (and the halide-align reference
- * implementation this wraps): the base frame's padded u8 pyramid is built
+ * The base frame's padded u8 pyramid is built
  * once per burst (nBase), then every alt frame is aligned against it with a
  * coarse-to-fine saturating-L1 tile search over 4 pyramid levels (nAlignFrame)
  * - 16x16-texel tiles with 50% OVERLAP (origins every 8 texels; 2x denser
@@ -39,7 +37,7 @@ import static android.opengl.GLES20.GL_NEAREST;
  * quantization, and a CPU 3x3 median filter of the final vector field that
  * replaces isolated mislocked tiles by their neighborhood median.
  *
- * The atlas is packed on the CPU like alignment/pack.glsl: vectors live on
+ * The atlas is packed on the CPU: vectors live on
  * the overlapped tile grid of whichever stage produced them and are
  * broadcast over the raw/16-grid atlas cells they cover, in
  * alignmentToVec4 encoding - floor(d)/rawHalf in xy, fract(d) in zw, d in
@@ -83,17 +81,17 @@ public class HalideAlignment implements AutoCloseable {
 
     /**
      * Whether every frame's field is refined onto the level-0 (raw/2) grid
-     * (block Lucas-Kanade Gauss-Newton seeded by the median-filtered
+     * (refineNet using the raw/2 guide and the median-filtered
      * hierarchical field) instead of using the plain level-1 field. On =
      * returned arrays are 2x denser per axis (one vector per 16 raw px);
      * off = the plain level-1 field (one vector per 32 raw px), packed 1:1
      * - the caller must size parameters.alignmentSize to that native grid
      * (ESD4D does) and merge with doubled TILE_AL tiles. Pushed to the
      * library (before nInit) at the start of {@link #Run()}; set from the
-     * ESD4D "Halide flow refinement" tunable.
+     * ESD4D "refineNet" tunable.
      */
     public boolean refineFlow = true;
-    /** Coupled fit with noise-aware scoring on the existing grid; used when refineFlow is off. */
+    /** Coupled fit with noise-aware scoring on the matcher grid, including the seed supplied to refineNet. */
     public boolean accurateSubpixel = true;
     /** Opt-in image-derived coarsest seed; requires accurate, unrefined mode. */
     public boolean coarseGlobal = false;
@@ -116,7 +114,10 @@ public class HalideAlignment implements AutoCloseable {
     private static final int TILE = 16;
     private static final int STRIDE = 8;
 
-    private static native long nInit(int rawW, int rawH);
+    private static long nInit(int rawW, int rawH) {
+        return nInitWithAssets(rawW, rawH, PhotonCamera.getAppContext().getAssets());
+    }
+    private static native long nInitWithAssets(int rawW, int rawH, AssetManager assets);
     private static native int nBase(long ctx, ByteBuffer raw, float white);
     private static native float[] nAlignFrame(long ctx, ByteBuffer raw, float white);
     private static native void nRelease(long ctx);
@@ -178,7 +179,7 @@ public class HalideAlignment implements AutoCloseable {
         prepareReference();
         float[] atlas = new float[size.x * size.y * 4];
         for (int f = 1; f < images.size(); f++)
-            packFrame(f, atlas, size, PyramidAlignment.alignmentShift(parameters, f));
+            packFrame(f, atlas, size, parameters.alignmentShift(f));
         Result = new GLTexture(size, new GLFormat(GLFormat.DataType.FLOAT_16, 4),
                 BufferUtils.getFrom(atlas), GL_NEAREST, GL_CLAMP_TO_EDGE);
     }

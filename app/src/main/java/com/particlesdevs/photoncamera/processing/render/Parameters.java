@@ -89,6 +89,11 @@ public class Parameters {
     public SpecificSettingSensor sensorSpecifics;
 
     public int tile = 16;
+    public Point alignmentShift(int frameIndex) {
+        int tileIndex = frameIndex - 1;
+        return new Point((tileIndex % tilesX) * alignmentSize.x, (tileIndex / tilesX) * alignmentSize.y);
+    }
+
     public int tilesX = 0;
     public Point alignmentSize = new Point(0, 0);
     public float[] HSVMap = null;

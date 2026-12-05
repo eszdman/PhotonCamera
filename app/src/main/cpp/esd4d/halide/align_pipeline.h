@@ -238,9 +238,10 @@ inline GaussLevel gauss_down(const Func &in, const std::string &n, int precision
 inline void build_pyramid_levels(Func raw, const Expr &raw_w, const Expr &raw_h,
                                  const AlignParams &p, const std::vector<int> &B,
                                  const std::vector<Expr> &lw, const std::vector<Expr> &lh,
-                                 const std::string &prefix, std::vector<Func> &levels) {
+                                 const std::string &prefix, std::vector<Func> &levels, Func *logical_l0 = nullptr) {
     Var x("sx"), y("sy");
     Func dec = decimate_u8(raw, p.white_level, p.sqrt_encode, prefix + "_dec", p.pyramid_precision);
+    if (logical_l0) *logical_l0 = dec;
     levels[0] = pad_level0(dec, lw[0], lh[0], B[0], prefix + "_p0");
     dec.compute_root().vectorize(dec.args()[0], 16);
     levels[0].compute_root().vectorize(levels[0].args()[0], 16);
@@ -293,7 +294,8 @@ inline Halide::Func build_alignments(const std::vector<Halide::Func> &base_level
                                      Halide::Expr raw_w, Halide::Expr raw_h,
                                      const AlignParams &p,
                                      std::vector<Halide::Func> *debug_level_aligns = nullptr,
-                                     std::vector<Halide::Func> *debug_level_costs = nullptr) {
+                                     std::vector<Halide::Func> *debug_level_costs = nullptr,
+                                     Halide::Func *alternate_l0 = nullptr) {
     using namespace Halide;
     Var x("x"), y("y"), c("c"), tx("tx"), ty("ty"), ch("ch");
 
@@ -312,7 +314,8 @@ inline Halide::Func build_alignments(const std::vector<Halide::Func> &base_level
 
     // Alt pyramid: necessarily per frame.
     std::vector<Func> alt_levels(p.max_level + 1);
-    detail::build_pyramid_levels(alt_raw, raw_w, raw_h, p, B, lw, lh, "alt", alt_levels);
+    detail::build_pyramid_levels(alt_raw, raw_w, raw_h, p, B, lw, lh, "alt", alt_levels, alternate_l0);
+    if (alternate_l0) alternate_l0->parallel(alternate_l0->args()[1], 32);
 
     // ---- hierarchical alignment -------------------------------------------
     // aligns[l](ch, tx, ty): integer alignment of tile (tx, ty) at level l,
@@ -1003,7 +1006,8 @@ inline Halide::Func build_alignments(Halide::Func base_raw, Halide::Func alt_raw
                                      Halide::Expr raw_w, Halide::Expr raw_h,
                                      const AlignParams &p,
                                      std::vector<Halide::Func> *debug_level_aligns = nullptr,
-                                     std::vector<Halide::Func> *debug_level_costs = nullptr) {
+                                     std::vector<Halide::Func> *debug_level_costs = nullptr,
+                                     Halide::Func *alternate_l0 = nullptr) {
     std::vector<Halide::Func> levels;
     build_base_pyramid(base_raw, raw_w, raw_h, p, levels);
     return build_alignments(levels, alt_raw, raw_w, raw_h, p, debug_level_aligns,

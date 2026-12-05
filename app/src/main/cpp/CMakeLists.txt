@@ -249,16 +249,17 @@ target_link_libraries(
 )
 
 # --- Halide CPU burst alignment (arm64-v8a only) ----------------------------
-# Prebuilt kernels from the halide-align project (stage 1: base pyramid once
-# per burst; stage 2: per-frame tile matching; optional level-0 flow
-# refinement - alignflow_base gprod precompute + alignflow_f16 per-frame
-# Gauss-Newton refinement, linked in and toggled at runtime via
-# nSetRefineEnabled in align_jni.cpp)
-# + the Halide arm64 runtime, wrapped for Java by align_jni.cpp.
+# The matcher exports its raw/2 guide directly to refineNet in libncnnMl.
 # armeabi-v7a builds skip this library; HalideAlignment.java falls back to
 # the GL pyramid path when it is absent.
 if (${ANDROID_ABI} STREQUAL "arm64-v8a"
         AND EXISTS ${SRC_DIR}/halide/arm64-v8a/libhalide_runtime_android.a)
+    if(EXISTS "${NCNN_LIB_DIR}/libncnn.a")
+        add_subdirectory(halide/refineNet)
+        target_sources(ncnnMl PRIVATE $<TARGET_OBJECTS:refine_net>)
+    else()
+        target_sources(ncnnMl PRIVATE halide/refineNet/unavailable.cpp)
+    endif()
     add_library(halidealign SHARED ${SRC_DIR}/halide/align_jni.cpp)
     target_include_directories(halidealign PRIVATE
             ${SRC_DIR}/halide/include
@@ -285,12 +286,15 @@ if (${ANDROID_ABI} STREQUAL "arm64-v8a"
     add_library(alignburst_f16_precise STATIC IMPORTED)
     set_target_properties(alignburst_f16_precise PROPERTIES
             IMPORTED_LOCATION ${SRC_DIR}/halide/arm64-v8a/alignburst_f16_precise.a)
-    add_library(alignflow_base STATIC IMPORTED)
-    set_target_properties(alignflow_base PROPERTIES
-            IMPORTED_LOCATION ${SRC_DIR}/halide/arm64-v8a/alignflow_base.a)
-    add_library(alignflow_f16 STATIC IMPORTED)
-    set_target_properties(alignflow_f16 PROPERTIES
-            IMPORTED_LOCATION ${SRC_DIR}/halide/arm64-v8a/alignflow_f16.a)
+    add_library(alignburst_f16_precise_l0 STATIC IMPORTED)
+    set_target_properties(alignburst_f16_precise_l0 PROPERTIES
+            IMPORTED_LOCATION ${SRC_DIR}/halide/arm64-v8a/alignburst_f16_precise_l0.a)
+    add_library(alignburst_f16_reference_l0 STATIC IMPORTED)
+    set_target_properties(alignburst_f16_reference_l0 PROPERTIES
+            IMPORTED_LOCATION ${SRC_DIR}/halide/arm64-v8a/alignburst_f16_reference_l0.a)
+    add_library(alignburst_f16_l0 STATIC IMPORTED)
+    set_target_properties(alignburst_f16_l0 PROPERTIES
+            IMPORTED_LOCATION ${SRC_DIR}/halide/arm64-v8a/alignburst_f16_l0.a)
     add_library(halide_runtime_android STATIC IMPORTED)
     set_target_properties(halide_runtime_android PROPERTIES
             IMPORTED_LOCATION ${SRC_DIR}/halide/arm64-v8a/libhalide_runtime_android.a)
@@ -302,9 +306,12 @@ if (${ANDROID_ABI} STREQUAL "arm64-v8a"
             alignburst_f16_gaussian
             alignburst_base_precise_f16
             alignburst_f16_precise
-            alignflow_base
-            alignflow_f16
+            alignburst_f16_reference_l0
+            alignburst_f16_l0
+            alignburst_f16_precise_l0
+            ncnnMl
             halide_runtime_android
+            android
             log
             dl)
 endif()

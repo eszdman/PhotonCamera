@@ -4,16 +4,8 @@
 // effective white in normalized units: 1.0 for the base frame,
 // pair.layerMpy for an alt frame.
 //
-// Optional refinement (halide-align's alignflow kernels): when flow
-// refinement is enabled (nSetRefineEnabled, default on), nBase also
-// computes the per-tile gradient normal-matrix products once per burst
-// (alignflow_base) and every nAlignFrame runs a block Lucas-Kanade
-// Gauss-Newton refinement (alignflow_f16) seeded by the median-filtered
-// stage-2 field. The returned array then holds the level-0 (raw/2) field
-// - 2x denser per axis, tile origins every 16 raw px = 1:1 with the merge
-// atlas cells - instead of the level-1 field. Java picks the grid and
-// broadcast via nRefineEnabled(), so flipping the flag at runtime (no
-// rebuild) is the whole A/B switch.
+// refineNet uses the median-filtered L1 field and the raw/2 matcher guide.
+// It returns one subpixel vector per 16 raw pixels on the merge atlas grid.
 //
 // Fault trapping: signals (SIGILL/SIGSEGV/SIGBUS/SIGFPE/SIGABRT) raised by
 // the kernels are caught, logged to logcat with the faulting PC, the raw
@@ -26,6 +18,7 @@
 // production crash reporter.
 
 #include <jni.h>
+#include <android/asset_manager_jni.h>
 #include <android/log.h>
 
 #include <algorithm>
@@ -35,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <type_traits>
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -54,8 +48,10 @@
 #include "alignburst_f16_gaussian.h"
 #include "alignburst_base_precise_f16.h"
 #include "alignburst_f16_precise.h"
-#include "alignflow_base.h"
-#include "alignflow_f16.h"
+#include "alignburst_f16_l0.h"
+#include "alignburst_f16_reference_l0.h"
+#include "alignburst_f16_precise_l0.h"
+#include "refineNet/refine_net.h"
 
 #define TAG "HalideAlignment"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -69,14 +65,7 @@ constexpr int kStride = 8;   // 50% tile overlap: origins every 8 texels
 constexpr int kRadius = 4;
 constexpr int kMinLevel = 1;
 
-// Runtime switch for the level-0 flow refinement (see the file header):
-// true = refine every frame's field onto the raw/2 grid (denser,
-// sub-texel-continuous vectors; roughly doubles the alignment cost - gate
-// on phone budget/ISO if needed), false = the plain hierarchical level-1
-// field. Set from Java via nSetRefineEnabled() before nInit (the ESD4D
-// "Halide flow refinement" tunable); nInit snapshots it into the context
-// so a burst runs one consistent mode, and nRefineEnabled() reports it so
-// the Java side picks the matching grid and broadcast.
+// Java selects the burst grid before nInit.
 bool g_refine_flow = true;
 bool g_accurate_subpixel = true;
 bool g_coarse_global = false;
@@ -340,8 +329,7 @@ struct AlignCtx {
     // valid model; both reference/source kernels use the same Q3/filter ABI.
     Halide::Runtime::Buffer<uint16_t> preciseLevels[kMaxLevel + 1];
     bool preciseReady = false;
-    // Flow-refinement precompute (alignflow_base output), once per burst.
-    Halide::Runtime::Buffer<int32_t> gprod;
+    RefineNetPtr network;
     int rawW = 0, rawH = 0;
     int ntx = 0, nty = 0;    // stage-2 (seed) grid at kMinLevel
     int nt0x = 0, nt0y = 0;  // refined output grid at level 0
@@ -369,28 +357,22 @@ static void throw_kernel_error(JNIEnv *env, const char *kernel, int err) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL
-Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nInit(
-        JNIEnv *env, jclass clazz, jint rawW, jint rawH) {
+Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nInitWithAssets(
+        JNIEnv *env, jclass clazz, jint rawW, jint rawH, jobject assets) {
     ALIGN_FAULT_GUARD(0);
     halide_set_error_handler(halide_log_error);
+    if (g_refine_flow && !refine_net_load(AAssetManager_fromJava(env, assets))) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Could not load refineNet model assets");
+        return 0;
+    }
     auto *ctx = new (std::nothrow) AlignCtx();
     if (ctx == nullptr) return 0;
     ctx->rawW = rawW;
     ctx->rawH = rawH;
     ctx->refine = g_refine_flow;
-    // The optional dense LK stage has its own fractional solver and was
-    // tuned around the legacy seed. Preserve that path when it is enabled.
-    ctx->accurateSubpixel = g_accurate_subpixel && !ctx->refine;
-    ctx->coarseGlobal = g_coarse_global && ctx->accurateSubpixel;
-
-    const std::vector<int> B = level_paddings();
-    for (int l = 0; l <= kMaxLevel; l++) {
-        int w = rawW / 2, h = rawH / 2;
-        for (int i = 0; i < l; i++) { w /= 2; h /= 2; }
-        ctx->levels[l] = Halide::Runtime::Buffer<uint8_t>(w + 2 * B[l], h + 2 * B[l]);
-        ctx->levels[l].translate(0, -B[l]);
-        ctx->levels[l].translate(1, -B[l]);
-    }
+    // Dense refinement and the standalone subpixel toggle both support noise-aware seeding.
+    ctx->accurateSubpixel = g_accurate_subpixel;
+    ctx->coarseGlobal = g_coarse_global && ctx->accurateSubpixel && !ctx->refine;
 
     // Finest aligned level is kMinLevel: overlapped grid - kTile-texel
     // tiles with origins every kStride texels, last tile at the image edge
@@ -400,16 +382,9 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nInit(
     ctx->ntx = std::max(1, (w1 - kTile) / kStride + 1);
     ctx->nty = std::max(1, (h1 - kTile) / kStride + 1);
 
-    // Refinement output lives one level finer (raw/2); its grid formula is
-    // the level_tiles convention with level = 0. Allocated here so gprod
-    // and the refined output agree on the extent.
+    // Raw/2 guide, 16-texel tiles at stride 8.
     ctx->nt0x = std::max(1, (rawW / 2 - kTile) / kStride + 1);
     ctx->nt0y = std::max(1, (rawH / 2 - kTile) / kStride + 1);
-    if (ctx->refine) {
-        // (3, nt0x, nt0y) int32 - the per-tile Gauss-Newton normal-matrix
-        // products; ~550 KB for a 4000x3000 raw.
-        ctx->gprod = Halide::Runtime::Buffer<int32_t>(3, ctx->nt0x, ctx->nt0y);
-    }
     return reinterpret_cast<jlong>(ctx);
 }
 
@@ -429,25 +404,30 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nBase(
     halide_buffer_t base;
     halide_dimension_t base_dims[2];
     make_f16_buffer(pix, ctx->rawW, ctx->rawH, &base, base_dims);
-    int err = alignburst_base_f16(&base, white,
-                                  ctx->levels[0].raw_buffer(),
-                                  ctx->levels[1].raw_buffer(),
-                                  ctx->levels[2].raw_buffer(),
-                                  ctx->levels[3].raw_buffer(),
-                                  ctx->levels[4].raw_buffer());
+    const bool usePrecise = ctx->accurateSubpixel && (ctx->noiseS > 0 || ctx->noiseO > 0);
+    // The dense stage keeps the same guide encoding throughout the burst.
+    const auto pads = level_paddings();
+    auto allocateLevels = [&](auto& levels) {
+        using Buffer = std::decay_t<decltype(levels[0])>;
+        for (int l = 0; l <= kMaxLevel; ++l) {
+            levels[l] = Buffer((ctx->rawW >> (l + 1)) + 2 * pads[l], (ctx->rawH >> (l + 1)) + 2 * pads[l]);
+            levels[l].translate(0, -pads[l]);
+            levels[l].translate(1, -pads[l]);
+        }
+    };
+    int err = 0;
+    if (!ctx->refine || !usePrecise) {
+        allocateLevels(ctx->levels);
+        err = alignburst_base_f16(&base, white, ctx->levels[0], ctx->levels[1], ctx->levels[2],
+                                  ctx->levels[3], ctx->levels[4]);
+    }
     if (err != 0) {
         throw_kernel_error(env, "alignburst_base_f16", err);
         return err;
     }
     ctx->preciseReady = false;
-    if (ctx->accurateSubpixel && (ctx->noiseS > 0 || ctx->noiseO > 0)) {
-        const std::vector<int> B = level_paddings();
-        for (int l = 0; l <= kMaxLevel; ++l) {
-            ctx->preciseLevels[l] = Halide::Runtime::Buffer<uint16_t>(
-                    ctx->levels[l].width(), ctx->levels[l].height());
-            ctx->preciseLevels[l].translate(0, -B[l]);
-            ctx->preciseLevels[l].translate(1, -B[l]);
-        }
+    if (usePrecise) {
+        allocateLevels(ctx->preciseLevels);
         err = alignburst_base_precise_f16(&base, white,
                 ctx->preciseLevels[0].raw_buffer(), ctx->preciseLevels[1].raw_buffer(),
                 ctx->preciseLevels[2].raw_buffer(), ctx->preciseLevels[3].raw_buffer(),
@@ -459,15 +439,14 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nBase(
         ctx->preciseReady = true;
     }
     if (ctx->refine) {
-        // Per-tile gradient products at level 0 from the just-realized
-        // base_l0 (central differences reach +-1 texel past the tile; the
-        // existing padding covers it). alignflow_base has no f16 variant:
-        // it reads only the u8 level, so the input flavor is irrelevant.
-        int ferr = alignflow_base(ctx->levels[0].raw_buffer(),
-                                  ctx->gprod.raw_buffer());
-        if (ferr != 0) {
-            throw_kernel_error(env, "alignflow_base", ferr);
-            return ferr;
+        auto cache = [&](const auto& l0) {
+            ctx->network.reset(refine_net_create(ctx->rawW / 2, ctx->rawH / 2, l0.dim(1).stride(),
+                                                 &l0(0, 0), ctx->preciseReady));
+        };
+        if (ctx->preciseReady) cache(ctx->preciseLevels[0]); else cache(ctx->levels[0]);
+        if (!ctx->network) {
+            env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Could not initialize refineNet");
+            return -1;
         }
     }
     return 0;
@@ -508,7 +487,20 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nAlignFrame(
     // bursts set the model before nBase and use the precise pyramid.
     const bool noiseAware = ctx->accurateSubpixel && (pairNoiseS > 0 || pairNoiseO > 0)
             && std::isfinite(pairNoiseS) && std::isfinite(pairNoiseO);
-    int err = noiseAware && ctx->preciseReady
+    Halide::Runtime::Buffer<> guide;
+    int err;
+    if (refine && ctx->preciseReady) {
+        auto& l = ctx->preciseLevels;
+        guide = Halide::Runtime::Buffer<uint16_t>(ctx->rawW / 2, ctx->rawH / 2);
+        err = alignburst_f16_precise_l0(l[0], l[1], l[2], l[3], l[4], &alt, white,
+                                         pairNoiseS, pairNoiseO, 0, out, guide);
+    } else if (refine) {
+        auto& l = ctx->levels;
+        guide = Halide::Runtime::Buffer<uint8_t>(ctx->rawW / 2, ctx->rawH / 2);
+        auto kernel = ctx->accurateSubpixel ? alignburst_f16_l0 : alignburst_f16_reference_l0;
+        err = kernel(l[0], l[1], l[2], l[3], l[4], &alt, white, out, guide);
+    } else {
+        err = noiseAware && ctx->preciseReady
             ? alignburst_f16_precise(ctx->preciseLevels[0].raw_buffer(), ctx->preciseLevels[1].raw_buffer(),
                                     ctx->preciseLevels[2].raw_buffer(), ctx->preciseLevels[3].raw_buffer(),
                                     ctx->preciseLevels[4].raw_buffer(), &alt, white,
@@ -528,6 +520,7 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nAlignFrame(
                              &alt,
                              white,
                              out.raw_buffer());
+    }
     if (err != 0) {
         throw_kernel_error(env, "alignburst_f16", err);
         return nullptr;
@@ -544,46 +537,21 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nAlignFrame(
         return f;
     };
 
-    std::vector<jfloat> flat;
+    auto flat = repack(out, ctx->ntx, ctx->nty);
+    median3x3_2ch(flat, ctx->ntx, ctx->nty);
     if (refine) {
-        // Median the L1 seed BEFORE refinement (the measured order - see
-        // FLOW_REFINEMENT.md section 6 in the halide-align project): the
-        // refinement's travel clamp can never rescue a seed mislocked by
-        // more than max_travel, while the median repairs isolated mislocks
-        // of any magnitude before they seed 4 child L0 tiles each.
-        std::vector<jfloat> seedflat = repack(out, ctx->ntx, ctx->nty);
-        median3x3_2ch(seedflat, ctx->ntx, ctx->nty);
-        Halide::Runtime::Buffer<float> seed(2, ctx->ntx, ctx->nty);
-        for (int c = 0; c < 2; c++)
-            for (int ty = 0; ty < ctx->nty; ty++)
-                for (int tx = 0; tx < ctx->ntx; tx++)
-                    seed(c, tx, ty) =
-                            seedflat[(size_t)c * ctx->ntx * ctx->nty +
-                                     (size_t)ty * ctx->ntx + tx];
-
-        // Refine with the same fp16 alt buffer + effective white the
-        // hierarchical stage just used.
-        Halide::Runtime::Buffer<float> refined(2, ctx->nt0x, ctx->nt0y);
-        int ferr = alignflow_f16(ctx->levels[0].raw_buffer(),
-                                 ctx->gprod.raw_buffer(),
-                                 &alt,
-                                 white,
-                                 seed.raw_buffer(),
-                                 refined.raw_buffer());
-        if (ferr != 0) {
-            throw_kernel_error(env, "alignflow_f16", ferr);
+        const size_t tiles = size_t(ctx->ntx) * ctx->nty;
+        for (size_t i = 0; i < tiles; ++i) {
+            out.data()[2*i] = flat[i];
+            out.data()[2*i+1] = flat[tiles+i];
+        }
+        Halide::Runtime::Buffer<float> dense(2, gx, gy);
+        if (!refine_net_run(ctx->network.get(), guide.data(), guide.dim(1).stride(),
+                            out.data(), out.number_of_elements(), dense.data(), dense.number_of_elements())) {
+            env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "refineNet estimation failed");
             return nullptr;
         }
-        // L0 output median: cheap insurance - after a medianed-seed
-        // refinement only single-digit isolated outliers per frame remain
-        // (drop on phone budgets if every millisecond counts).
-        flat = repack(refined, ctx->nt0x, ctx->nt0y);
-        median3x3_2ch(flat, ctx->nt0x, ctx->nt0y);
-    } else {
-        // Plain path: median the stage-2 field in place (isolated mislocks
-        // -> neighborhood median) before handing it to the atlas packing.
-        flat = repack(out, ctx->ntx, ctx->nty);
-        median3x3_2ch(flat, ctx->ntx, ctx->nty);
+        flat = repack(dense, gx, gy);
     }
 
     jfloatArray result = env->NewFloatArray(n);
@@ -599,7 +567,6 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nRelease(
     auto *ctx = reinterpret_cast<AlignCtx *>(handle);
     if (ctx != nullptr) {
         for (auto &l : ctx->levels) l.deallocate();
-        if (ctx->refine) ctx->gprod.deallocate();
         delete ctx;
     }
 }
@@ -613,8 +580,7 @@ Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nRefineEnable
     return g_refine_flow ? JNI_TRUE : JNI_FALSE;
 }
 
-// Runtime A/B switch for the flow refinement (the ESD4D "Halide flow
-// refinement" tunable). Must be called before nInit; nInit snapshots the
+// The refineNet tunable is set before nInit, which snapshots the
 // flag so a whole burst runs one consistent mode.
 JNIEXPORT void JNICALL
 Java_com_particlesdevs_photoncamera_processing_cpu_HalideAlignment_nSetRefineEnabled(
