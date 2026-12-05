@@ -1,0 +1,1578 @@
+{
+  "date": "2026-11-14",
+  "status": "Replaced the existing opt-in hot-pixel correction; default remains off",
+  "reference": {
+    "project": "RawTherapee 5.13",
+    "commit": "1924179107995b01b73cdc7f4fe91e44fc8227a7",
+    "source": "https://github.com/RawTherapee/RawTherapee/blob/1924179107995b01b73cdc7f4fe91e44fc8227a7/rtengine/badpixels.cc",
+    "finding": "Bayer detector compares same-CFA median deviation to surrounding residual activity; no explicit saturation check in findHotDeadPixels. Default threshold 100 gives 21 times neighboring mean magnitude. Interpolation excludes marked defects and weights directional pairs."
+  },
+  "algorithm": {
+    "gpu": "Reference Bayer-quad proposals: positive isolated excess above all eight same-parity neighbors; max(0.02, sigma*sqrt(S*maxNeighbor+O)), sigma=max(6,4*detectThr); full CFA/border bounds; overfull list skips correction",
+    "cpu": "Only sparse candidates: all up-to-ten evenly spaced frames must pass; center range must fit same conservative threshold; RT-style 21x local median-residual texture safeguard on reference; require >=3 frames and consistent sensor-coordinate mapping",
+    "repair": "Per frame, recheck isolation; same-color directional interpolation with noise-aware weight floor and bad-neighbor exclusion; gather before writes. Update normalized CFA buffers before alignment and merge; reload GPU reference. No RGB reconstruction or persistent calibration map."
+  },
+  "bursts": {
+    "dark-130552": {
+      "frames": 22,
+      "candidates": 605,
+      "confirmed": 218,
+      "confirmed_raw_xy": [
+        [
+          3781,
+          50
+        ],
+        [
+          2411,
+          59
+        ],
+        [
+          3085,
+          66
+        ],
+        [
+          3388,
+          71
+        ],
+        [
+          3737,
+          73
+        ],
+        [
+          3570,
+          84
+        ],
+        [
+          1456,
+          95
+        ],
+        [
+          3620,
+          97
+        ],
+        [
+          3809,
+          107
+        ],
+        [
+          2466,
+          134
+        ],
+        [
+          2042,
+          170
+        ],
+        [
+          3782,
+          174
+        ],
+        [
+          3657,
+          183
+        ],
+        [
+          2587,
+          196
+        ],
+        [
+          1565,
+          199
+        ],
+        [
+          55,
+          207
+        ],
+        [
+          1327,
+          213
+        ],
+        [
+          778,
+          215
+        ],
+        [
+          1616,
+          215
+        ],
+        [
+          3926,
+          259
+        ],
+        [
+          1962,
+          261
+        ],
+        [
+          1121,
+          262
+        ],
+        [
+          2559,
+          268
+        ],
+        [
+          909,
+          272
+        ],
+        [
+          942,
+          293
+        ],
+        [
+          3507,
+          296
+        ],
+        [
+          683,
+          354
+        ],
+        [
+          818,
+          360
+        ],
+        [
+          909,
+          366
+        ],
+        [
+          3904,
+          380
+        ],
+        [
+          3047,
+          390
+        ],
+        [
+          498,
+          405
+        ],
+        [
+          3680,
+          420
+        ],
+        [
+          3073,
+          434
+        ],
+        [
+          1727,
+          451
+        ],
+        [
+          7,
+          467
+        ],
+        [
+          3340,
+          477
+        ],
+        [
+          4002,
+          479
+        ],
+        [
+          4060,
+          493
+        ],
+        [
+          2992,
+          496
+        ],
+        [
+          3997,
+          520
+        ],
+        [
+          2041,
+          523
+        ],
+        [
+          1304,
+          525
+        ],
+        [
+          584,
+          531
+        ],
+        [
+          441,
+          534
+        ],
+        [
+          2558,
+          544
+        ],
+        [
+          3794,
+          554
+        ],
+        [
+          2681,
+          557
+        ],
+        [
+          3954,
+          565
+        ],
+        [
+          968,
+          567
+        ],
+        [
+          1463,
+          575
+        ],
+        [
+          1486,
+          576
+        ],
+        [
+          3563,
+          576
+        ],
+        [
+          2597,
+          598
+        ],
+        [
+          3182,
+          599
+        ],
+        [
+          1617,
+          602
+        ],
+        [
+          3716,
+          622
+        ],
+        [
+          1807,
+          637
+        ],
+        [
+          708,
+          646
+        ],
+        [
+          275,
+          691
+        ],
+        [
+          3572,
+          696
+        ],
+        [
+          1247,
+          723
+        ],
+        [
+          3213,
+          723
+        ],
+        [
+          2598,
+          755
+        ],
+        [
+          3862,
+          774
+        ],
+        [
+          1003,
+          787
+        ],
+        [
+          2817,
+          793
+        ],
+        [
+          3883,
+          794
+        ],
+        [
+          2728,
+          795
+        ],
+        [
+          275,
+          803
+        ],
+        [
+          3509,
+          824
+        ],
+        [
+          2535,
+          837
+        ],
+        [
+          958,
+          841
+        ],
+        [
+          3254,
+          864
+        ],
+        [
+          2833,
+          889
+        ],
+        [
+          3789,
+          897
+        ],
+        [
+          3145,
+          904
+        ],
+        [
+          3733,
+          904
+        ],
+        [
+          2349,
+          913
+        ],
+        [
+          2859,
+          926
+        ],
+        [
+          2273,
+          934
+        ],
+        [
+          2557,
+          935
+        ],
+        [
+          2165,
+          939
+        ],
+        [
+          506,
+          977
+        ],
+        [
+          1052,
+          992
+        ],
+        [
+          2123,
+          1032
+        ],
+        [
+          2633,
+          1048
+        ],
+        [
+          3248,
+          1053
+        ],
+        [
+          904,
+          1060
+        ],
+        [
+          3785,
+          1066
+        ],
+        [
+          2255,
+          1069
+        ],
+        [
+          1107,
+          1071
+        ],
+        [
+          3641,
+          1109
+        ],
+        [
+          3759,
+          1130
+        ],
+        [
+          3379,
+          1191
+        ],
+        [
+          3570,
+          1210
+        ],
+        [
+          433,
+          1239
+        ],
+        [
+          1128,
+          1256
+        ],
+        [
+          3622,
+          1262
+        ],
+        [
+          1724,
+          1264
+        ],
+        [
+          3380,
+          1269
+        ],
+        [
+          3566,
+          1283
+        ],
+        [
+          2986,
+          1321
+        ],
+        [
+          1671,
+          1334
+        ],
+        [
+          3148,
+          1393
+        ],
+        [
+          3612,
+          1400
+        ],
+        [
+          1388,
+          1419
+        ],
+        [
+          1156,
+          1440
+        ],
+        [
+          2283,
+          1455
+        ],
+        [
+          1536,
+          1491
+        ],
+        [
+          4058,
+          1517
+        ],
+        [
+          1058,
+          1524
+        ],
+        [
+          3157,
+          1538
+        ],
+        [
+          1588,
+          1556
+        ],
+        [
+          3175,
+          1580
+        ],
+        [
+          2418,
+          1597
+        ],
+        [
+          3856,
+          1597
+        ],
+        [
+          1548,
+          1599
+        ],
+        [
+          3674,
+          1604
+        ],
+        [
+          3553,
+          1609
+        ],
+        [
+          4012,
+          1626
+        ],
+        [
+          1649,
+          1636
+        ],
+        [
+          2752,
+          1640
+        ],
+        [
+          2737,
+          1644
+        ],
+        [
+          1301,
+          1651
+        ],
+        [
+          264,
+          1653
+        ],
+        [
+          1395,
+          1656
+        ],
+        [
+          3072,
+          1674
+        ],
+        [
+          1565,
+          1695
+        ],
+        [
+          1001,
+          1698
+        ],
+        [
+          2729,
+          1707
+        ],
+        [
+          763,
+          1730
+        ],
+        [
+          2804,
+          1747
+        ],
+        [
+          3715,
+          1767
+        ],
+        [
+          428,
+          1768
+        ],
+        [
+          2844,
+          1778
+        ],
+        [
+          1011,
+          1799
+        ],
+        [
+          177,
+          1816
+        ],
+        [
+          168,
+          1826
+        ],
+        [
+          3787,
+          1834
+        ],
+        [
+          3052,
+          1835
+        ],
+        [
+          3605,
+          1860
+        ],
+        [
+          1141,
+          1863
+        ],
+        [
+          3944,
+          1863
+        ],
+        [
+          2726,
+          1886
+        ],
+        [
+          1652,
+          1889
+        ],
+        [
+          1039,
+          1910
+        ],
+        [
+          205,
+          1914
+        ],
+        [
+          2700,
+          1959
+        ],
+        [
+          2966,
+          1973
+        ],
+        [
+          1694,
+          2006
+        ],
+        [
+          2747,
+          2016
+        ],
+        [
+          123,
+          2049
+        ],
+        [
+          347,
+          2056
+        ],
+        [
+          2936,
+          2063
+        ],
+        [
+          2948,
+          2084
+        ],
+        [
+          2246,
+          2097
+        ],
+        [
+          2794,
+          2099
+        ],
+        [
+          87,
+          2103
+        ],
+        [
+          169,
+          2109
+        ],
+        [
+          2400,
+          2109
+        ],
+        [
+          1514,
+          2110
+        ],
+        [
+          2744,
+          2115
+        ],
+        [
+          225,
+          2119
+        ],
+        [
+          59,
+          2120
+        ],
+        [
+          1350,
+          2145
+        ],
+        [
+          2134,
+          2220
+        ],
+        [
+          1288,
+          2248
+        ],
+        [
+          1875,
+          2264
+        ],
+        [
+          2409,
+          2264
+        ],
+        [
+          1961,
+          2271
+        ],
+        [
+          2934,
+          2279
+        ],
+        [
+          2513,
+          2284
+        ],
+        [
+          2886,
+          2306
+        ],
+        [
+          3287,
+          2327
+        ],
+        [
+          1826,
+          2331
+        ],
+        [
+          1703,
+          2403
+        ],
+        [
+          119,
+          2432
+        ],
+        [
+          639,
+          2434
+        ],
+        [
+          2303,
+          2463
+        ],
+        [
+          4075,
+          2477
+        ],
+        [
+          2620,
+          2481
+        ],
+        [
+          2378,
+          2517
+        ],
+        [
+          1872,
+          2529
+        ],
+        [
+          3470,
+          2549
+        ],
+        [
+          3725,
+          2567
+        ],
+        [
+          36,
+          2583
+        ],
+        [
+          3192,
+          2590
+        ],
+        [
+          377,
+          2614
+        ],
+        [
+          2922,
+          2640
+        ],
+        [
+          3608,
+          2644
+        ],
+        [
+          670,
+          2654
+        ],
+        [
+          2617,
+          2674
+        ],
+        [
+          2706,
+          2677
+        ],
+        [
+          1265,
+          2678
+        ],
+        [
+          3988,
+          2683
+        ],
+        [
+          1477,
+          2696
+        ],
+        [
+          1570,
+          2715
+        ],
+        [
+          3600,
+          2717
+        ],
+        [
+          2551,
+          2726
+        ],
+        [
+          993,
+          2733
+        ],
+        [
+          2693,
+          2754
+        ],
+        [
+          3990,
+          2769
+        ],
+        [
+          3303,
+          2785
+        ],
+        [
+          2396,
+          2792
+        ],
+        [
+          3661,
+          2792
+        ],
+        [
+          1057,
+          2829
+        ],
+        [
+          204,
+          2830
+        ],
+        [
+          3027,
+          2839
+        ],
+        [
+          256,
+          2872
+        ],
+        [
+          426,
+          2873
+        ],
+        [
+          3754,
+          2876
+        ],
+        [
+          2879,
+          2877
+        ],
+        [
+          2456,
+          2884
+        ],
+        [
+          2689,
+          2899
+        ],
+        [
+          345,
+          2933
+        ],
+        [
+          30,
+          3049
+        ],
+        [
+          2818,
+          3054
+        ]
+      ],
+      "corrected_per_frame": [
+        218,
+        216,
+        218,
+        218,
+        218,
+        216,
+        217,
+        218,
+        217,
+        218,
+        216,
+        218,
+        218,
+        218,
+        218,
+        216,
+        218,
+        216,
+        218,
+        217,
+        217,
+        218
+      ],
+      "fixed_profile": [
+        0.0025434745475649834,
+        4.682289727497846e-05,
+        0.0025434745475649834,
+        4.682289727497846e-05,
+        0.0025434745475649834,
+        4.682289727497846e-05
+      ],
+      "target": {
+        "maze-joint-green": {
+          "target_normalized": 0.9897459149360657,
+          "same_phase_neighbor_median": 0.016449226066470146,
+          "target_minus_neighbors": 0.9732967019081116
+        },
+        "hot-on": {
+          "target_normalized": 0.0158388651907444,
+          "same_phase_neighbor_median": 0.01580071821808815,
+          "target_minus_neighbors": 3.814697265625e-05
+        }
+      },
+      "output_sha256": "64588e2a9d900e6225edb76b879ee68fcf9bcfd67cff54ed213dde11f141bb8b"
+    },
+    "tester-095726": {
+      "frames": 25,
+      "candidates": 1981,
+      "confirmed": 58,
+      "confirmed_raw_xy": [
+        [
+          2411,
+          59
+        ],
+        [
+          3085,
+          66
+        ],
+        [
+          3388,
+          71
+        ],
+        [
+          1506,
+          88
+        ],
+        [
+          1747,
+          117
+        ],
+        [
+          1418,
+          118
+        ],
+        [
+          1309,
+          144
+        ],
+        [
+          2042,
+          170
+        ],
+        [
+          3782,
+          174
+        ],
+        [
+          3657,
+          183
+        ],
+        [
+          2587,
+          196
+        ],
+        [
+          1565,
+          199
+        ],
+        [
+          942,
+          293
+        ],
+        [
+          3047,
+          390
+        ],
+        [
+          2041,
+          523
+        ],
+        [
+          441,
+          534
+        ],
+        [
+          266,
+          592
+        ],
+        [
+          3182,
+          599
+        ],
+        [
+          1617,
+          602
+        ],
+        [
+          275,
+          691
+        ],
+        [
+          2329,
+          752
+        ],
+        [
+          275,
+          803
+        ],
+        [
+          298,
+          849
+        ],
+        [
+          3789,
+          897
+        ],
+        [
+          3733,
+          904
+        ],
+        [
+          506,
+          977
+        ],
+        [
+          1052,
+          992
+        ],
+        [
+          904,
+          1060
+        ],
+        [
+          1107,
+          1071
+        ],
+        [
+          3256,
+          1189
+        ],
+        [
+          433,
+          1239
+        ],
+        [
+          1724,
+          1264
+        ],
+        [
+          3380,
+          1269
+        ],
+        [
+          3148,
+          1393
+        ],
+        [
+          3157,
+          1538
+        ],
+        [
+          3553,
+          1609
+        ],
+        [
+          264,
+          1653
+        ],
+        [
+          3072,
+          1674
+        ],
+        [
+          921,
+          1684
+        ],
+        [
+          763,
+          1730
+        ],
+        [
+          3510,
+          1732
+        ],
+        [
+          3715,
+          1767
+        ],
+        [
+          428,
+          1768
+        ],
+        [
+          177,
+          1816
+        ],
+        [
+          271,
+          1909
+        ],
+        [
+          205,
+          1914
+        ],
+        [
+          123,
+          2049
+        ],
+        [
+          4075,
+          2477
+        ],
+        [
+          2580,
+          2489
+        ],
+        [
+          602,
+          2492
+        ],
+        [
+          377,
+          2614
+        ],
+        [
+          709,
+          2705
+        ],
+        [
+          993,
+          2733
+        ],
+        [
+          404,
+          2772
+        ],
+        [
+          3303,
+          2785
+        ],
+        [
+          3661,
+          2792
+        ],
+        [
+          426,
+          2873
+        ],
+        [
+          30,
+          3049
+        ]
+      ],
+      "corrected_per_frame": [
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        57,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58,
+        58
+      ],
+      "fixed_profile": [
+        0.0003977037558797747,
+        8.960469131125137e-07,
+        0.0003977037558797747,
+        8.960469131125137e-07,
+        0.0003977037558797747,
+        8.960469131125137e-07
+      ],
+      "target": {
+        "maze-joint-green": {
+          "target_normalized": 0.8256809115409851,
+          "same_phase_neighbor_median": 0.2738078832626343,
+          "target_minus_neighbors": 0.5518730282783508
+        },
+        "hot-on": {
+          "target_normalized": 0.27515068650245667,
+          "same_phase_neighbor_median": 0.2746623754501343,
+          "target_minus_neighbors": 0.0004883110523223877
+        }
+      },
+      "output_sha256": "3cfb1ece03945998978de43011499cb99f4608db6aac37beee8a8dafa020db72"
+    },
+    "outdoor-734": {
+      "frames": 9,
+      "candidates": 1330,
+      "confirmed": 0,
+      "fixed_profile": [
+        2.153780504599037e-05,
+        2.91449495285369e-07,
+        2.0955025708188608e-05,
+        3.2124469368923723e-07,
+        2.110348676977085e-05,
+        3.3588654450905514e-07
+      ],
+      "on_equals_off": true
+    }
+  },
+  "timing": {
+    "device": "Xiaomi 13 Ultra / 2304FPN6DG",
+    "sequence": "off/on/on/off/off/on",
+    "samples": [
+      {
+        "name": "hot-timing-0",
+        "enabled": false,
+        "processing_ms": 6889.799789,
+        "output_matches_quality_run": true
+      },
+      {
+        "name": "hot-timing-1",
+        "enabled": true,
+        "processing_ms": 6248.350883,
+        "output_matches_quality_run": true
+      },
+      {
+        "name": "hot-timing-2",
+        "enabled": true,
+        "processing_ms": 6255.375466,
+        "output_matches_quality_run": true
+      },
+      {
+        "name": "hot-timing-3",
+        "enabled": false,
+        "processing_ms": 6059.522185,
+        "output_matches_quality_run": true
+      },
+      {
+        "name": "hot-timing-4",
+        "enabled": false,
+        "processing_ms": 6068.344737,
+        "output_matches_quality_run": true
+      },
+      {
+        "name": "hot-timing-5",
+        "enabled": true,
+        "processing_ms": 6291.757862,
+        "output_matches_quality_run": true
+      }
+    ],
+    "summary": {
+      "off": {
+        "median_ms": 6068.344737,
+        "range_ms": [
+          6059.522185,
+          6889.799789
+        ]
+      },
+      "on": {
+        "median_ms": 6255.375466,
+        "range_ms": [
+          6248.350883,
+          6291.757862
+        ]
+      },
+      "change_ms": 187.03072900000006,
+      "change_percent": 3.0820715879840144
+    },
+    "stage_samples": [
+      {
+        "proposals": 605,
+        "confirmed": 218,
+        "proposal_ms": 30.161823,
+        "verify_correct_ms": 167.516146
+      },
+      {
+        "proposals": 605,
+        "confirmed": 218,
+        "proposal_ms": 27.876823,
+        "verify_correct_ms": 178.594323
+      },
+      {
+        "proposals": 605,
+        "confirmed": 218,
+        "proposal_ms": 21.518906,
+        "verify_correct_ms": 190.238855
+      }
+    ],
+    "stage_elapsed_ms": [
+      207,
+      213,
+      222
+    ],
+    "interpretation": "Observed median +3.1% on this 22-frame burst. First off run is slower; do not treat this small sample as a universal cost. Stage times include GPU proposal/readback and CPU verification/correction; full ESD4D excludes DNG input decoding and output export."
+  },
+  "validation": {
+    "unit_tests": {
+      "count": 7,
+      "failures": 0,
+      "cases": [
+        "all four Bayer patterns and exact healthy pixels",
+        "adjacent green defects and candidate-order independence",
+        "moving points and changing peak amplitudes",
+        "clipped edges and optical point highlights",
+        "fine texture and independent noise",
+        "unsampled highlight over a confirmed defect",
+        "short bursts, borders, invalid noise, overfull fail-closed"
+      ]
+    },
+    "gpu_proposals": {
+      "gpu": "AMD Radeon RX 9070 XT (radeonsi, gfx1201, ACO, DRM 3.64, 7.2.14-arch1-1)",
+      "checks": [
+        {
+          "cfa_shift": [
+            0,
+            0
+          ],
+          "exposure": 0.25,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            0
+          ],
+          "exposure": 0.25,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            0
+          ],
+          "exposure": 1,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            0
+          ],
+          "exposure": 1,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            0
+          ],
+          "exposure": 1.5,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            0
+          ],
+          "exposure": 1.5,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            0
+          ],
+          "exposure": 0.25,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            0
+          ],
+          "exposure": 0.25,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            0
+          ],
+          "exposure": 1,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            0
+          ],
+          "exposure": 1,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            0
+          ],
+          "exposure": 1.5,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            0
+          ],
+          "exposure": 1.5,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            1
+          ],
+          "exposure": 0.25,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            1
+          ],
+          "exposure": 0.25,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            1
+          ],
+          "exposure": 1,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            1
+          ],
+          "exposure": 1,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            1
+          ],
+          "exposure": 1.5,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            0,
+            1
+          ],
+          "exposure": 1.5,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            1
+          ],
+          "exposure": 0.25,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            1
+          ],
+          "exposure": 0.25,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            1
+          ],
+          "exposure": 1,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            1
+          ],
+          "exposure": 1,
+          "capacity": 64,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            1
+          ],
+          "exposure": 1.5,
+          "capacity": 1,
+          "proposed_quads": 4
+        },
+        {
+          "cfa_shift": [
+            1,
+            1
+          ],
+          "exposure": 1.5,
+          "capacity": 64,
+          "proposed_quads": 4
+        }
+      ],
+      "count": 24
+    },
+    "full_phone_replays": 11,
+    "all_timing_outputs_match": true,
+    "disabled_dark_matches_previous_joint_green": true,
+    "settings_restored_exactly": true,
+    "app_and_test_apks_built_and_installed": true,
+    "new_DNGs": "Both pass ExifTool Validate OK and exact TIFF/LibRaw pixel checks"
+  },
+  "limits": [
+    "This is conservative burst-only hot-pixel detection, not general dead-pixel or cluster repair. Four-pixel outer border and fewer than three frames are skipped.",
+    "A stationary isolated scene point can be indistinguishable from a defect without calibrated sensor metadata. Default stays off.",
+    "Real bursts lack clean ground truth. Confirmed-site counts do not prove every site is defective; outdoor zero-change and synthetic truth checks are the healthy-detail controls.",
+    "Noise-profile accuracy remains relevant; the earlier duplicate-tag problem is not fixed here.",
+    "Uncorrected intermittent or weak defects may remain."
+  ]
+}

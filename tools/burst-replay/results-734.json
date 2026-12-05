@@ -1,0 +1,533 @@
+{
+  "provenance": {
+    "source_sha256": {
+      "app/src/main/assets/shaders/merge/mergeAlign.glsl": "487ef18530f51f0a22a9fbba7a2a9419a9de9fb492762fa5e378c7ce7e27308f",
+      "app/src/main/assets/shaders/merge/mergeCombineWeight1.glsl": "777e4bc3cf6d932ed9422cfee2d243ba80059f3d94ee866ed436097688f63c4d",
+      "app/src/main/java/com/particlesdevs/photoncamera/processing/opengl/scripts/ESD4D.java": "1b734be653c6fbc664a41eb7e9fa77d4a8658f68a64c8e541ab2edff9cd1304a",
+      "app/src/main/cpp/halide/arm64-v8a/alignburst_f16.a": "2721166c9eb5010afa3796ad11937004d37302113d97571b22117c2928245264",
+      "app/src/main/cpp/halide/arm64-v8a/alignburst_f16_reference.a": "034045d8d66c92206119f5b16a295a29e8cddd3737c3d09fd4455a417e57375e",
+      "app/src/main/java/com/particlesdevs/photoncamera/processing/opengl/postpipeline/Amaze.java": "3789ae3774ec567233aa0b87129e7e80b5f1b24b89481f3d9ef52738cd183440",
+      "app/src/main/assets/shaders/amaze/area.glsl": "60a2a2525eecf774b31a2d83c3906d39734353ec01d9f0071e787b00485f82fb",
+      "app/src/main/assets/shaders/amaze/bound.glsl": "57d5b8eaf3e9ee92795c765d05a2098ab5abc60da26a5c0247584f296e635689",
+      "app/src/main/assets/shaders/amaze/final.glsl": "03955f16b47b52157bb2d7c9cb0377559c293b8153654d22cf591ebdd8af85ec",
+      "app/src/main/assets/shaders/amaze/gcorr.glsl": "19c6dec54d56083edc1995f533220d8e8983b59c21287a29b20bf0529fda4a30",
+      "app/src/main/assets/shaders/amaze/gradcd.glsl": "2039ff1235740f17d612c966efd19c170ebcb7a68443e3fd13754297337f9e4f",
+      "app/src/main/assets/shaders/amaze/green.glsl": "7067c33d7eaebcc5f31bae904ebacb735bbdf4630f8f3e58eff28f822d2836b1",
+      "app/src/main/assets/shaders/amaze/hvwt.glsl": "7ebcabb1407724f12189c4d6e5278d1e9cff6dc733feff62103d26c83afeb3e3",
+      "app/src/main/assets/shaders/amaze/nyq2.glsl": "b773741dff5df4ce79f7017c07e57ce5db6d1740f79927a66be22530fa711fa8",
+      "app/src/main/assets/shaders/amaze/nyqref.glsl": "921eddc96fafd98165ba8ae4e57733e0d5ad35571f22ef9e120a65362fc9eaf1",
+      "app/src/main/assets/shaders/amaze/pad.glsl": "1f3f3dcb9114832fb0e22e35230c67c4cfe0f6342f25cc7dbcf747438ed2fcd4",
+      "app/src/main/assets/shaders/amaze/pmrbint.glsl": "7e74e48a4baf4cb9900c29253ebece5eb4d84a844cae6b11dd06c0b04628f1b2",
+      "app/src/main/assets/shaders/amaze/rbpm.glsl": "34ce09c7a32b93d9e8553b7bc61e7b28d0b455f55f7ae6943595e8af67342b7b",
+      "app/src/main/assets/shaders/amaze/chroma.glsl": "364a73df89027f7e8775c2d57548bfc468aa34053a03bb24624083d6b4a66f3e",
+      "tools/burst-replay/prepare.py": "463716f3c433cbf8b71ceedae6e4b1e6ae8a5e2554d70808f5ab98308b6dd690",
+      "tools/burst-replay/cpu_backend.py": "422a8f25a419bd9097d63afe9b30d6edd85d8724e2ca04b6c9e56d84dd005d6a",
+      "tools/burst-replay/cpu_alignment.py": "b379271d4dd339419dd696cc91b5373430dc58bc729b14378c24b04183231b7d",
+      "tools/burst-replay/run_reference.py": "a50181ba510a5e3b995ae451dcb3ee013e44a702464aa899f7d488aff9df7c1c",
+      "tools/burst-replay/validate_cpu.py": "f4dce07c159fdc88ece644bf4ffd651da7ebf02c882a00f91c764222f2441817",
+      "tools/burst-replay/export_dng.py": "5dba478cdd3e60c9810bf190ea9869ec390e8d5c11678066a630a8834e1c2c65",
+      "tools/burst-replay/render_comparison.py": "b4cd591300e2bec88915510128456a27e510ac2e55e7b3602de7dfa131e496f9",
+      "tools/burst-replay/calibrate_noise.py": "dab9826f92627ece0bf5d28424e09b12a38ea6b5a359428795d078b4a2bcbf93",
+      "tools/burst-replay/amaze_preview.py": "a1e7286cb5040eee7694e482774104ad52b79a94d7ae59054b7e0d75df36f665",
+      "tools/burst-replay/analyze_results.py": "b1fe6557eae4af5fb96fdf8ab83b79dc007bef9d73270c8a2fb2e2bbe6f47109",
+      "tools/burst-replay/replay.py": "4b34a3e8e39e9b450e670d27df9eebcd8bf797518f086ac7c3b47bd9de2ef6a5"
+    },
+    "app_version_code": 27328,
+    "reference_commit": "27c4655ae4752898e0ae6e9737697c4d89c95226",
+    "input_manifest_sha256": "c7a0ce17ffeb24ffcc590d6eed37b9a5a69f2acfc9523a21e415d3f42b0e805e",
+    "phone": "2304FPN6DG ishtar_global",
+    "reference_threads": 8,
+    "gyro": false,
+    "dense_refinement": false,
+    "halide_grid_raw_pixels": 32
+  },
+  "comparison": {
+    "method": "Burst-specific descriptive metrics, not ground-truth accuracy scores.",
+    "results": {
+      "single": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.009035296738147736,
+            "green_mean_gradient": 0.04905740171670914
+          },
+          "roof": {
+            "green_highpass_std": 0.010232620872557163,
+            "green_mean_gradient": 0.06934859603643417
+          },
+          "branches": {
+            "green_highpass_std": 0.018237480893731117,
+            "green_mean_gradient": 0.12810727953910828
+          },
+          "sky": {
+            "green_highpass_std": 0.0025311391800642014,
+            "green_mean_gradient": 0.01428033784031868
+          },
+          "windows": {
+            "green_highpass_std": 0.0031140849459916353,
+            "green_mean_gradient": 0.02169022150337696
+          }
+        },
+        "phone_processing_ms_single_run": null,
+        "sky_std_ratio_to_current": 1.1821854634759983
+      },
+      "legacy": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.008953658863902092,
+            "green_mean_gradient": 0.04820885881781578
+          },
+          "roof": {
+            "green_highpass_std": 0.010160122998058796,
+            "green_mean_gradient": 0.06883630156517029
+          },
+          "branches": {
+            "green_highpass_std": 0.018121547996997833,
+            "green_mean_gradient": 0.12730933725833893
+          },
+          "sky": {
+            "green_highpass_std": 0.0021380982361733913,
+            "green_mean_gradient": 0.012026416137814522
+          },
+          "windows": {
+            "green_highpass_std": 0.0030432476196438074,
+            "green_mean_gradient": 0.021203190088272095
+          }
+        },
+        "phone_processing_ms_single_run": 2428.018645,
+        "sky_std_ratio_to_current": 0.9986130648982102
+      },
+      "accurate": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.00894750002771616,
+            "green_mean_gradient": 0.04816489294171333
+          },
+          "roof": {
+            "green_highpass_std": 0.010155855678021908,
+            "green_mean_gradient": 0.0688108280301094
+          },
+          "branches": {
+            "green_highpass_std": 0.018110619857907295,
+            "green_mean_gradient": 0.12726864218711853
+          },
+          "sky": {
+            "green_highpass_std": 0.002141067758202553,
+            "green_mean_gradient": 0.01204270962625742
+          },
+          "windows": {
+            "green_highpass_std": 0.0030386182479560375,
+            "green_mean_gradient": 0.02118391916155815
+          }
+        },
+        "phone_processing_ms_single_run": 2496.84927,
+        "sky_std_ratio_to_current": 1.0
+      },
+      "motion": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.008948569186031818,
+            "green_mean_gradient": 0.04817121848464012
+          },
+          "roof": {
+            "green_highpass_std": 0.010155399329960346,
+            "green_mean_gradient": 0.06881801784038544
+          },
+          "branches": {
+            "green_highpass_std": 0.01810939610004425,
+            "green_mean_gradient": 0.1272740215063095
+          },
+          "sky": {
+            "green_highpass_std": 0.0021403629798442125,
+            "green_mean_gradient": 0.012033707462251186
+          },
+          "windows": {
+            "green_highpass_std": 0.0030393488705158234,
+            "green_mean_gradient": 0.021190572530031204
+          }
+        },
+        "phone_processing_ms_single_run": 2636.369062,
+        "sky_std_ratio_to_current": 0.9996708285594231
+      },
+      "calibrated-m10": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.008886351250112057,
+            "green_mean_gradient": 0.04719376564025879
+          },
+          "roof": {
+            "green_highpass_std": 0.010112191550433636,
+            "green_mean_gradient": 0.0683784931898117
+          },
+          "branches": {
+            "green_highpass_std": 0.01804833859205246,
+            "green_mean_gradient": 0.12681208550930023
+          },
+          "sky": {
+            "green_highpass_std": 0.001771305687725544,
+            "green_mean_gradient": 0.010049981996417046
+          },
+          "windows": {
+            "green_highpass_std": 0.0029334661085158587,
+            "green_mean_gradient": 0.020378611981868744
+          }
+        },
+        "phone_processing_ms_single_run": 2377.825208,
+        "sky_std_ratio_to_current": 0.827300154766037
+      },
+      "calibrated-m05": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.008858471177518368,
+            "green_mean_gradient": 0.046843741089105606
+          },
+          "roof": {
+            "green_highpass_std": 0.010092056356370449,
+            "green_mean_gradient": 0.06818041950464249
+          },
+          "branches": {
+            "green_highpass_std": 0.01801251247525215,
+            "green_mean_gradient": 0.126539409160614
+          },
+          "sky": {
+            "green_highpass_std": 0.0015578682068735361,
+            "green_mean_gradient": 0.008922575041651726
+          },
+          "windows": {
+            "green_highpass_std": 0.0028897523880004883,
+            "green_mean_gradient": 0.020092906430363655
+          }
+        },
+        "phone_processing_ms_single_run": 2382.63177,
+        "sky_std_ratio_to_current": 0.7276127534522222
+      },
+      "calibrated": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.00882672518491745,
+            "green_mean_gradient": 0.04656127840280533
+          },
+          "roof": {
+            "green_highpass_std": 0.010066114366054535,
+            "green_mean_gradient": 0.06795712560415268
+          },
+          "branches": {
+            "green_highpass_std": 0.01796206459403038,
+            "green_mean_gradient": 0.12618787586688995
+          },
+          "sky": {
+            "green_highpass_std": 0.0014444178668782115,
+            "green_mean_gradient": 0.008317336440086365
+          },
+          "windows": {
+            "green_highpass_std": 0.002846178598701954,
+            "green_mean_gradient": 0.019855080172419548
+          }
+        },
+        "phone_processing_ms_single_run": 2243.077082,
+        "sky_std_ratio_to_current": 0.6746250142456091
+      },
+      "motion-calibrated": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.00883083138614893,
+            "green_mean_gradient": 0.04658789187669754
+          },
+          "roof": {
+            "green_highpass_std": 0.01006917841732502,
+            "green_mean_gradient": 0.067986860871315
+          },
+          "branches": {
+            "green_highpass_std": 0.017959140241146088,
+            "green_mean_gradient": 0.1261993944644928
+          },
+          "sky": {
+            "green_highpass_std": 0.001445128466002643,
+            "green_mean_gradient": 0.008323202840983868
+          },
+          "windows": {
+            "green_highpass_std": 0.0028462770860642195,
+            "green_mean_gradient": 0.019864637404680252
+          }
+        },
+        "phone_processing_ms_single_run": 2290.899895,
+        "sky_std_ratio_to_current": 0.6749569043138749
+      },
+      "motion-direct-calibrated": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.00878299493342638,
+            "green_mean_gradient": 0.04640026390552521
+          },
+          "roof": {
+            "green_highpass_std": 0.01003011129796505,
+            "green_mean_gradient": 0.06786981970071793
+          },
+          "branches": {
+            "green_highpass_std": 0.017893098294734955,
+            "green_mean_gradient": 0.1258554458618164
+          },
+          "sky": {
+            "green_highpass_std": 0.001445128466002643,
+            "green_mean_gradient": 0.008323202840983868
+          },
+          "windows": {
+            "green_highpass_std": 0.0028131024446338415,
+            "green_mean_gradient": 0.019732458516955376
+          }
+        },
+        "phone_processing_ms_single_run": 2437.452134,
+        "sky_std_ratio_to_current": 0.6749569043138749
+      },
+      "jamy": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.007881145924329758,
+            "green_mean_gradient": 0.04318813234567642
+          },
+          "roof": {
+            "green_highpass_std": 0.009458581916987896,
+            "green_mean_gradient": 0.0650964081287384
+          },
+          "branches": {
+            "green_highpass_std": 0.016045475378632545,
+            "green_mean_gradient": 0.11560621857643127
+          },
+          "sky": {
+            "green_highpass_std": 0.0008915395010262728,
+            "green_mean_gradient": 0.0059237293899059296
+          },
+          "windows": {
+            "green_highpass_std": 0.002736793365329504,
+            "green_mean_gradient": 0.01918206736445427
+          }
+        },
+        "phone_processing_ms_single_run": null,
+        "sky_std_ratio_to_current": 0.4163994799373976
+      },
+      "jamy-calibrated": {
+        "rois": {
+          "lettering": {
+            "green_highpass_std": 0.007874982431530952,
+            "green_mean_gradient": 0.042955730110406876
+          },
+          "roof": {
+            "green_highpass_std": 0.009457511827349663,
+            "green_mean_gradient": 0.06505722552537918
+          },
+          "branches": {
+            "green_highpass_std": 0.01603720523416996,
+            "green_mean_gradient": 0.11554179340600967
+          },
+          "sky": {
+            "green_highpass_std": 0.0005954248481430113,
+            "green_mean_gradient": 0.004764172714203596
+          },
+          "windows": {
+            "green_highpass_std": 0.0027258137706667185,
+            "green_mean_gradient": 0.019003191962838173
+          }
+        },
+        "phone_processing_ms_single_run": null,
+        "sky_std_ratio_to_current": 0.2780971530965822
+      }
+    },
+    "rois": {
+      "lettering": [
+        1590,
+        1910,
+        2040,
+        2150
+      ],
+      "roof": [
+        590,
+        2450,
+        1040,
+        2690
+      ],
+      "branches": [
+        1190,
+        2190,
+        1640,
+        2430
+      ],
+      "sky": [
+        1000,
+        900,
+        1450,
+        1140
+      ],
+      "windows": [
+        1610,
+        2990,
+        2060,
+        3230
+      ]
+    },
+    "display": "Photon production AMaZE shader chain on EGL; WB before demosaic; identical camera matrix and sRGB transfer; no sharpening/denoising/lens shading in comparison render",
+    "limitations": [
+      "No clean ground truth: gradient is a contrast proxy and can include noise/aliasing.",
+      "Jamy-L performs joint demosaic/merge, Photon outputs CFA followed by AMaZE; spatial noise correlation differs.",
+      "One low-motion static scene does not establish general ghosting or moving-subject performance.",
+      "CPU port validated against CUDA simulator, not physical NVIDIA hardware. Runtime is not cross-device comparable.",
+      "Noise calibration comes from this burst only; it is not enabled in the app."
+    ]
+  },
+  "noise_fit": {
+    "noise_profile": [
+      2.153780504599037e-05,
+      2.91449495285369e-07,
+      2.0955025708188608e-05,
+      3.2124469368923723e-07,
+      2.110348676977085e-05,
+      3.3588654450905514e-07
+    ],
+    "fit": [
+      {
+        "channel": 0,
+        "blocks": 495,
+        "retained": 495,
+        "brightness_range": [
+          0.03144370548680955,
+          0.12126550614306729
+        ],
+        "median_variance_ratio": 0.999838758094668
+      },
+      {
+        "channel": 1,
+        "blocks": 857,
+        "retained": 857,
+        "brightness_range": [
+          0.08295293869094975,
+          0.30553405202226713
+        ],
+        "median_variance_ratio": 0.9995861882729854
+      },
+      {
+        "channel": 2,
+        "blocks": 484,
+        "retained": 484,
+        "brightness_range": [
+          0.04699753748435695,
+          0.183325027920849
+        ],
+        "median_variance_ratio": 0.9987675076055096
+      }
+    ],
+    "method": "Burst-specific temporal noise experiment; never changes app calibration.\n\nFit on sky blocks at raw x=64..768, disjoint from the evaluation sky ROI.\nPer-frame block means are removed before temporal variance to reject flicker\nand very low-frequency cloud motion. Flat-block screening uses the temporal\nmean, not the individual frame variance being fitted.\n",
+    "training_raw_x": [
+      64,
+      768
+    ],
+    "limitation": "One low-ISO burst; empirical calibration is not a camera-wide model"
+  },
+  "timing": {
+    "order": [
+      {
+        "variant": "accurate",
+        "ms": 2571.553645
+      },
+      {
+        "variant": "motion",
+        "ms": 2464.869842
+      },
+      {
+        "variant": "motion",
+        "ms": 2361.437707
+      },
+      {
+        "variant": "accurate",
+        "ms": 2507.012916
+      },
+      {
+        "variant": "accurate",
+        "ms": 2487.968958
+      },
+      {
+        "variant": "motion",
+        "ms": 2650.14078
+      }
+    ],
+    "per_variant": {
+      "accurate": {
+        "median_ms": 2507.012916,
+        "min_ms": 2487.968958,
+        "max_ms": 2571.553645
+      },
+      "motion": {
+        "median_ms": 2464.869842,
+        "min_ms": 2361.437707,
+        "max_ms": 2650.14078
+      }
+    },
+    "scope": "ESD4D Run on phone, nine 4096x3072 frames, includes GPU readback; excludes DNG decoding and export; three runs per variant"
+  },
+  "cpu_checks": [
+    {
+      "kernel": "utils_image.cuda_GAT",
+      "max_abs_error": 0.0001220703125
+    },
+    {
+      "kernel": "utils_image.cuda_decimate_to_grey",
+      "max_abs_error": 5.960464477539063e-08
+    },
+    {
+      "kernel": "robustness.cuda_compute_guide_image",
+      "max_abs_error": 0
+    },
+    {
+      "kernel": "robustness.cuda_compute_local_stats",
+      "max_abs_error": 1.043081283569336e-07
+    },
+    {
+      "kernel": "robustness.cuda_warp_dogson",
+      "max_abs_error": 2.384185791015625e-07
+    },
+    {
+      "kernel": "robustness.cuda_compute_s",
+      "max_abs_error": 0
+    },
+    {
+      "kernel": "robustness.cuda_robustness_threshold",
+      "max_abs_error": 0
+    },
+    {
+      "kernel": "robustness.cuda_compute_local_min",
+      "max_abs_error": 0
+    },
+    {
+      "kernel": "kernels.cuda_estimate_kernel",
+      "max_abs_error": 1.7881393432617188e-07
+    },
+    {
+      "kernel": "merge.accumulate",
+      "max_abs_error": 5.662441253662109e-07
+    },
+    {
+      "kernel": "utils.cuda_divide",
+      "max_abs_error": 0
+    },
+    {
+      "kernel": "ICA.compute_hessian",
+      "max_abs_error": 0
+    },
+    {
+      "kernel": "ICA.ica_kernel_16",
+      "max_abs_error": 6.309710443019867e-08
+    },
+    {
+      "kernel": "L1",
+      "check": "Independent exhaustive SAD minimum, all four tiles"
+    }
+  ],
+  "dng_validation": {
+    "jamy-calibrated.dng": "Validate                        : OK",
+    "jamy-native.dng": "Validate                        : OK",
+    "photon-accurate.dng": "Validate                        : OK",
+    "photon-calibrated-m05.dng": "Validate                        : OK",
+    "photon-calibrated-m10.dng": "Validate                        : OK",
+    "photon-calibrated.dng": "Validate                        : OK",
+    "photon-legacy.dng": "Validate                        : OK",
+    "photon-motion-calibrated.dng": "Validate                        : OK",
+    "photon-trial-calibrated.dng": "Validate                        : OK"
+  }
+}

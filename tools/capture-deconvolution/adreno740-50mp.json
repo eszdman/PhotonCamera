@@ -1,0 +1,63 @@
+{
+  "width": 8192,
+  "height": 6144,
+  "iterations": 10,
+  "sigma": 0.75,
+  "contrastRatio": 0.5,
+  "noiseS": 0.0002,
+  "noiseO": 2e-06,
+  "renderer": "Adreno (TM) 740",
+  "firstRenderIncludingSetupMs": 811.473125,
+  "medianMs": 568.838333,
+  "samplesMs": [
+    562.835937,
+    568.838333,
+    570.996875
+  ],
+  "scratchBytes": 38797312,
+  "bandRows": 512,
+  "scratchFormat": "RGBA16F",
+  "measurement": "GPU-completed wall time (glFinish), synthetic RGBA16F image; excludes upload/readback and the rest of the photo pipeline. First render includes solver setup and scratch allocation; driver shader caches may be warm.",
+  "device": "2304FPN6DG",
+  "amount": 1,
+  "scratchMiB": 37.0,
+  "noiseMask": "Linear gradient energy compared with the sum of noiseS*luminance+noiseO for its eight samples. Confidence=max(E-N,0)/(E+N), thresholded by contrastRatio. Smoothed mask is capped by local confidence to avoid sharpening leakage.",
+  "validation": {
+    "testsPassed": 4,
+    "cpuReferenceIterations": [
+      0,
+      1,
+      10
+    ],
+    "cpuReferenceSigma": [
+      0.5,
+      0.75,
+      1,
+      1.5,
+      2
+    ],
+    "noiseFixture": "Fixed Gaussian-noise seed 2147; flat and sinusoidal detail regions at luminance 0.03, 0.25 and 0.6; S=0.0002, O=0.000002. Variance measurements exclude region boundaries.",
+    "flatNoiseVarianceRatios": [
+      1.0002690426143321,
+      1.0001451395112726,
+      1.0006533012477572
+    ],
+    "unprotectedNoiseVarianceRatios": [
+      3.6198880869676913,
+      3.6472486629927,
+      3.64831825154707
+    ],
+    "checks": [
+      "CPU reference",
+      "band seams and packed partial texels",
+      "flat/black/clipped regions",
+      "alpha",
+      "amount zero",
+      "higher predicted noise reduces changes",
+      "contrast ratio one bypass",
+      "smoothed adaptive mask versus whole-frame solve",
+      "GPU reset detection"
+    ]
+  },
+  "command": "adb shell am instrument -w -r -e class com.particlesdevs.photoncamera.processing.opengl.CaptureDeconvolutionTest -e captureBenchmark true com.particlesdevs.photoncamera.test/androidx.test.runner.AndroidJUnitRunner"
+}

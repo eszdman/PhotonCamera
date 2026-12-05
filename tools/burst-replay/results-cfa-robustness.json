@@ -1,0 +1,906 @@
+{
+  "date": "2026-11-13",
+  "user_point_upright": [
+    1446,
+    4088
+  ],
+  "settings": {
+    "cfa_residual_fusion": 0.5,
+    "cfa_residual_robustness_default": true,
+    "fusion_default": 0
+  },
+  "diagnosis_before": {
+    "method": "Reproduce robust weights from instrumented phone ROIs using production GLSL.\n\nThe input contains exact per-frame base/candidate/merged textures, KernelNet\nparameters and noise/weight uniforms. Only interior ROI boundaries are used;\nregion 0 includes the real right sensor edge. Diagnostics never change capture.\n",
+    "regions": [
+      {
+        "region": 0,
+        "origin": [
+          1920,
+          704
+        ],
+        "phone_reproduction_max_abs": 0.0001220703125,
+        "acceptance": {
+          "p01": 0.14607252210378646,
+          "p10": 0.38150201439857484,
+          "median": 0.5705324709415436,
+          "p90": 0.7783182978630067,
+          "p99": 0.8647799718379974
+        },
+        "sum_accepted_weight": {
+          "p01": 4.5057405090332034,
+          "p10": 10.156048583984376,
+          "median": 14.692779541015625,
+          "p90": 19.679638671875,
+          "p99": 21.75471923828125
+        },
+        "reference_fraction": {
+          "p01": 0.06308144196867943,
+          "p10": 0.08561374619603157,
+          "median": 0.1820646896958351,
+          "p90": 0.35729677081108097,
+          "p99": 0.6381420999765396
+        },
+        "effective_count_independent_equal_variance_approx": {
+          "p01": 2.3617804551124575,
+          "p10": 6.503708839416504,
+          "median": 14.237653732299805,
+          "p90": 22.124804306030274,
+          "p99": 24.176750164031983
+        },
+        "negative_all_stats_fraction": 0.03859341613247863,
+        "user_point": {
+          "local_packed_xy": [
+            124,
+            108
+          ],
+          "acceptance_each_frame": [
+            0.78515625,
+            0.54248046875,
+            0.85498046875,
+            0.72998046875,
+            0.88671875,
+            0.3779296875,
+            0.87451171875,
+            0.8525390625,
+            0.6953125,
+            0.91650390625,
+            0.94482421875,
+            0.6416015625,
+            0.560546875,
+            0.6396484375,
+            0.8681640625,
+            0.437255859375,
+            0.60693359375,
+            0.96337890625,
+            0.93505859375,
+            0.84619140625,
+            0.402099609375,
+            0.544921875,
+            0.85498046875,
+            0.67333984375
+          ],
+          "reference_fraction": 0.10369471460580826,
+          "effective_count_approx": 20.875934600830078,
+          "stats": [
+            [
+              0.78515625,
+              0.5107421875,
+              1.3056640625,
+              0.12744140625
+            ],
+            [
+              0.54248046875,
+              2.029296875,
+              2.29296875,
+              2.01171875
+            ],
+            [
+              0.85498046875,
+              0.046173095703125,
+              0.69970703125,
+              -0.091064453125
+            ],
+            [
+              0.72998046875,
+              0.496826171875,
+              0.341796875,
+              1.5185546875
+            ],
+            [
+              0.88671875,
+              0.04168701171875,
+              0.2822265625,
+              -0.25
+            ],
+            [
+              0.3779296875,
+              3.14453125,
+              2.994140625,
+              3.205078125
+            ],
+            [
+              0.87451171875,
+              0.436279296875,
+              0.94677734375,
+              0.1798095703125
+            ],
+            [
+              0.8525390625,
+              0.321533203125,
+              0.79638671875,
+              0.1243896484375
+            ],
+            [
+              0.6953125,
+              1.6533203125,
+              1.0087890625,
+              1.3984375
+            ],
+            [
+              0.91650390625,
+              0.751953125,
+              0.5263671875,
+              0.21923828125
+            ],
+            [
+              0.94482421875,
+              -0.61572265625,
+              0.414306640625,
+              -0.6591796875
+            ],
+            [
+              0.6416015625,
+              1.2216796875,
+              1.8662109375,
+              1.21484375
+            ],
+            [
+              0.560546875,
+              0.432861328125,
+              2.2109375,
+              0.293212890625
+            ],
+            [
+              0.6396484375,
+              1.458984375,
+              1.8740234375,
+              1.5634765625
+            ],
+            [
+              0.8681640625,
+              0.97265625,
+              -0.564453125,
+              0.5009765625
+            ],
+            [
+              0.437255859375,
+              1.076171875,
+              2.833984375,
+              0.89892578125
+            ],
+            [
+              0.60693359375,
+              1.8046875,
+              0.9443359375,
+              2.009765625
+            ],
+            [
+              0.96337890625,
+              -0.224853515625,
+              0.48486328125,
+              0.23291015625
+            ],
+            [
+              0.93505859375,
+              -0.0374755859375,
+              0.10235595703125,
+              -0.4130859375
+            ],
+            [
+              0.84619140625,
+              1.064453125,
+              0.93994140625,
+              0.79638671875
+            ],
+            [
+              0.402099609375,
+              2.27734375,
+              3.046875,
+              2.248046875
+            ],
+            [
+              0.544921875,
+              2.28125,
+              2.08984375,
+              2.1171875
+            ],
+            [
+              0.85498046875,
+              -0.35888671875,
+              0.384521484375,
+              -0.583984375
+            ],
+            [
+              0.67333984375,
+              0.9482421875,
+              1.7412109375,
+              0.98388671875
+            ]
+          ]
+        }
+      },
+      {
+        "region": 1,
+        "origin": [
+          720,
+          144
+        ],
+        "phone_reproduction_max_abs": 0.000244140625,
+        "acceptance": {
+          "p01": 0.059164905548095705,
+          "p10": 0.09763320162892342,
+          "median": 0.22555319219827652,
+          "p90": 0.4831949919462204,
+          "p99": 0.5974856257438657
+        },
+        "sum_accepted_weight": {
+          "p01": 2.419957733154297,
+          "p10": 3.3431968688964844,
+          "median": 6.413276672363281,
+          "p90": 12.5966796875,
+          "p99": 15.33965454101562
+        },
+        "reference_fraction": {
+          "p01": 0.13527590706944465,
+          "p10": 0.22659330815076828,
+          "median": 0.49511510133743286,
+          "p90": 0.7463725209236145,
+          "p99": 0.8349344223737716
+        },
+        "effective_count_independent_equal_variance_approx": {
+          "p01": 1.428323858976364,
+          "p10": 1.7719552516937256,
+          "median": 3.6207234859466553,
+          "p90": 11.181755542755127,
+          "p99": 16.43725147247314
+        },
+        "negative_all_stats_fraction": 0.0018544823232323232
+      },
+      {
+        "region": 2,
+        "origin": [
+          1376,
+          1024
+        ],
+        "phone_reproduction_max_abs": 0.000244140625,
+        "acceptance": {
+          "p01": 0.17502440139651299,
+          "p10": 0.36926841735839844,
+          "median": 0.6099827885627747,
+          "p90": 0.7878010869026184,
+          "p99": 0.8558644682168964
+        },
+        "sum_accepted_weight": {
+          "p01": 5.200585556030274,
+          "p10": 9.862442016601562,
+          "median": 15.63958740234375,
+          "p90": 19.9072265625,
+          "p99": 21.54074707031251
+        },
+        "reference_fraction": {
+          "p01": 0.0645468395203352,
+          "p10": 0.08122220262885094,
+          "median": 0.1540255770087242,
+          "p90": 0.35582301020622253,
+          "p99": 0.6188281178474427
+        },
+        "effective_count_independent_equal_variance_approx": {
+          "p01": 2.5293434143066404,
+          "p10": 6.450605869293213,
+          "median": 16.134214401245117,
+          "p90": 22.500858306884766,
+          "p99": 24.066256904602053
+        },
+        "negative_all_stats_fraction": 0.043541425540123455
+      }
+    ]
+  },
+  "diagnosis_fixed": {
+    "method": "Reproduce robust weights from instrumented phone ROIs using production GLSL.\n\nThe input contains exact per-frame base/candidate/merged textures, KernelNet\nparameters and noise/weight uniforms. Only interior ROI boundaries are used;\nregion 0 includes the real right sensor edge. Diagnostics never change capture.\n",
+    "accepted_weight_normalization": true,
+    "limits": "Effective counts and original-frame fractions approximate mix weights only; residual candidates also depend on the base and have correlated noise. Artificial ROI boundaries are excluded, but the real sensor boundary is included.",
+    "regions": [
+      {
+        "region": 0,
+        "origin": [
+          1920,
+          704
+        ],
+        "phone_reproduction_max_abs": 0.0001220703125,
+        "acceptance": {
+          "p01": 0.4753397074341774,
+          "p10": 0.5640388488769531,
+          "median": 0.6564064025878906,
+          "p90": 0.8278040766716004,
+          "p99": 0.9455740684270858
+        },
+        "sum_accepted_weight": {
+          "p01": 12.408153076171875,
+          "p10": 14.536932373046875,
+          "median": 16.753753662109375,
+          "p90": 20.867297363281253,
+          "p99": 23.693777923583983
+        },
+        "reference_fraction": {
+          "p01": 0.04220517631620169,
+          "p10": 0.04792186990380287,
+          "median": 0.05968812480568886,
+          "p90": 0.0687903068959713,
+          "p99": 0.0805921632796526
+        },
+        "effective_count_independent_equal_variance_approx": {
+          "p01": 18.855924873352052,
+          "p10": 20.86805114746094,
+          "median": 22.23698139190674,
+          "p90": 23.951490592956542,
+          "p99": 24.81855821609497
+        },
+        "negative_all_stats_fraction": 0.05577757745726496,
+        "user_point": {
+          "local_packed_xy": [
+            124,
+            108
+          ],
+          "acceptance_each_frame": [
+            0.8466796875,
+            0.67236328125,
+            0.96484375,
+            0.9375,
+            1.0,
+            0.5283203125,
+            0.90185546875,
+            0.95458984375,
+            0.78466796875,
+            0.97900390625,
+            0.99755859375,
+            0.79541015625,
+            0.62744140625,
+            0.71533203125,
+            0.947265625,
+            0.513671875,
+            0.77587890625,
+            0.978515625,
+            0.99853515625,
+            0.85693359375,
+            0.52197265625,
+            0.6884765625,
+            0.99560546875,
+            0.7490234375
+          ],
+          "reference_fraction": 0.048235904425382614,
+          "effective_count_approx": 24.090730667114258,
+          "stats": [
+            [
+              0.8466796875,
+              0.276123046875,
+              1.0615234375,
+              -0.08746337890625
+            ],
+            [
+              0.67236328125,
+              1.41015625,
+              1.744140625,
+              1.14453125
+            ],
+            [
+              0.96484375,
+              -0.2001953125,
+              0.47607421875,
+              -0.306884765625
+            ],
+            [
+              0.9375,
+              -0.1817626953125,
+              0.264892578125,
+              0.64404296875
+            ],
+            [
+              1.0,
+              -0.26025390625,
+              -0.298828125,
+              -0.4853515625
+            ],
+            [
+              0.5283203125,
+              2.294921875,
+              2.359375,
+              2.044921875
+            ],
+            [
+              0.90185546875,
+              0.20849609375,
+              0.8232421875,
+              -0.08013916015625
+            ],
+            [
+              0.95458984375,
+              0.05084228515625,
+              0.54248046875,
+              -0.09661865234375
+            ],
+            [
+              0.78466796875,
+              1.3076171875,
+              1.0,
+              0.90576171875
+            ],
+            [
+              0.97900390625,
+              0.3623046875,
+              0.269287109375,
+              -0.169189453125
+            ],
+            [
+              0.99755859375,
+              -0.3974609375,
+              0.11712646484375,
+              -0.54443359375
+            ],
+            [
+              0.79541015625,
+              0.58154296875,
+              1.2666015625,
+              0.38671875
+            ],
+            [
+              0.62744140625,
+              0.12451171875,
+              1.92578125,
+              -0.055999755859375
+            ],
+            [
+              0.71533203125,
+              0.9267578125,
+              1.576171875,
+              0.82275390625
+            ],
+            [
+              0.947265625,
+              0.5888671875,
+              -0.50244140625,
+              0.170654296875
+            ],
+            [
+              0.513671875,
+              0.619140625,
+              2.4296875,
+              0.33837890625
+            ],
+            [
+              0.77587890625,
+              1.3427734375,
+              0.681640625,
+              1.263671875
+            ],
+            [
+              0.978515625,
+              -0.59326171875,
+              0.369140625,
+              -0.2047119140625
+            ],
+            [
+              0.99853515625,
+              -0.235107421875,
+              0.0831298828125,
+              -0.5380859375
+            ],
+            [
+              0.85693359375,
+              1.01953125,
+              1.01953125,
+              0.81396484375
+            ],
+            [
+              0.52197265625,
+              1.619140625,
+              2.390625,
+              1.3515625
+            ],
+            [
+              0.6884765625,
+              1.3642578125,
+              1.6806640625,
+              1.0322265625
+            ],
+            [
+              0.99560546875,
+              -0.599609375,
+              0.159912109375,
+              -0.69921875
+            ],
+            [
+              0.7490234375,
+              0.53173828125,
+              1.4462890625,
+              0.450927734375
+            ]
+          ]
+        }
+      },
+      {
+        "region": 1,
+        "origin": [
+          720,
+          144
+        ],
+        "phone_reproduction_max_abs": 0.000244140625,
+        "acceptance": {
+          "p01": 0.2675844833254814,
+          "p10": 0.3299102783203125,
+          "median": 0.4408315122127533,
+          "p90": 0.5876312255859375,
+          "p99": 0.6629603266716001
+        },
+        "sum_accepted_weight": {
+          "p01": 7.422027587890625,
+          "p10": 8.9178466796875,
+          "median": 11.5799560546875,
+          "p90": 15.1031494140625,
+          "p99": 16.911047363281245
+        },
+        "reference_fraction": {
+          "p01": 0.05913295205682516,
+          "p10": 0.06621135398745537,
+          "median": 0.08635610342025757,
+          "p90": 0.1121346764266491,
+          "p99": 0.1347340814769268
+        },
+        "effective_count_independent_equal_variance_approx": {
+          "p01": 14.556587553024292,
+          "p10": 16.26558208465576,
+          "median": 18.889704704284668,
+          "p90": 21.419719696044922,
+          "p99": 22.467845439910885
+        },
+        "negative_all_stats_fraction": 0.011733546401515152
+      },
+      {
+        "region": 2,
+        "origin": [
+          1376,
+          1024
+        ],
+        "phone_reproduction_max_abs": 0.000244140625,
+        "acceptance": {
+          "p01": 0.374762824177742,
+          "p10": 0.527069091796875,
+          "median": 0.6704571843147278,
+          "p90": 0.8370259404182434,
+          "p99": 0.927734375
+        },
+        "sum_accepted_weight": {
+          "p01": 9.994307708740234,
+          "p10": 13.649658203125,
+          "median": 17.090972900390625,
+          "p90": 21.088623046875,
+          "p99": 23.265625
+        },
+        "reference_fraction": {
+          "p01": 0.04298186451196671,
+          "p10": 0.047418927773833275,
+          "median": 0.05851041339337826,
+          "p90": 0.07326192781329155,
+          "p99": 0.10005696602165703
+        },
+        "effective_count_independent_equal_variance_approx": {
+          "p01": 16.062249374389648,
+          "p10": 20.040488243103027,
+          "median": 22.24629497528076,
+          "p90": 24.06108570098877,
+          "p99": 24.72790355682373
+        },
+        "negative_all_stats_fraction": 0.057986914866255145
+      }
+    ]
+  },
+  "noise_bands": {
+    "regions_upright": {
+      "flat-panel": [
+        2600,
+        1450,
+        2760,
+        1770
+      ],
+      "bottom-shelf": [
+        1382,
+        3975,
+        1510,
+        4015
+      ]
+    },
+    "method": "AMaZE green, linear camera RGB; highpass sigma=1.5 and DoG sigma=2 minus sigma=8 after planar detrending. Real scene gradients, residual texture and demosaic artifacts may remain; no clean truth.",
+    "metrics": {
+      "robustness-before": {
+        "flat-panel": {
+          "highpass_sigma": 0.008115764707326889,
+          "band_2_to_8_sigma": 0.003000639886351295,
+          "highpass_abs_p95": 0.016970230266451836
+        },
+        "bottom-shelf": {
+          "highpass_sigma": 0.0033270176500082016,
+          "band_2_to_8_sigma": 0.002872135189382597,
+          "highpass_abs_p95": 0.006680990103632212
+        }
+      },
+      "robustness-fixed": {
+        "flat-panel": {
+          "highpass_sigma": 0.0025568162091076374,
+          "band_2_to_8_sigma": 0.0022384370838637773,
+          "highpass_abs_p95": 0.0051140799187123775
+        },
+        "bottom-shelf": {
+          "highpass_sigma": 0.0018482757732272148,
+          "band_2_to_8_sigma": 0.002825419235365119,
+          "highpass_abs_p95": 0.0029373832512646914
+        }
+      },
+      "residual-baseline-warm": {
+        "flat-panel": {
+          "highpass_sigma": 0.006344362162053585,
+          "band_2_to_8_sigma": 0.002605540934854633,
+          "highpass_abs_p95": 0.012530031614005566
+        },
+        "bottom-shelf": {
+          "highpass_sigma": 0.0038538884837180376,
+          "band_2_to_8_sigma": 0.002729955491303706,
+          "highpass_abs_p95": 0.0074524907395243645
+        }
+      },
+      "jamy-first-profile": {
+        "flat-panel": {
+          "highpass_sigma": 0.001996309030801058,
+          "band_2_to_8_sigma": 0.002483413771016141,
+          "highpass_abs_p95": 0.003927947487682104
+        },
+        "bottom-shelf": {
+          "highpass_sigma": 0.0016899171750992537,
+          "band_2_to_8_sigma": 0.002829087977993322,
+          "highpass_abs_p95": 0.0022812485694885254
+        }
+      }
+    }
+  },
+  "synthetic": {
+    "cases": [
+      {
+        "case": "flat",
+        "seed": 913,
+        "variants": {
+          "old": {
+            "rmse": 0.002690314157744731,
+            "patch_bias": -0.0018219841851128528,
+            "low_frequency_error_rms": 0.0019469122253089682
+          },
+          "fixed": {
+            "rmse": 0.0024417107298366557,
+            "patch_bias": -0.0016963111029730958,
+            "low_frequency_error_rms": 0.00182016411159882
+          }
+        }
+      },
+      {
+        "case": "flat",
+        "seed": 827,
+        "variants": {
+          "old": {
+            "rmse": 0.0025986304085898926,
+            "patch_bias": -0.0017188813951280438,
+            "low_frequency_error_rms": 0.0019005305967604216
+          },
+          "fixed": {
+            "rmse": 0.0023689035832152616,
+            "patch_bias": -0.0016077253553602486,
+            "low_frequency_error_rms": 0.0017843288724549637
+          }
+        }
+      },
+      {
+        "case": "initial_blotch",
+        "seed": 913,
+        "variants": {
+          "old": {
+            "rmse": 0.00336924588564557,
+            "patch_bias": 0.004539871215820307,
+            "low_frequency_error_rms": 0.0021995200536970368
+          },
+          "fixed": {
+            "rmse": 0.0024445305363554612,
+            "patch_bias": -0.00027226342095269655,
+            "low_frequency_error_rms": 0.001793699694451389
+          }
+        }
+      },
+      {
+        "case": "initial_blotch",
+        "seed": 827,
+        "variants": {
+          "old": {
+            "rmse": 0.003319611294967284,
+            "patch_bias": 0.004682180616590707,
+            "low_frequency_error_rms": 0.0021890807611487247
+          },
+          "fixed": {
+            "rmse": 0.0023709968320761404,
+            "patch_bias": -0.00023411644829644652,
+            "low_frequency_error_rms": 0.0017600547138020767
+          }
+        }
+      },
+      {
+        "case": "moving_occluder",
+        "seed": 913,
+        "variants": {
+          "old": {
+            "rmse": 0.0028232121003746442,
+            "patch_bias": -0.0014515346950954916,
+            "low_frequency_error_rms": 0.0019257753561616254
+          },
+          "fixed": {
+            "rmse": 0.0024528548216281275,
+            "patch_bias": -0.0011924531724717938,
+            "low_frequency_error_rms": 0.001775770507767495
+          }
+        }
+      },
+      {
+        "case": "moving_occluder",
+        "seed": 827,
+        "variants": {
+          "old": {
+            "rmse": 0.002705639580209837,
+            "patch_bias": -0.0014014138115776965,
+            "low_frequency_error_rms": 0.0018723454966704737
+          },
+          "fixed": {
+            "rmse": 0.002364819132827367,
+            "patch_bias": -0.001136610243055561,
+            "low_frequency_error_rms": 0.0017346258154825598
+          }
+        }
+      },
+      {
+        "case": "texture",
+        "seed": 913,
+        "variants": {
+          "old": {
+            "rmse": 0.005055903602935287,
+            "patch_bias": -0.0025130853878623156,
+            "low_frequency_error_rms": 0.0028483018558749483
+          },
+          "fixed": {
+            "rmse": 0.004755070645678973,
+            "patch_bias": -0.0023228273617392687,
+            "low_frequency_error_rms": 0.0026599914742965925
+          }
+        }
+      },
+      {
+        "case": "texture",
+        "seed": 827,
+        "variants": {
+          "old": {
+            "rmse": 0.005521505087496404,
+            "patch_bias": -0.0024017704023751195,
+            "low_frequency_error_rms": 0.0027946926544530804
+          },
+          "fixed": {
+            "rmse": 0.0052898209505571545,
+            "patch_bias": -0.0022512488061023333,
+            "low_frequency_error_rms": 0.002632388637708421
+          }
+        }
+      },
+      {
+        "case": "misaligned_texture",
+        "seed": 913,
+        "variants": {
+          "old": {
+            "rmse": 0.006279066183594437,
+            "patch_bias": -0.0030269039167794163,
+            "low_frequency_error_rms": 0.0032675476104996725
+          },
+          "fixed": {
+            "rmse": 0.005513152008012388,
+            "patch_bias": -0.0026764286055001195,
+            "low_frequency_error_rms": 0.002898567468911978
+          }
+        }
+      },
+      {
+        "case": "misaligned_texture",
+        "seed": 827,
+        "variants": {
+          "old": {
+            "rmse": 0.0067442875645928055,
+            "patch_bias": -0.003066375437097342,
+            "low_frequency_error_rms": 0.0033277262879227503
+          },
+          "fixed": {
+            "rmse": 0.006033392329124227,
+            "patch_bias": -0.002819267825335189,
+            "low_frequency_error_rms": 0.0029678167457078295
+          }
+        }
+      }
+    ],
+    "zero_residual_full_acceptance_including_borders": true,
+    "poisoned_cfa_padding_bursts": 4,
+    "method": "Controlled raw-CFA tests for accepted-mass normalization and ghost rejection."
+  },
+  "implementation": {
+    "accepted_mass": "One R32F per packed quad; starts with reference weight 1, adds shared robust weight, alpha=weight/(previous_mass+weight)",
+    "noise_model": "Uses accepted mass rather than scheduled count for the base-noise term; approximate for interpolation-correlated residuals",
+    "gate": "Only positive excess disagreement contributes to rejection",
+    "edges": "Exclude out-of-image and invalid CFA padding sites; normalize statistics over valid support",
+    "scope": "Only active with residual fusion; old robustness remains selectable",
+    "extra_gpu_memory_bytes": 12582912,
+    "extra_dispatches": 0,
+    "cpu_pixel_processing": false
+  },
+  "validation": {
+    "gpu_hoist_equivalence_cases": 72,
+    "gpu_hoist_max_difference": 0,
+    "phone_hoist_output_identical": true,
+    "old_robustness_output_identical": true,
+    "dng_exiftool": "Validate                        : OK",
+    "dng_libraw_pixel_roundtrip": "exact",
+    "gpu_legacy_exact_comparisons": 72,
+    "dng_sha256": "219f22ae39e8f7a5ff42c7f3ea13826f5775a78e45e29ac85a70f05b439cf45a"
+  },
+  "caveats": [
+    "Real image measurements have no clean ground truth. Gradients include noise, and band-pass measurements may retain texture/shading.",
+    "Support/effective-frame maps approximate mixing weights, not exact propagated noise covariance; residual candidates also depend on the base.",
+    "Synthetic moving-occluder tests are not comprehensive motion/HDR validation."
+  ],
+  "source_sha256": {
+    "app/src/main/assets/shaders/merge/mergeAlign.glsl": "288814d97cf40425c16aa0d09175a1c0ca1a5ba7078b863b2fd823f7c34fa539",
+    "app/src/main/assets/shaders/merge/mergeCombineWeight1.glsl": "a45dab2c4fadf3b46aef721a3dfd862ddca378dfa2a6432bb7c8eb242d464b50",
+    "app/src/main/java/com/particlesdevs/photoncamera/processing/opengl/scripts/ESD4D.java": "fd94f0ae92e30850b5de2f8dc3216705133de2f58aaff96e08d05699e6932dea"
+  },
+  "timing": {
+    "rows": [
+      {
+        "name": "robustness-awake-0",
+        "robustness": false,
+        "processing_ms": 5919.447445,
+        "cfa_sha256": "5a4583083240dbced15ed3e0e714e438a9559f6964fce65bf4d9aa7f75a161e7",
+        "matches_diagnostic_output": true
+      },
+      {
+        "name": "robustness-awake-1",
+        "robustness": true,
+        "processing_ms": 6617.166977,
+        "cfa_sha256": "a0f5255b8cc49718fdde402997ded4decd3c771f31b93554bddc09e1b9afad3e",
+        "matches_diagnostic_output": true
+      },
+      {
+        "name": "robustness-awake-2",
+        "robustness": true,
+        "processing_ms": 6664.80182,
+        "cfa_sha256": "a0f5255b8cc49718fdde402997ded4decd3c771f31b93554bddc09e1b9afad3e",
+        "matches_diagnostic_output": true
+      }
+    ],
+    "old_ms": 5919.447445,
+    "corrected_mean_ms": 6640.9843985,
+    "delta_ms": 721.5369535,
+    "delta_percent": 12.189261923584827,
+    "limits": "Preliminary: planned A-B-B-A-A-B stopped after A-B-B. The following old-mode replay was force-stopped while the app was replaced; Android exit-info records FORCE STOP at 13:08:27 and package lastUpdateTime 13:08:31. No Photon crash exception in crash buffer. Earlier paused/host-timeout run and warmups excluded. End-to-end ESD4D includes GPU readback, excludes input decoding/output saving; diagnostic readbacks off. No completed balanced timing confirmation."
+  },
+  "validation_limitations": [
+    "No clean truth for real burst; flat-region metrics still include scene structure and demosaic effects.",
+    "Only residual strength 0.5 validated on the phone for this correction; planned 0.75, outdoor 734 and disabled full-pipeline reruns were not reached before app replacement.",
+    "Synthetic moving-object tests are useful but do not establish ghost rejection for every real scene.",
+    "Accepted weight mass approximates accumulator noise; residual feedback and spatial correlations are not fully propagated."
+  ]
+}

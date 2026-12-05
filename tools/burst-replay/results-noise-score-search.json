@@ -1,0 +1,742 @@
+{
+  "date": "2026-11-15",
+  "device": "Xiaomi 13 Ultra 2304FPN6DG; ADB transport 74",
+  "app_version": "0.9727340-debug",
+  "defaults": {
+    "gaussian_score": false,
+    "wide_search": false
+  },
+  "noise_model": "Input raw-domain S/O before merge-strength scaling; paired exposure normalization; CFA averaging, sqrt encoding and effective pyramid kernel variance propagation; quantization floor and heuristic score-uncertainty gate",
+  "synthetic": {
+    "pairs": 96,
+    "dimensions": [
+      1536,
+      1024
+    ],
+    "seeds": [
+      2501,
+      2506
+    ],
+    "metrics": [
+      "mean_raw_px",
+      "bad2_fraction",
+      "median_ms"
+    ],
+    "summary": {
+      "clean_fractional": {
+        "coupled": [
+          0.15876432383333336,
+          0.0,
+          0.4538258333333334
+        ],
+        "coupled_cgauss64_model": [
+          0.15876432383333336,
+          0.0,
+          0.4808008333333333
+        ],
+        "coupled_wide4": [
+          0.15876432383333336,
+          0.0,
+          0.551987
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.15876432383333336,
+          0.0,
+          0.6040896666666667
+        ]
+      },
+      "day_noise": {
+        "coupled": [
+          0.14157554816666668,
+          0.0,
+          0.4174678333333333
+        ],
+        "coupled_cgauss64_model": [
+          0.14157554816666668,
+          0.0,
+          0.5004013333333333
+        ],
+        "coupled_wide4": [
+          0.14157554816666668,
+          0.0,
+          0.5383745000000001
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.14157554816666668,
+          0.0,
+          0.6354563333333333
+        ]
+      },
+      "night_noise": {
+        "coupled": [
+          0.22302200449999998,
+          0.0,
+          0.4141631666666666
+        ],
+        "coupled_cgauss64_model": [
+          0.22302200449999998,
+          0.0,
+          0.4513745
+        ],
+        "coupled_wide4": [
+          0.22302200449999998,
+          0.0,
+          0.5055615
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.22302200449999998,
+          0.0,
+          0.5635020000000001
+        ]
+      },
+      "high_noise": {
+        "coupled": [
+          0.3614381721666667,
+          0.0,
+          0.40725816666666664
+        ],
+        "coupled_cgauss64_model": [
+          0.346798789,
+          0.0,
+          0.4489746666666667
+        ],
+        "coupled_wide4": [
+          0.3614381721666667,
+          0.0,
+          0.48825316666666657
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.346798789,
+          0.0,
+          0.5456246666666668
+        ]
+      },
+      "rotation": {
+        "coupled": [
+          0.13302974983333335,
+          0.0,
+          0.40212699999999996
+        ],
+        "coupled_cgauss64_model": [
+          0.13302974983333335,
+          0.0,
+          0.44045833333333334
+        ],
+        "coupled_wide4": [
+          0.13302974983333335,
+          0.0,
+          0.4898913333333334
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.13302974983333335,
+          0.0,
+          0.5414315
+        ]
+      },
+      "zoom": {
+        "coupled": [
+          0.13210867133333334,
+          0.0,
+          0.415723
+        ],
+        "coupled_cgauss64_model": [
+          0.13210867133333334,
+          0.0,
+          0.4548378333333334
+        ],
+        "coupled_wide4": [
+          0.13210867133333334,
+          0.0,
+          0.5090461666666667
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.13210867133333334,
+          0.0,
+          0.5687253333333334
+        ]
+      },
+      "object_motion": {
+        "coupled": [
+          0.12454466216666667,
+          0.0,
+          0.40835383333333336
+        ],
+        "coupled_cgauss64_model": [
+          0.12454466216666667,
+          0.0,
+          0.4398973333333333
+        ],
+        "coupled_wide4": [
+          0.12454466216666667,
+          0.0,
+          0.4943216666666666
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.12454466216666667,
+          0.0,
+          0.5560314999999999
+        ]
+      },
+      "repetitive": {
+        "coupled": [
+          14.767183466666667,
+          1.0,
+          0.4041741666666667
+        ],
+        "coupled_cgauss64_model": [
+          14.767183466666667,
+          1.0,
+          0.4526068333333333
+        ],
+        "coupled_wide4": [
+          14.926932805,
+          1.0,
+          0.5037061666666667
+        ],
+        "coupled_wide4_cgauss64_model": [
+          14.926932805,
+          1.0,
+          0.545556
+        ]
+      },
+      "flat_patch": {
+        "coupled": [
+          0.7940045883333333,
+          0.10264140100000001,
+          0.4105095
+        ],
+        "coupled_cgauss64_model": [
+          0.7940045883333333,
+          0.10264140100000001,
+          0.4483971666666666
+        ],
+        "coupled_wide4": [
+          0.7940045883333333,
+          0.10264140100000001,
+          0.5007138333333333
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.7940045883333333,
+          0.10264140100000001,
+          0.5472793333333333
+        ]
+      },
+      "flat_static": {
+        "coupled": [
+          0.0007845545,
+          0.0,
+          0.40434466666666663
+        ],
+        "coupled_cgauss64_model": [
+          0.0007845545,
+          0.0,
+          0.43840450000000003
+        ],
+        "coupled_wide4": [
+          0.0007845545,
+          0.0,
+          0.48602049999999997
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.0007845545,
+          0.0,
+          0.5449501666666666
+        ]
+      },
+      "large_shift": {
+        "coupled": [
+          0.12003526533333332,
+          0.0,
+          0.4071916666666667
+        ],
+        "coupled_cgauss64_model": [
+          0.12003526533333332,
+          0.0,
+          0.44681233333333337
+        ],
+        "coupled_wide4": [
+          0.12003526533333332,
+          0.0,
+          0.5119731666666666
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.12003526533333332,
+          0.0,
+          0.5546418333333333
+        ]
+      },
+      "static_noise": {
+        "coupled": [
+          0.046547041000000004,
+          0.0,
+          0.415905
+        ],
+        "coupled_cgauss64_model": [
+          0.046547041000000004,
+          0.0,
+          0.4647131666666666
+        ],
+        "coupled_wide4": [
+          0.046547041000000004,
+          0.0,
+          0.514091
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.046547041000000004,
+          0.0,
+          0.5601189999999999
+        ]
+      },
+      "oriented": {
+        "coupled": [
+          44.29318917999999,
+          1.0,
+          0.4181995
+        ],
+        "coupled_cgauss64_model": [
+          44.29318917999999,
+          1.0,
+          0.4480226666666667
+        ],
+        "coupled_wide4": [
+          72.50219706183333,
+          1.0,
+          0.5004049999999999
+        ],
+        "coupled_wide4_cgauss64_model": [
+          72.50219706183333,
+          1.0,
+          0.5609105
+        ]
+      },
+      "fine_texture": {
+        "coupled": [
+          0.33922915716666674,
+          0.0,
+          0.4142668333333334
+        ],
+        "coupled_cgauss64_model": [
+          0.33922915716666674,
+          0.0,
+          0.45231150000000003
+        ],
+        "coupled_wide4": [
+          0.33922915716666674,
+          0.0,
+          0.5075231666666666
+        ],
+        "coupled_wide4_cgauss64_model": [
+          0.33922915716666674,
+          0.0,
+          0.5605833333333332
+        ]
+      },
+      "dim_low_contrast": {
+        "coupled": [
+          4.125439643166667,
+          0.41716910683333336,
+          0.41370216666666665
+        ],
+        "coupled_cgauss64_model": [
+          3.8396198453333334,
+          0.38903244316666674,
+          0.45208916666666665
+        ],
+        "coupled_wide4": [
+          4.130677964333333,
+          0.41788687883333336,
+          0.4973001666666666
+        ],
+        "coupled_wide4_cgauss64_model": [
+          3.8429840385000005,
+          0.3897502151666667,
+          0.5549591666666666
+        ]
+      },
+      "large_object_motion": {
+        "coupled": [
+          6.991816408166667,
+          0.18338669533333332,
+          0.4072786666666666
+        ],
+        "coupled_cgauss64_model": [
+          6.991816408166667,
+          0.18338669533333332,
+          0.4494175
+        ],
+        "coupled_wide4": [
+          4.1375431439999995,
+          0.08413376016666667,
+          0.4911771666666666
+        ],
+        "coupled_wide4_cgauss64_model": [
+          4.1375431439999995,
+          0.08413376016666667,
+          0.5484131666666667
+        ]
+      }
+    }
+  },
+  "phone_motion_agreement_not_ground_truth": {
+    "ns-baseline": {
+      "1140,3505": {
+        "median_difference_raw_px": 43.45872891563997,
+        "over16_fraction": 0.8152380952380952
+      },
+      "1482,3734": {
+        "median_difference_raw_px": 47.75840592253104,
+        "over16_fraction": 0.6666666666666666
+      }
+    },
+    "ns-gaussian": {
+      "1140,3505": {
+        "median_difference_raw_px": 43.72443170545661,
+        "over16_fraction": 0.8114285714285714
+      },
+      "1482,3734": {
+        "median_difference_raw_px": 46.179418930560175,
+        "over16_fraction": 0.6666666666666666
+      }
+    },
+    "ns-wide": {
+      "1140,3505": {
+        "median_difference_raw_px": 7.932224675729354,
+        "over16_fraction": 0.3657142857142857
+      },
+      "1482,3734": {
+        "median_difference_raw_px": 1.5411732927934723,
+        "over16_fraction": 0.0038095238095238095
+      }
+    },
+    "ns-combined": {
+      "1140,3505": {
+        "median_difference_raw_px": 7.532993561969082,
+        "over16_fraction": 0.3638095238095238
+      },
+      "1482,3734": {
+        "median_difference_raw_px": 1.2523864468394,
+        "over16_fraction": 0.005714285714285714
+      }
+    }
+  },
+  "jamy_ablation": {
+    "no_ica": {
+      "1140,3505": {
+        "median_delta_raw_px": 4.154176712036133,
+        "p95_delta_raw_px": 25.188535690307617,
+        "over4_fraction": 0.52
+      },
+      "1482,3734": {
+        "median_delta_raw_px": 0.8924046754837036,
+        "p95_delta_raw_px": 11.032062530517578,
+        "over4_fraction": 0.1676190476190476
+      }
+    },
+    "nearest": {
+      "1140,3505": {
+        "median_delta_raw_px": 3.1576085090637207,
+        "p95_delta_raw_px": 12.930980682373047,
+        "over4_fraction": 0.4057142857142857
+      },
+      "1482,3734": {
+        "median_delta_raw_px": 0.795017659664154,
+        "p95_delta_raw_px": 5.112938404083252,
+        "over4_fraction": 0.11047619047619048
+      }
+    },
+    "narrow_middle": {
+      "1140,3505": {
+        "median_delta_raw_px": 5.069098949432373,
+        "p95_delta_raw_px": 16.537742614746094,
+        "over4_fraction": 0.6228571428571429
+      },
+      "1482,3734": {
+        "median_delta_raw_px": 2.794652223587036,
+        "p95_delta_raw_px": 13.078160285949707,
+        "over4_fraction": 0.38476190476190475
+      }
+    }
+  },
+  "noise_propagation": {
+    "filter_check": [
+      {
+        "level": 0,
+        "ideal_variance_gain": 1.0,
+        "measured_gain": 1.0008556693792343
+      },
+      {
+        "level": 1,
+        "ideal_variance_gain": 0.140625,
+        "measured_gain": 0.14073177427053452
+      },
+      {
+        "level": 2,
+        "ideal_variance_gain": 0.029541015625,
+        "measured_gain": 0.029544377699494362
+      },
+      {
+        "level": 3,
+        "ideal_variance_gain": 0.007053375244140625,
+        "measured_gain": 0.007035567949060351
+      },
+      {
+        "level": 4,
+        "ideal_variance_gain": 0.0017428994178771973,
+        "measured_gain": 0.0017135560774477199
+      }
+    ],
+    "encoded_check": [
+      {
+        "signal": 0.005,
+        "level": 0,
+        "predicted_pair_variance": 96.79015150003124,
+        "measured_encoded_pair_variance": 56.0436669760727
+      },
+      {
+        "signal": 0.005,
+        "level": 1,
+        "predicted_pair_variance": 13.611115054691894,
+        "measured_encoded_pair_variance": 8.07520118029726
+      },
+      {
+        "signal": 0.005,
+        "level": 2,
+        "predicted_pair_variance": 2.85927937780854,
+        "measured_encoded_pair_variance": 1.8949293890307175
+      },
+      {
+        "signal": 0.005,
+        "level": 3,
+        "predicted_pair_variance": 0.682697258466941,
+        "measured_encoded_pair_variance": 0.6530081490319841
+      },
+      {
+        "signal": 0.005,
+        "level": 4,
+        "predicted_pair_variance": 0.16869549870565018,
+        "measured_encoded_pair_variance": 0.3920222998076362
+      },
+      {
+        "signal": 0.02,
+        "level": 0,
+        "predicted_pair_variance": 39.70279718254687,
+        "measured_encoded_pair_variance": 40.13874820972387
+      },
+      {
+        "signal": 0.02,
+        "level": 1,
+        "predicted_pair_variance": 5.583205853795653,
+        "measured_encoded_pair_variance": 5.86001618661828
+      },
+      {
+        "signal": 0.02,
+        "level": 2,
+        "predicted_pair_variance": 1.172860951925823,
+        "measured_encoded_pair_variance": 1.4327207723170383
+      },
+      {
+        "signal": 0.02,
+        "level": 3,
+        "predicted_pair_variance": 0.2800387267705122,
+        "measured_encoded_pair_variance": 0.5942097900067831
+      },
+      {
+        "signal": 0.02,
+        "level": 4,
+        "predicted_pair_variance": 0.06919798209755736,
+        "measured_encoded_pair_variance": 0.3415299828394167
+      },
+      {
+        "signal": 0.2,
+        "level": 0,
+        "predicted_pair_variance": 22.576590887301563,
+        "measured_encoded_pair_variance": 22.816409627177563
+      },
+      {
+        "signal": 0.2,
+        "level": 1,
+        "predicted_pair_variance": 3.1748330935267823,
+        "measured_encoded_pair_variance": 3.4259829981144727
+      },
+      {
+        "signal": 0.2,
+        "level": 2,
+        "predicted_pair_variance": 0.6669354241610082,
+        "measured_encoded_pair_variance": 0.9252960499473704
+      },
+      {
+        "signal": 0.2,
+        "level": 3,
+        "predicted_pair_variance": 0.15924116726158366,
+        "measured_encoded_pair_variance": 0.48107944110984013
+      },
+      {
+        "signal": 0.2,
+        "level": 4,
+        "predicted_pair_variance": 0.03934872711512953,
+        "measured_encoded_pair_variance": 0.17457184715940072
+      }
+    ],
+    "note": "Independent flat-field noise; encoded quantization and near-black clipping differ from the ideal variance model. Production uses a conservative one-unit variance floor."
+  },
+  "controls": {
+    "bright": {
+      "ns-gaussian-bright": {
+        "fraction_changed": 0.0,
+        "mean_abs_dn": 0.0,
+        "p99_abs_dn": 0.0,
+        "max_abs_dn": 0.0
+      },
+      "ns-combined-bright": {
+        "fraction_changed": 0.06101234753926595,
+        "mean_abs_dn": 1.436232566833496,
+        "p99_abs_dn": 40.0,
+        "max_abs_dn": 624.0
+      }
+    },
+    "outdoor": {
+      "ns-gaussian-outdoor": {
+        "fraction_changed": 0.0,
+        "mean_abs_dn": 0.0,
+        "p99_abs_dn": 0.0,
+        "max_abs_dn": 0.0
+      },
+      "ns-combined-outdoor": {
+        "fraction_changed": 0.0,
+        "mean_abs_dn": 0.0,
+        "p99_abs_dn": 0.0,
+        "max_abs_dn": 0.0
+      }
+    }
+  },
+  "phone_kernel_timing_4threads": [
+    {
+      "variant": "baseline",
+      "median_ms": "29.693073",
+      "p10_ms": "27.325625",
+      "p90_ms": "31.878229",
+      "runs": "40"
+    },
+    {
+      "variant": "gaussian",
+      "median_ms": "31.201771",
+      "p10_ms": "27.689166",
+      "p90_ms": "33.273178",
+      "runs": "40"
+    },
+    {
+      "variant": "wide",
+      "median_ms": "34.797604",
+      "p10_ms": "30.492344",
+      "p90_ms": "38.713750",
+      "runs": "40"
+    },
+    {
+      "variant": "wide_gaussian",
+      "median_ms": "33.289922",
+      "p10_ms": "31.034739",
+      "p90_ms": "39.210521",
+      "runs": "40"
+    }
+  ],
+  "phone_kernel_timing_8threads": [
+    {
+      "variant": "baseline",
+      "median_ms": "24.757865",
+      "p10_ms": "23.452187",
+      "p90_ms": "25.713073",
+      "runs": "40"
+    },
+    {
+      "variant": "gaussian",
+      "median_ms": "25.499010",
+      "p10_ms": "24.319271",
+      "p90_ms": "26.741198",
+      "runs": "40"
+    },
+    {
+      "variant": "wide",
+      "median_ms": "27.814271",
+      "p10_ms": "26.196927",
+      "p90_ms": "29.482709",
+      "runs": "40"
+    },
+    {
+      "variant": "wide_gaussian",
+      "median_ms": "27.683463",
+      "p10_ms": "26.502709",
+      "p90_ms": "28.727969",
+      "runs": "40"
+    }
+  ],
+  "phone_full_processing": {
+    "order": "A B B A A B; separate warmup excluded",
+    "baseline_median_ms": 7589.46182,
+    "combined_median_ms": 7647.182497,
+    "relative_change_percent": 0.7605371549256779,
+    "baseline_range_ms": [
+      7228.291352,
+      7666.24557
+    ],
+    "combined_range_ms": [
+      7195.550206,
+      7661.139163
+    ],
+    "runs": [
+      {
+        "name": "ns-opt-timing-1",
+        "combined": false,
+        "processing_ms": 7666.24557
+      },
+      {
+        "name": "ns-opt-timing-2",
+        "combined": true,
+        "processing_ms": 7195.550206
+      },
+      {
+        "name": "ns-opt-timing-3",
+        "combined": true,
+        "processing_ms": 7661.139163
+      },
+      {
+        "name": "ns-opt-timing-4",
+        "combined": false,
+        "processing_ms": 7589.46182
+      },
+      {
+        "name": "ns-opt-timing-5",
+        "combined": false,
+        "processing_ms": 7228.291352
+      },
+      {
+        "name": "ns-opt-timing-6",
+        "combined": true,
+        "processing_ms": 7647.182497
+      }
+    ]
+  },
+  "validation": {
+    "default_off_output_exact": true,
+    "zero_noise_exact": true,
+    "global_zero_noise_exact": true,
+    "scheduling_dark_output_exact": true,
+    "scheduling_bright_output_exact": true,
+    "full_preferences_restored": true,
+    "jamy_full_fields_exact": true,
+    "debug_apk_build": "passed",
+    "android_test_apk_build": "passed",
+    "native_zero_noise_comparison": "passed with global seed off/on",
+    "dng_raw_roundtrip": "passed for gaussian, wide, combined"
+  },
+  "rebuilt_global_artifact": {
+    "old_sha256": "033345039abfea14bd9bfbfffe46affb0d7bebda22ce6fc6cc7da759cf2390d7",
+    "new_sha256": "371f0fe8f1ad25c5140c20a869cee1dbe02bf191ce47aff279da484f37f88441",
+    "reason": "Old vendored global kernel differed from fresh AOT build of its source/recipe; rebuilt source matches new Gaussian kernel exactly at zero noise."
+  },
+  "limitations": [
+    "First reported dark region retains many mismatched tiles.",
+    "Wider search worsens some directional-pattern aliases; default off.",
+    "Shot/read propagation approximates clipping, quantization, spatial heteroscedasticity and score covariance.",
+    "Phone timing ranges overlap; no claim of a precisely measured 0.8% cost or a speedup from scheduling fusion."
+  ]
+}

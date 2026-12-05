@@ -1,0 +1,103 @@
+{
+  "method": "Analytic per-CFA-plane sinusoidal scenes at 3 frequencies and 5 known shifts; original samples quantized to fp16; production shader sampler evaluated via EGL; interior RMSE. No noise or alignment estimation. Sharp step verifies bounded overshoot.",
+  "samplers": {
+    "texel_floor": {
+      "analytic_rmse": 0.023598384828111534,
+      "edge_min": 0.0999755859375,
+      "edge_max": 0.89990234375
+    },
+    "texel_nearest": {
+      "analytic_rmse": 0.014799395583874556,
+      "edge_min": 0.0999755859375,
+      "edge_max": 0.89990234375
+    },
+    "cfa_bilinear": {
+      "analytic_rmse": 0.004695879196322455,
+      "edge_min": 0.0999755859375,
+      "edge_max": 0.89990234375
+    },
+    "cfa_cubic": {
+      "analytic_rmse": 0.001655224347845991,
+      "edge_min": 0.0999755859375,
+      "edge_max": 0.89990234375
+    }
+  },
+  "date": "2026-11-11",
+  "device": "2304FPN6DG",
+  "build": "debug 27324",
+  "native_matcher_test": {
+    "false": {
+      "texel_floor": 0.018369719693279895,
+      "texel_nearest": 0.019567657896912838,
+      "cfa_bilinear": 0.01589737100582194,
+      "cfa_cubic": 0.015879029097303397
+    },
+    "true": {
+      "texel_floor": 0.017454105687344443,
+      "texel_nearest": 0.010890763813367075,
+      "cfa_bilinear": 0.0035928344769258994,
+      "cfa_cubic": 0.0020325909127116796
+    }
+  },
+  "native_matcher_method": "Synthetic 512x512 fp16 Bayer frames from analytic colored texture, raw shifts (1.25,-0.75),(-0.65,1.4),(2.75,3.25). Actual native Halide matcher, production fp16 atlas encoding and production mergeAlign shader including selection gate. Interior RMSE against base over all three pairs. Gyro disabled. Tests run with refinement off and on.",
+  "gpu_shader_timing_ms": {
+    "texel_floor": {
+      "median": 2.6319323,
+      "min": 2.1467084,
+      "max": 2.7325522,
+      "runs": [
+        2.5965834,
+        2.1467084,
+        2.6672812,
+        2.7325522
+      ]
+    },
+    "texel_nearest": {
+      "median": 2.7584844,
+      "min": 2.1088334,
+      "max": 2.8507292,
+      "runs": [
+        2.1088334,
+        2.8507292,
+        2.7544792,
+        2.7624896
+      ]
+    },
+    "cfa_bilinear": {
+      "median": 4.6477031,
+      "min": 4.4490312,
+      "max": 6.3327708,
+      "runs": [
+        6.3327708,
+        4.4490312,
+        4.6001874,
+        4.6952188
+      ]
+    },
+    "cfa_cubic": {
+      "median": 15.9919218,
+      "min": 15.8354584,
+      "max": 16.0998958,
+      "runs": [
+        15.8354584,
+        16.0998958,
+        16.0358646,
+        15.947979
+      ]
+    }
+  },
+  "gpu_timing_method": "4096x2304 raw (2048x1152 RGBA), TILE_AL=32, gyro off. Compile and warm all four variants first, then four balanced rounds of five dispatches each with glFinish before/after timing. Upload/compilation excluded. Measures isolated mergeAlign GPU stage, not total capture processing.",
+  "limitations": "Controlled synthetic tests; not a real handheld-burst image-quality study. Cubic preserves fractions but cannot repair inaccurate alignment vectors; coarse matcher error dominates its result. Cubic bounds output by the enclosing four same-color samples to limit ringing. Flow refinement remains opt-in.",
+  "validation": {
+    "desktop_cfa_shader_checks": 448,
+    "existing_gyro_shader_checks": 107,
+    "phone_native_test": "passed",
+    "phone_gpu_benchmark": "passed",
+    "preferences_changed": false
+  },
+  "references": [
+    "https://arxiv.org/html/1905.03277v1#S3.SS2",
+    "https://www.cs.utexas.edu/~fussell/courses/cs384g-fall2013/lectures/mitchell/Mitchell.pdf",
+    "https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/gl4/smoothstep.xml"
+  ]
+}
