@@ -18,10 +18,10 @@
                         android:endX="216.01"
                         android:endY="283.66">
                     <item
-                            android:color="#FF63A4DF"
+                            android:color="#FF5A5281"
                             android:offset="0"/>
                     <item
-                            android:color="#FF45399B"
+                            android:color="#FF373162"
                             android:offset="1"/>
                 </gradient>
             </aapt:attr>
@@ -40,10 +40,10 @@
                             android:endX="217.01"
                             android:endY="253.66">
                         <item
-                                android:color="#FF362E96"
+                                android:color="#FF2A2357"
                                 android:offset="0"/>
                         <item
-                                android:color="#FF030150"
+                                android:color="#FF0B0724"
                                 android:offset="1"/>
                     </gradient>
                 </aapt:attr>
@@ -99,7 +99,7 @@
     </group>
     <group>
         <path
-                android:fillColor="#FF6E7983"
+                android:fillColor="#FFD2D1D9"
                 android:pathData="M299.01 121.66a12 12 0 1 0 0 24 12 12 0 1 0 0-24z"/>
     </group>
 </vector>
