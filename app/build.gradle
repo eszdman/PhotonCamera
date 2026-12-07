@@ -3,6 +3,10 @@ apply plugin: 'kotlin-android'
 //apply plugin: "io.github.wurensen.android-aspectjx"
 Properties versionProps = new Properties()
 def optimizePostSpirv = providers.gradleProperty("photonOptimizePostSpirv").getOrElse("false").toBoolean()
+def mcrawDir = file('src/main/cpp/mediacinemaraw')
+def hasMcrawSources = ['mcraw_jni.cpp', 'src/Encoder.cpp', 'src/ContainerWriter.cpp',
+                       'include/MediaCinemaRAW/Encoder.h', 'include/MediaCinemaRAW/ContainerWriter.h']
+        .every { new File(mcrawDir, it).isFile() }
 android {
     // Package the GLSL shared with Vulkan at its original GLES asset paths.
     sourceSets.main.assets.srcDir("src/main/cpp/shaders/shared")
@@ -46,6 +50,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments "-DPHOTON_OPTIMIZE_POST_SPIRV=${optimizePostSpirv ? 'ON' : 'OFF'}"
+                arguments "-DPHOTON_BUILD_MCRAW=${hasMcrawSources ? 'ON' : 'OFF'}"
             }
         }
         compileSdk 36

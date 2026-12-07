@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.util;
 
-import java.io.Closeable;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -24,8 +23,20 @@ import java.nio.ByteBuffer;
 public class McrawWriter implements RawContainerWriter {
     private static final String TAG = "McrawWriter";
 
-    static {
-        System.loadLibrary("mcraw");
+    private static final boolean AVAILABLE = loadLibrary();
+
+    private static boolean loadLibrary() {
+        try {
+            System.loadLibrary("mcraw");
+            return true;
+        } catch (UnsatisfiedLinkError | SecurityException error) {
+            android.util.Log.w(TAG, "MediaCinemaRAW encoder unavailable", error);
+            return false;
+        }
+    }
+
+    public static boolean isAvailable() {
+        return AVAILABLE;
     }
 
     private long nativePtr;
@@ -47,6 +58,7 @@ public class McrawWriter implements RawContainerWriter {
      * @param containerMetadata JSON metadata stored in the container header
      */
     public static McrawWriter open(String path, String containerMetadata) throws IOException {
+        if (!AVAILABLE) throw new IOException("MediaCinemaRAW encoder unavailable");
         int fd = SimpleStorageHelper.openFdForWrite(path);
         if (fd >= 0) {
             long ptr = nativeCreate(fd, containerMetadata);
@@ -97,6 +109,7 @@ public class McrawWriter implements RawContainerWriter {
     public static int encode(ByteBuffer rawPlane, int width, int height, int stride,
                              boolean raw10, int cropTop, int cropHeight, boolean bin,
                              ByteBuffer outputSlot) throws IOException {
+        if (!AVAILABLE) throw new IOException("MediaCinemaRAW encoder unavailable");
         if (!rawPlane.isDirect() || !outputSlot.isDirect()) {
             throw new IllegalArgumentException("raw plane and output slot must be direct buffers");
         }

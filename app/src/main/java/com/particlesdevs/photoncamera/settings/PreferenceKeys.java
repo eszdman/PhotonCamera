@@ -12,6 +12,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.util.McrawWriter;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -748,7 +749,10 @@ public class PreferenceKeys {
 
     public static String getRawVideoContainer() {
         String value = preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, CONTAINER_ZIP);
-        if (isCrawContainer(value) || CONTAINER_MCRAW.equals(value) || CONTAINER_ZIP.equals(value) || CONTAINER_DNG.equals(value)) {
+        if (CONTAINER_MCRAW.equals(value)) {
+            return McrawWriter.isAvailable() ? value : CONTAINER_ZIP;
+        }
+        if (isCrawContainer(value) || CONTAINER_DNG.equals(value)) {
             return value;
         }
         return CONTAINER_ZIP;

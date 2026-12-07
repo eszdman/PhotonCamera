@@ -30,6 +30,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.DialogFragment;
 import androidx.fragment.app.FragmentTransaction;
+import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceGroup;
@@ -52,10 +53,13 @@ import com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsibleP
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.ResetPreferences;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
 import com.particlesdevs.photoncamera.util.Log;
+import com.particlesdevs.photoncamera.util.McrawWriter;
 import com.particlesdevs.photoncamera.util.SecureCameraHelper;
 import com.particlesdevs.photoncamera.util.log.FragmentLifeCycleMonitor;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
@@ -208,6 +212,21 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
             setPreferencesFromResource(R.xml.preferences, rootKey);
+            ListPreference container = findPreference(getString(R.string.pref_rawvideo_container_key));
+            if (container != null && !McrawWriter.isAvailable()) {
+                int index = container.findIndexOfValue(PreferenceKeys.CONTAINER_MCRAW);
+                container.setEntries(withoutEntry(container.getEntries(), index));
+                container.setEntryValues(withoutEntry(container.getEntryValues(), index));
+                if (PreferenceKeys.CONTAINER_MCRAW.equals(container.getValue())) {
+                    container.setValue(PreferenceKeys.CONTAINER_ZIP);
+                }
+            }
+        }
+
+        private static CharSequence[] withoutEntry(CharSequence[] entries, int index) {
+            ArrayList<CharSequence> result = new ArrayList<>(Arrays.asList(entries));
+            if (index >= 0) result.remove(index);
+            return result.toArray(new CharSequence[0]);
         }
 
         @Override

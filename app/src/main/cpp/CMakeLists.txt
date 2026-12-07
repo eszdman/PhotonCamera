@@ -189,23 +189,18 @@ add_library(flacRecorder SHARED
     ${SRC_DIR}/flacRecorder.cpp
 )
 
-# --- MediaCinemaRAW (.mcraw) lossless raw-video encoder ---------------------
-# Sources are globbed: dropping additional .cpp/.h files into
-# src/main/cpp/mediacinemaraw/{,src} adds them to the build automatically.
-# The test/ subdirectory is intentionally outside the glob.
-file(GLOB MCRAW_SOURCES
-        "${SRC_DIR}/mediacinemaraw/*.cpp"
-        "${SRC_DIR}/mediacinemaraw/src/*.cpp"
-)
-add_library(mcraw SHARED ${MCRAW_SOURCES})
-target_include_directories(mcraw PRIVATE "${SRC_DIR}/mediacinemaraw/include")
-# Always optimize the encoder, including debug Gradle builds: unoptimized
-# debug code multiplies the per-frame encode time several times over and
-# starves the RAW video pipeline.
-target_compile_options(mcraw PRIVATE -O3)
-target_link_libraries(mcraw PRIVATE
-        log
-)
+# Gradle checks whether the optional encoder sources are present in this checkout.
+option(PHOTON_BUILD_MCRAW "Build the MediaCinemaRAW encoder" ON)
+set(mcraw_dir "${SRC_DIR}/mediacinemaraw")
+if(PHOTON_BUILD_MCRAW AND IS_DIRECTORY "${mcraw_dir}")
+    file(GLOB mcraw_sources CONFIGURE_DEPENDS "${mcraw_dir}/*.cpp" "${mcraw_dir}/src/*.cpp")
+    add_library(mcraw SHARED ${mcraw_sources})
+    target_include_directories(mcraw PRIVATE "${mcraw_dir}/include")
+    # Real-time recording needs an optimized encoder even in debug builds.
+    target_compile_options(mcraw PRIVATE -O3)
+    target_link_libraries(mcraw PRIVATE log)
+endif()
+
 # Pinned, vendored CinematicRAWStudio encoder (no network fetch at build time).
 set(CRAW_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(CRAW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
