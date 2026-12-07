@@ -20,7 +20,7 @@ struct PostPipeline {
     };
 
     TUNABLE_OPTION("Denoise", "Denoiser", "Filter used when capture noise reduction is enabled")
-    Denoiser denoiser = Denoiser::esd3d2;
+    Denoiser denoiser = Denoiser::kernelNetwork;
 
     enum class TonePipeline {
         curve TUNABLE_LABEL("Curve (exposure curve into Initial)"),
