@@ -46,7 +46,6 @@ template <class Shader> void ModernInitial::render(PostState& s) {
     p.BASECONTRAST = tone.modern.baseContrast;
     p.HIGHLIGHTRANGE = tone.modern.highlightRange;
     auto out = s.nextRgb();
-    p.intermediateToSRGB = shaderMatrix(tone.intermediateToSRGB);
     auto dispatch = [&](auto... profile) {
         FramePasses::Program<Shader> program({s.passes});
         program.setVars(p);

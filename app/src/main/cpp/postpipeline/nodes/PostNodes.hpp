@@ -29,6 +29,7 @@ class ToneNode : public PostNode {
         p.activeSize = {2, 2, size.x - 2, size.y - 2};
         p.NEUTRALPOINT = s.settings.whitePoint;
         p.sensorToIntermediate = shaderMatrix(tone.sensorToIntermediate);
+        p.intermediateToSRGB = shaderMatrix(tone.intermediateToSRGB);
     }
 };
 

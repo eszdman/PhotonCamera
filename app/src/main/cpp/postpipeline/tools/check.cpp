@@ -286,8 +286,6 @@ int main() try {
     options.display.rotationDegrees = 0;
     options.loadTunables({});
     options.mergedRgb = true;
-    options.tone.colorCube = std::array<std::array<float, 9>, 3>{
-        options.tone.intermediateToSRGB, options.tone.intermediateToSRGB, options.tone.intermediateToSRGB};
     options.tone.hsvSize = {1, 1};
     options.tone.hsvMap = {0, 1, 1};
     options.tone.postLut = {{1, 1}, {0xff887733u}};

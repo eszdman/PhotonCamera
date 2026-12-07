@@ -101,13 +101,6 @@ template <class Shader> void Initial::render(PostState& s) {
     p.VIGNETTE = t.vignetteCorrection;
     p.LTMMIX = t.ltmMix;
     p.toneMapCoeffs = {-2 + 2 * t.toneMix, 3 - 3 * t.toneMix, t.toneMix, 0};
-    p.UseColorCube = tone.colorCube.has_value();
-    if (tone.colorCube) {
-        p.CUBE0 = shaderMatrix((*tone.colorCube)[0]);
-        p.CUBE1 = shaderMatrix((*tone.colorCube)[1]);
-        p.CUBE2 = shaderMatrix((*tone.colorCube)[2]);
-    } else
-        p.intermediateToSRGB = shaderMatrix(tone.intermediateToSRGB);
     auto out = s.nextRgb();
     auto hsvInput = [&] {
         if constexpr (Shader::Variant::USE_HSV)

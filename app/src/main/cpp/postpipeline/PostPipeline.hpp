@@ -12,7 +12,6 @@
 #include <vector>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <unordered_map>
 
 namespace photon::esd4d { struct BurstResult; }
@@ -75,8 +74,6 @@ struct ToneSettings {
     // Row-major camera color transforms in the same order as GLProg.setVar.
     std::array<float, 9> sensorToIntermediate{1, 0, 0, 0, 1, 0, 0, 0, 1};
     std::array<float, 9> intermediateToSRGB{1, 0, 0, 0, 1, 0, 0, 0, 1};
-    // Shot-resolved matrices, as passed to Initial.renderInitialBinds.
-    std::optional<std::array<std::array<float, 9>, 3>> colorCube;
     Size hsvSize{};
     std::vector<float> hsvMap; // DCP hue/saturation adjustments, interleaved RGB32F.
     SdrImage postLut{};        // Decoded square, tiled lookup bitmap.

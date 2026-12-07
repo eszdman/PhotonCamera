@@ -6,7 +6,6 @@ import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
-import com.particlesdevs.photoncamera.processing.render.ColorCorrectionTransform;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
@@ -32,7 +31,7 @@ final class NativePost {
     final float noiseS, noiseO, kernelSigma, saturation, contrast, shadows, sharpness;
     float captureRadius, captureIntensity;
     final float[] whitePoint, gainMap, sensorMatrix, displayMatrix, blackLevel;
-    float[] cube, hsv, aberration;
+    float[] hsv, aberration;
     final String[] preferences;
     final String cache = PhotonCamera.getAppContext().getCacheDir().getAbsolutePath();
 
@@ -72,15 +71,7 @@ final class NativePost {
         mapWidth = p.mapSize.x;
         mapHeight = p.mapSize.y;
         sensorMatrix = p.sensorToProPhoto;
-        ColorCorrectionTransform.CorrectionMode mode = p.CCT.correctionMode;
-        displayMatrix = mode == ColorCorrectionTransform.CorrectionMode.MATRIXES
-                ? p.CCT.combineMatrix(whitePoint) : p.CCT.matrix;
-        if (mode == ColorCorrectionTransform.CorrectionMode.CUBE || mode == ColorCorrectionTransform.CorrectionMode.CUBES) {
-            float[][] resolved = mode == ColorCorrectionTransform.CorrectionMode.CUBE
-                    ? p.CCT.cubes[0].cube : p.CCT.cubes[0].Combine(p.CCT.cubes[1], whitePoint);
-            cube = new float[27];
-            for (int i = 0; i < 3; ++i) System.arraycopy(resolved[i], 0, cube, i * 9, 9);
-        }
+        displayMatrix = p.CCT.matrixFor(whitePoint);
         hsv = p.HSVMap;
         if (hsv != null) {
             hsvWidth = p.HSVMapSize[1];

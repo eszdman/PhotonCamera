@@ -18,7 +18,6 @@ uniform sampler2D PostLut;
 //uniform vec3 neutralPoint;
 //uniform float saturation0;
 //uniform float saturation;
-uniform int UseColorCube;
 //Color mat's
 uniform mat3 sensorToIntermediate; // Color transform from XYZ to a wide-gamut colorspace
 uniform mat3 intermediateToSRGB; // Color transform from wide-gamut colorspace to sRGB
@@ -29,12 +28,6 @@ uniform ivec4 activeSize;
 uniform ivec2 u_tileOrigin;
 uniform vec2 u_fullSize;
 
-//#define CUBE0 (10.0)
-//#define CUBE1 (10.0)
-//#define CUBE2 (10.0)
-uniform mat3 CUBE0;
-uniform mat3 CUBE1;
-uniform mat3 CUBE2;
 out vec3 Output;
 //#define x1 2.8114
 //#define x2 -3.5701
@@ -391,20 +384,7 @@ float reinhard_extended(float v, float max_white){
 
 vec3 applyColorSpace(vec3 pRGB, float gainsVal){
     vec3 neutralPoint = vec3(NEUTRALPOINT);
-    mat3 corr = intermediateToSRGB;
-    if (UseColorCube != 0) {
-        float br0 = ((pRGB.r+pRGB.g+pRGB.b))/(neutralPoint.r+neutralPoint.g+neutralPoint.b);
-        if(br0 > 0.5){
-            mat3 cub1 = mat3(CUBE1);
-            mat3 cub2 = mat3(CUBE2);
-            corr = cub1*(1.0-(br0-0.5)*2.0) + cub2*((br0-0.5)*2.0);
-        } else {
-            mat3 cub0 = mat3(CUBE0);
-            mat3 cub1 = mat3(CUBE1);
-            corr = cub0*(1.0-(br0-0.25)*4.0) + cub1*((br0-0.25)*4.0);
-        }
-    }
-    pRGB = corr*sensorToIntermediate*(pRGB*neutralPoint);
+    pRGB = intermediateToSRGB * sensorToIntermediate * (pRGB * neutralPoint);
     vec3 pHSV = rgb2hsl(pRGB);
     #if USE_HSV == 1
 

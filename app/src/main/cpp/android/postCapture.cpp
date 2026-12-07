@@ -127,14 +127,6 @@ PostPipelineSettings captureSettings(const Shot &shot, bool mergedRgb) {
     p.tone.sensorPixels = {shot.integer("sensorWidth"), shot.integer("sensorHeight")};
     shot.fill(p.tone.sensorToIntermediate, "sensorMatrix");
     shot.fill(p.tone.intermediateToSRGB, "displayMatrix");
-    auto cube = shot.floats("cube");
-    if (!cube.empty()) {
-        if (cube.size() != 27)
-            throw std::invalid_argument("Invalid correction cube");
-        auto &matrices = p.tone.colorCube.emplace();
-        for (int i = 0; i < 3; ++i)
-            std::copy_n(cube.begin() + 9 * i, 9, matrices[i].begin());
-    }
     p.tone.hsvMap = shot.floats("hsv");
     p.tone.hsvSize = {shot.integer("hsvWidth"), shot.integer("hsvHeight")};
     p.tone.saturation = shot.number("saturation");

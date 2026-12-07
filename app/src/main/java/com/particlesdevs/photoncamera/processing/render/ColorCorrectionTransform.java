@@ -10,29 +10,23 @@ public class ColorCorrectionTransform {
 
     public enum CorrectionMode {
         MATRIX,
-        MATRIXES,
-        CUBE,
-        CUBES;
+        MATRIXES
     }
 
     public CorrectionMode correctionMode = CorrectionMode.MATRIX;
-    ;
-    public ColorCorrectionCube[] cubes;
     public float[] point1, point2;
     public float[] matrix;
     public float[] matrix2;
 
     public ColorCorrectionTransform() {
-        cubes = new ColorCorrectionCube[2];
-        cubes[0] = new ColorCorrectionCube();
-        cubes[1] = new ColorCorrectionCube();
         matrix = new float[9];
         matrix2 = new float[9];
         point1 = new float[3];
         point2 = new float[3];
     }
 
-    public float[] combineMatrix(float[] whitePoint) {
+    public float[] matrixFor(float[] whitePoint) {
+        if (correctionMode != CorrectionMode.MATRIXES) return matrix;
         float combineK = (whitePoint[0] + whitePoint[1]) / whitePoint[2];
         combineK -= ((point2[0] + point2[1]) / point2[2]);
         combineK *= 1.0 / (((point1[0] + point1[1]) / point1[2]) - ((point2[0] + point2[1]) / point2[2]));
@@ -43,11 +37,9 @@ public class ColorCorrectionTransform {
         return outp;
     }
 
-    public void FillCCT(Scanner in) {
-        in.useDelimiter("\n");
-        in.useLocale(Locale.US);
-        String type = in.nextLine().toUpperCase();
-        in.useDelimiter(",");
+    public boolean readMatrixProfile(Scanner in) {
+        if (!in.hasNextLine()) return false;
+        String type = in.nextLine().trim().toUpperCase(Locale.ROOT);
         Log.d(TAG, "type:" + type);
         switch (type) {
             case "MATRIX": {
@@ -55,7 +47,8 @@ public class ColorCorrectionTransform {
                 for (int i = 0; i < 3; i++) {
                     readLineToMatrix(in, matrix, i*3);
                 }
-                break;
+                correctionMode = CorrectionMode.MATRIX;
+                return true;
             }
             case "MATRIXES": {
                 correctionMode = CorrectionMode.MATRIXES;
@@ -71,19 +64,10 @@ public class ColorCorrectionTransform {
                 for (int i = 0; i < 3; i++) {
                     readLineToMatrix(in, matrix2, i*3);
                 }
-                break;
+                return true;
             }
-            case "CUBES": {
-                correctionMode = CorrectionMode.CUBES;
-                cubes[0].FillCube(in, true);
-                cubes[1].FillCube(in, true);
-                break;
-            }
-            case "CUBE": {
-                correctionMode = CorrectionMode.CUBE;
-                cubes[0].FillCube(in, false);
-                break;
-            }
+            default:
+                return false;
         }
     }
 

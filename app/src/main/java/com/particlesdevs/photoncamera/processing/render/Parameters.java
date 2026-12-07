@@ -608,6 +608,16 @@ public class Parameters {
         assert forwardt1 != null;
         assert forwardt2 != null;
         CCT = new ColorCorrectionTransform();
+        Converter.multiply(Converter.sXYZtoSRGB, Converter.sProPhotoToXYZ, /*out*/proPhotoToSRGB);
+        CCT.matrix = proPhotoToSRGB;
+        boolean hasCustomMatrix = false;
+        if (customCCT.isFile()) {
+            try (Scanner in = new Scanner(customCCT)) {
+                hasCustomMatrix = CCT.readMatrixProfile(in);
+            } catch (FileNotFoundException e) {
+                Log.w(TAG, "Cannot read custom color correction matrix", e);
+            }
+        }
         boolean wrongCalibration =
                 forwardt1.getElement(0, 0).floatValue() == forwardt2.getElement(0, 0).floatValue() &&
                         forwardt1.getElement(1, 1).floatValue() == forwardt2.getElement(1, 1).floatValue() &&
@@ -631,7 +641,7 @@ public class Parameters {
         if (sensorSpecifics.CCTExists) wrongCalibration = false;
         if (PhotonCamera.getSpecific().specificSetting.isRawColorCorrection)
             wrongCalibration = false;
-        if (wrongCalibration && !customCCT.exists()) {
+        if (wrongCalibration && !hasCustomMatrix) {
             sensorToProPhoto[0] = 1.0f / whitePoint[0];
             sensorToProPhoto[1] = 0.0f;
             sensorToProPhoto[2] = 0.0f;
@@ -648,8 +658,7 @@ public class Parameters {
             Log.d(TAG, "Using calculated color correction transform");
         }
         Log.d(TAG, Arrays.toString(sensorToProPhoto) + PhotonCamera.getSettings().colorMethod);
-        Converter.multiply(Converter.sXYZtoSRGB, Converter.sProPhotoToXYZ, /*out*/proPhotoToSRGB);
-        if (CST != null && wrongCalibration && !customCCT.exists()) {
+        if (CST != null && wrongCalibration && !hasCustomMatrix) {
             Rational[] temp = new Rational[9];
             CST.copyElements(temp, 0);
             for (int i = 0; i < 9; i++) {
@@ -659,24 +668,6 @@ public class Parameters {
             normalize(proPhotoToSRGB);
         }
 
-        Log.d(TAG, "customCCT exist:" + customCCT.exists());
-        Scanner sc = null;
-        CCT.matrix = proPhotoToSRGB;
-        if (customCCT.exists()) {
-            try {
-                sc = new Scanner(customCCT);
-            } catch (FileNotFoundException ignored) {
-            }
-            assert sc != null;
-            CCT.FillCCT(sc);
-            /*sc.useDelimiter(",");
-            sc.useLocale(Locale.US);
-            for (int i = 0; i < 9; i++) {
-                String inp = sc.next();
-                proPhotoToSRGB[i] = Float.parseFloat(inp);
-                //Log.d(TAG, "Read1:" + proPhotoToSRGB[i]);
-            }*/
-        }
         customTonemap = new float[]{
                 -2f + 2f * tonemapStrength,
                 3f - 3f * tonemapStrength,
