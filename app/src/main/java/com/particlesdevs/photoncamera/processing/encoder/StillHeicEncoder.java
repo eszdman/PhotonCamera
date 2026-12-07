@@ -17,9 +17,11 @@ import java.util.List;
 
 /**
  * HEIC item encoder for every Ultra HDR HEIC piece: the SDR base, the Ultra
- * HDR base and the gain map. All encodes are 8-bit; the platform still
- * encoder on this class of devices cannot be driven to Main10 (see the
- * bring-up notes in the repository history), so the pixel depth is fixed.
+ * HDR base and the gain map. The default is 8-bit YUV420; an opt-in Main10
+ * path feeds a grid-aligned P010 buffer to the vendor still encoder. When
+ * the QTI encoder pads that grid beyond the requested image, this class
+ * rewrites the grid item output and primary ispe to the display extent so
+ * the base, tmap and gain map agree on one size. The gain map stays 8-bit.
  *
  * <p>{@code androidx.heifwriter} cannot use the still-image HEIC encoder on
  * devices where {@code getVideoCapabilities()} is null for the image MIME
@@ -32,9 +34,10 @@ import java.util.List;
  * the muxer); no video-encoder or tiled-video fallback is attempted. A device
  * whose still encoder cannot encode the frame saves JPEG instead.
  *
- * <p>The mapped RGBA8 readback is converted to YUV420 by
- * {@link Allocator#rgbaToYuv420Tile} for buffer candidates, or rendered into
- * an EGL window surface by {@link SurfaceInputRenderer}.
+ * <p>The mapped RGBA readback is converted to YUV420 or P010 by
+ * {@link Allocator#rgbaToYuv420Tile} / {@link Allocator#rgbaToP010Tile} for
+ * buffer candidates, or rendered into an EGL window surface by
+ * {@link SurfaceInputRenderer}.
  *
  * <p>Muxing mirrors {@code HeifEncoder.HevcEncoderCallback}: the codec output
  * format is rewritten to the HEIC MIME with the full image dimensions before
@@ -130,12 +133,13 @@ public final class StillHeicEncoder {
                 encode8Bit(dest, sdr, encodeW, encodeH, width, height, candidate,
                         exifPayload, attachExif, displayP3, tenBit);
                 muxed = true;
-                // Structural acceptance: the coded size is the grid-aligned
-                // size; the display size must be the requested image size.
+                // Primary ispe is the display size. The 8-bit grid path
+                // already writes it that way; the 10-bit path rewrites the
+                // vendor-padded grid ispe before the gain map is merged.
                 int[] size = UltraHdrHeicContainer.primarySize(dest);
-                if (size[0] != encodeW || size[1] != encodeH) {
+                if (size[0] != width || size[1] != height) {
                     throw new IllegalStateException("Encoded HEIC dimensions "
-                            + size[0] + "x" + size[1] + " != " + encodeW + "x" + encodeH);
+                            + size[0] + "x" + size[1] + " != " + width + "x" + height);
                 }
                 if (tenBit) {
                     int[] display = UltraHdrHeicContainer.displaySize(
@@ -689,10 +693,13 @@ public final class StillHeicEncoder {
                     muxed, exifPayload, displayP3, tenBit, displayW, displayH));
             if (displayP3) HevcSpsColor.patchDisplayP3(taggedBytes);
             NativeFrame.writeHeic(tagged, java.util.Collections.singletonList(taggedBytes));
+            int expectedWidth = tenBit && displayW > 0 ? displayW : width;
+            int expectedHeight = tenBit && displayH > 0 ? displayH : height;
             int[] size = UltraHdrHeicContainer.primarySize(tagged);
-            if (size[0] != width || size[1] != height) {
+            if (size[0] != expectedWidth || size[1] != expectedHeight) {
                 throw new IllegalStateException("Metadata-injected HEIC dimensions "
-                        + size[0] + "x" + size[1] + " != " + width + "x" + height);
+                        + size[0] + "x" + size[1] + " != "
+                        + expectedWidth + "x" + expectedHeight);
             }
             if (tenBit) {
                 int[] display = UltraHdrHeicContainer.displaySize(Files.readAllBytes(tagged));

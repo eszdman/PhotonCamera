@@ -21,12 +21,14 @@ import java.util.List;
  *       platform {@code Gainmap} / HDR display stack exists to verify and
  *       render the result. Below 34, HEIC save modes degrade to SDR HEIC
  *       (format choice wins) — see the save-mode contract.</li>
- *   <li>Only 8-bit encodes are produced: the still encoder is driven with one
- *       full-size frame per encode. Surface candidates are rendered into an
- *       EGL window surface, buffer candidates are converted to YUV420. Video
- *       HEVC encoders are not used: their single-frame still sizes are far
- *       below still-image resolutions and their tiled fallback loses
- *       detail.</li>
+ *   <li>8-bit is the default: the still encoder is driven with one full-size
+ *       frame per encode. Surface candidates are rendered into an EGL window
+ *       surface, buffer candidates are converted to YUV420. An opt-in Main10
+ *       P010 candidate is offered when the vendor still encoder exposes it;
+ *       its padded grid is rewritten to the requested display size by the
+ *       HEIF mux. Video HEVC encoders are not used: their single-frame still
+ *       sizes are far below still-image resolutions and their tiled fallback
+ *       loses detail.</li>
  * </ul>
  *
  * <p>Input formats are offered regardless of what the encoder advertises:
@@ -121,10 +123,6 @@ public final class HeicSupport {
     }
 
     /**
-     * True when HEIC + Ultra HDR gain-map mux is enabled on this device
-     * (API 34+ with working SDR HEIC encode).
-     */
-    /**
      * True when a still encoder exposes a P010 Main10 candidate. The 10-bit
      * option additionally needs an RGBA1010102 pipeline sink (API 33+), so it
      * is hidden on older releases.
@@ -147,6 +145,10 @@ public final class HeicSupport {
         return supported;
     }
 
+    /**
+     * True when HEIC + Ultra HDR gain-map mux is enabled on this device
+     * (API 34+ with working SDR HEIC encode).
+     */
     public static boolean isUltraHdrHeicSupported() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                 && isHeicEncodeSupported();

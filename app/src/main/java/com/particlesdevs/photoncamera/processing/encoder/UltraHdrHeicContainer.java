@@ -578,6 +578,20 @@ public final class UltraHdrHeicContainer {
 
         java.util.LinkedHashSet<Integer> keep = computeKeepSet(m);
         java.util.Map<Integer, byte[]> kept = sliceKeptPayloads(heic, m, keep, "base");
+        // QTI's Main10 P010 path is configured at the vendor's 512-grid size.
+        // Its grid item payload still advertises that padded output. Rewrite
+        // the descriptor to the requested display extent so the primary, tmap,
+        // and gain map all agree on one size. The extra tile rows/columns stay
+        // in the payload and are clipped by the grid output size, exactly as
+        // on the vendor's own 8-bit surface path.
+        boolean rewriteGrid = tenBit && displayW > 0 && displayH > 0
+                && "grid".equals(m.infeTypes.get(primaryId));
+        if (rewriteGrid) {
+            byte[] grid = kept.get(primaryId);
+            if (grid != null) {
+                kept.put(primaryId, rewriteGridOutput(grid, displayW, displayH));
+            }
+        }
         List<Integer> order = new ArrayList<>(keep);
         java.util.Collections.sort(order);
         int exifId = exifItem != null ? m.maxItemId + 1 : -1;
@@ -624,10 +638,20 @@ public final class UltraHdrHeicContainer {
 
         List<byte[]> ipcoBoxes = new ArrayList<>();
         int colrIndex = -1;
-        for (IsoBmff.Box b : m.ipcoChildren) {
+        // A Main10 buffer encode is padded to the vendor 512 grid. Keep the
+        // grid item's ispe at the display size instead of adding a clap: the
+        // QTI 8-bit grid path already writes a smaller ispe over the padded
+        // tile coverage, and gain-map readers correlate the auxiliary item
+        // with the primary ispe. A clap makes that mapping ambiguous on
+        // several readers.
+        int primaryIspeIndex = rewriteGrid ? primaryIspePropertyIndex(m) : -1;
+        for (int i = 0; i < m.ipcoChildren.size(); i++) {
+            IsoBmff.Box b = m.ipcoChildren.get(i);
             if (b.type.equals("colr")) {
                 ipcoBoxes.add(IsoBmff.buildBox("colr", baseColrBody(displayP3)));
                 if (colrIndex < 0) colrIndex = ipcoBoxes.size();
+            } else if (i + 1 == primaryIspeIndex && displayW > 0 && displayH > 0) {
+                ipcoBoxes.add(IsoBmff.buildBox("ispe", buildIspe(displayW, displayH)));
             } else {
                 ipcoBoxes.add(IsoBmff.buildBox(b.type, b.payload));
             }
@@ -638,7 +662,7 @@ public final class UltraHdrHeicContainer {
         ipcoBoxes.add(IsoBmff.buildBox("pixi",
                 IsoBmff.fullBoxPayload(0, 0, buildPixiBody(bitDepth, bitDepth, bitDepth))));
         primaryExtras.add(new PropRef(false, pixiIndex));
-        if (displayW > 0 && displayH > 0) {
+        if (!rewriteGrid && displayW > 0 && displayH > 0) {
             int[] coded = primaryIspe(m);
             if (coded[0] != displayW || coded[1] != displayH) {
                 int clapIndex = ipcoBoxes.size() + 1;
@@ -882,6 +906,20 @@ public final class UltraHdrHeicContainer {
         throw new IllegalStateException("merged HEIC primary ispe not found");
     }
 
+    /** 1-based ipco index of the primary item's ispe, or -1 when absent. */
+    private static int primaryIspePropertyIndex(Meta m) {
+        List<PropRef> assoc = m.ipmaAssoc.get(m.primaryItemId);
+        if (assoc != null) {
+            for (PropRef r : assoc) {
+                if (r.index - 1 >= 0 && r.index - 1 < m.ipcoChildren.size()
+                        && m.ipcoChildren.get(r.index - 1).type.equals("ispe")) {
+                    return r.index;
+                }
+            }
+        }
+        return -1;
+    }
+
     /** Fills {@code dst} (position 0..limit) from {@code pos}. */
     private static void readFully(java.nio.channels.FileChannel ch,
             java.nio.ByteBuffer dst, long pos) throws java.io.IOException {
@@ -956,6 +994,29 @@ public final class UltraHdrHeicContainer {
         bb.put(IsoBmff.fourccBytes(type));
         bb.put(tail);
         return IsoBmff.buildBox("infe", IsoBmff.fullBoxPayload(2, 0, bb.array()));
+    }
+
+    /** Rewrites a grid item's output width/height in place (copy). */
+    static byte[] rewriteGridOutput(byte[] payload, int width, int height) {
+        if (payload == null || payload.length < 8) {
+            throw new IllegalArgumentException("Truncated grid item payload");
+        }
+        byte[] out = payload.clone();
+        if ((out[1] & 1) == 1) {
+            if (out.length < 12) throw new IllegalArgumentException("Truncated 32-bit grid payload");
+            ByteBuffer bb = ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN);
+            bb.putInt(4, width);
+            bb.putInt(8, height);
+        } else {
+            if (width > 0xFFFF || height > 0xFFFF) {
+                throw new IllegalArgumentException("Grid dimensions exceed 16-bit output fields");
+            }
+            out[4] = (byte) (width >> 8);
+            out[5] = (byte) width;
+            out[6] = (byte) (height >> 8);
+            out[7] = (byte) height;
+        }
+        return out;
     }
 
     static byte[] buildIspe(int w, int h) {

@@ -10,6 +10,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -555,9 +556,11 @@ public class UltraHdrHeicContainerTest {
                 stripFullHeader(UltraHdrHeicContainer.buildIspe(64, 48))));
         props.add(IsoBmff.buildBox("ispe",
                 stripFullHeader(UltraHdrHeicContainer.buildIspe(16, 12))));
+        props.add(IsoBmff.buildBox("ispe",
+                stripFullHeader(UltraHdrHeicContainer.buildIspe(3072, 4096))));
         byte[] ipco = IsoBmff.buildBox("ipco", IsoBmff.concat(props));
-        // ipma: tiles -> hvcC+ispe, grid -> none.
-        ByteBuffer ipmaBody = ByteBuffer.allocate(4 + 2 * (2 + 1 + 2) + (2 + 1))
+        // ipma: tiles -> hvcC+ispe, grid -> its output ispe.
+        ByteBuffer ipmaBody = ByteBuffer.allocate(4 + 2 * (2 + 1 + 2) + (2 + 1 + 1))
                 .order(ByteOrder.BIG_ENDIAN);
         ipmaBody.putInt(3);
         ipmaBody.putShort((short) 1);
@@ -569,7 +572,8 @@ public class UltraHdrHeicContainerTest {
         ipmaBody.put((byte) 0x81);
         ipmaBody.put((byte) 0x03);
         ipmaBody.putShort((short) 3);
-        ipmaBody.put((byte) 0);
+        ipmaBody.put((byte) 1);
+        ipmaBody.put((byte) 0x84);
         byte[] ipma = IsoBmff.buildBox("ipma",
                 IsoBmff.fullBoxPayload(0, 0, ipmaBody.array()));
         byte[] iprp = IsoBmff.buildBox("iprp", IsoBmff.concat(listOf(ipco, ipma)));
@@ -1096,6 +1100,42 @@ public class UltraHdrHeicContainerTest {
         assertArrayEquals(new int[]{64, 48}, coded);
         assertArrayEquals(new int[]{64, 40},
                 UltraHdrHeicContainer.displaySize(tagged));
+    }
+
+    @Test
+    public void tenBitGridRewritesOutputAndDisplayExtent() {
+        byte[] base = gridHeic(bytes(64, (byte) 0xA5), bytes(16, (byte) 0x11));
+        byte[] tagged = UltraHdrHeicContainer.injectExif(base, null, false,
+                true, 64, 40);
+        assertArrayEquals(new int[]{64, 40},
+                UltraHdrHeicContainer.primarySize(tagged));
+        assertArrayEquals(new int[]{64, 40},
+                UltraHdrHeicContainer.displaySize(tagged));
+        List<IsoBmff.Box> top = IsoBmff.parse(tagged);
+        List<IsoBmff.Box> kids = IsoBmff.parse(top.get(1).payload, 4,
+                top.get(1).payload.length - 4);
+        boolean hasClap = false;
+        for (IsoBmff.Box kid : kids) {
+            if (!kid.type.equals("iprp")) continue;
+            for (IsoBmff.Box part : IsoBmff.parse(kid.payload)) {
+                if (!part.type.equals("ipco")) continue;
+                for (IsoBmff.Box prop : IsoBmff.parse(part.payload)) {
+                    hasClap |= prop.type.equals("clap");
+                }
+            }
+        }
+        assertFalse("Main10 grid must use the rewritten ispe, not a clap", hasClap);
+    }
+
+    @Test
+    public void gridOutputRewriteHandlesBothFieldSizes() {
+        byte[] p16 = new byte[]{0, 0, 7, 5, 0x0c, 0, 0x10, 0};
+        assertArrayEquals(new byte[]{0, 0, 7, 5, 0x0b, (byte) 0xb8, 0x07, (byte) 0xd0},
+                UltraHdrHeicContainer.rewriteGridOutput(p16, 3000, 2000));
+        byte[] p32 = new byte[]{0, 1, 0, 0, 0, 0, 0x0c, 0, 0, 0, 0x10, 0};
+        assertArrayEquals(new byte[]{0, 1, 0, 0, 0, 0, 0x0b, (byte) 0xb8,
+                        0, 0, 0x07, (byte) 0xd0},
+                UltraHdrHeicContainer.rewriteGridOutput(p32, 3000, 2000));
     }
 
     @Test

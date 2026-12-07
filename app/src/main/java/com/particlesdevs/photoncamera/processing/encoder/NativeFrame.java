@@ -84,16 +84,16 @@ public final class NativeFrame implements AutoCloseable {
         ByteBuffer eightBit = this.tenBit ? pixels8(handle) : raw;
         ByteBuffer base = tenBit ? raw : eightBit;
         if (hdr) {
-            // The QTI 10-bit still encoder pads its input to a 512 grid and
-            // adds a clap. Some Android HEIF gain-map readers then report the
-            // file as Ultra HDR but never apply the boost. Keep a Main10 base
-            // only for exact-grid sizes on platform releases with the HEIC
-            // gain-map/tmap support; otherwise encode the base 8-bit.
+            // The QTI 10-bit still encoder pads its input to a 512 grid.
+            // StillHeicEncoder rewrites the padded grid descriptor/ispe to
+            // the display extent before this mux, so arbitrary sizes keep a
+            // visible gain map. Older platforms without the HEIC tmap reader
+            // stack stay on the 8-bit base.
             boolean main10 = tenBit
                     && UltraHdrHeicEncoder.tenBitBaseKeepsGainMap(width, height);
             if (tenBit && !main10) {
                 Log.d(TAG, "10-bit Ultra HDR base " + width + "x" + height
-                        + " downgraded to 8-bit to keep the gain map visible");
+                        + " downgraded to 8-bit on this platform");
             }
             ByteBuffer baseForEncode = main10 ? raw : eightBit;
             float max = normalizeGain(handle);
