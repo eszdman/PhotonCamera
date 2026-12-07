@@ -27,6 +27,7 @@ struct DisplayStages {
     Sdr sink;
     Sdr10 sink10;
     bool tenBit;
+    bool tiledTail = false;
 };
 
 // A full render uses all three sections. Checkpoint renders select just linear or display.

@@ -121,6 +121,8 @@ struct SdrReadback {
     Size size;
     std::shared_ptr<const uint32_t> pixels;
     bool tenBit = false;
+    // Keeps a tiled/host readback alive; pixels aliases this storage.
+    std::shared_ptr<std::vector<uint32_t>> host;
 };
 SdrReadback renderPostReadback(gpu::ComputeContext&, Size image, const uint16_t* merged,
                                std::size_t sampleCount, const PostPipelineSettings&, SdrImage* ultraHdrGainMap,

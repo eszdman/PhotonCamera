@@ -5,6 +5,7 @@ uniform sampler2D InputBuffer;
 uniform float strength;
 out vec3 Output;
 uniform ivec2 INSIZE;
+uniform ivec2 u_inOrigin;
 uniform float SHARPMAX;
 uniform float SHARPMIN;
 uniform float NOISEO;
@@ -12,7 +13,9 @@ uniform float NOISES;
 uniform float INTENSE;
 #import coords
 void main() {
-    ivec2 xy = ivec2(gl_FragCoord.xy);
+    ivec2 local = ivec2(gl_FragCoord.xy);
+    ivec2 xy = local + u_inOrigin;
+    ivec2 localSize = ivec2(textureSize(InputBuffer, 0)) - 1;
     const int size = 2;
     const int size2 = (size*2 + 1);
     float edges[size2*size2];
@@ -22,7 +25,7 @@ void main() {
 
     for(int i = -size; i<=size;i++){
         for(int j = -size; j<=size;j++){
-            float temp = dot(texelFetch(InputBuffer, mirrorCoords2(xy+ivec2(i,j), ivec2(INSIZE)), 0).rgb,vec3(0.1,0.8,0.1));
+            float temp = dot(texelFetch(InputBuffer, clamp(mirrorCoords2(xy+ivec2(i,j), ivec2(INSIZE)) - u_inOrigin, ivec2(0), localSize), 0).rgb,vec3(0.1,0.8,0.1));
             edges[(i+size)*size2 + j + size] = temp;
             MIN = min(temp,MIN);
             MAX = max(temp,MAX);
@@ -40,7 +43,7 @@ void main() {
     }
     float ksum = 0.0;
     float N = sqrt(avr*NOISES*INTENSE + NOISEO*INTENSE); + 0.00001;
-    vec3 center = texelFetch(InputBuffer, (xy), 0).rgb;
+    vec3 center = texelFetch(InputBuffer, local, 0).rgb;
     float c2 = edges[(size)*size2 + size];
     float sharp = 0.0;
     for(int i = -size; i<=size;i++){

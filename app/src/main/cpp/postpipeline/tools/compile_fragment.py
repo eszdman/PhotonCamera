@@ -216,7 +216,7 @@ uint packRGBA1010102(vec4 v) {
     else:
         as_rgba = {'float':f'vec4({output},0,0,1)', 'vec2':f'vec4({output},0,1)',
                    'vec3':f'vec4({output},1)', 'vec4':output}[kind]
-        index = 'p.y*s.x+p.x'
+        index = '(p.y+u_outOrigin.y)*s.x+(p.x+u_outOrigin.x)' if args.out_origin else 'p.y*s.x+p.x'
         if args.unorm10_output:
             write = f'buffer{n-1}.data[{index}] = packRGBA1010102(v);'
         elif args.unorm_output:
@@ -244,6 +244,7 @@ if __name__ == '__main__':
     parser.add_argument('--unorm-output', action='store_true')
     parser.add_argument('--unorm10', action='append', default=[])
     parser.add_argument('--unorm10-output', action='store_true')
+    parser.add_argument('--out-origin', action='store_true')
     parser.add_argument('--large', action='store_true')
     parser.add_argument('--compute', nargs=2, type=int)
     generate(parser.parse_args())
