@@ -78,6 +78,10 @@ def generate(args):
     used = [(kind, name) for kind, name in fields if re.search(rf'\b{name}\b', body)]
     inputs = [name for kind, name in used if kind == 'sampler2D']
     params = [(kind, name) for kind, name in used if kind != 'sampler2D' and name != 'yOffset']
+    # The generated sink index addresses a full-frame target and always needs
+    # the origin, even when the shader body no longer reads it.
+    if args.out_origin and not any(name == 'u_outOrigin' for _, name in params):
+        params.append(('ivec2', 'u_outOrigin'))
     resources = [*inputs, *blocks, *images] if args.compute else [*inputs, output]
     if not set(args.gather_sampler) <= set(inputs):
         raise ValueError(f"{args.source}: gather sampler must name an active sampler2D input")

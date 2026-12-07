@@ -3,11 +3,11 @@
 //
 
 #include "postpipeline/PostGraph.hpp"
+#include "postpipeline/GainMap.hpp"
 #include "gainmap_histogram.hpp"
 #include "hdr_gainmap.hpp"
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 
 namespace photon::post {
 using namespace shaders;
@@ -27,16 +27,6 @@ class RenderGainMap final : public PostNode {
     void run(PostState&) override;
 };
 
-float median(const uint32_t* bins) {
-    auto total = std::accumulate(bins, bins + 256, uint64_t(0));
-    if (!total) return 0;
-    auto left = total / 2;
-    for (int i = 255; i >= 0; --i) {
-        if (left < bins[i]) return float((i + 1 - double(left) / bins[i]) / 255.);
-        left -= bins[i];
-    }
-    return 1;
-}
 } // namespace
 
 void RenderGainMap::run(PostState& s) {
@@ -50,15 +40,19 @@ void RenderGainMap::run(PostState& s) {
     auto counts = s.gpu.tensorT(std::vector<uint32_t>(512));
     s.upload({counts});
     auto histogram = s.passes.useProgram<gainmap_histogram>(base.size);
+    histogram.setVar(gainmap_histogram::u_inOrigin, Size{0, 0});
+    histogram.setVar(gainmap_histogram::u_fullSize, base.size);
     histogram.bindInputs(gainmap_histogram::Base(base), gainmap_histogram::Scene(s.sceneLuma))
         .writeTo(gainmap_histogram::Medians({counts, {256, 2}}));
     s.download({counts});
-    float mid = std::clamp(median(counts->data()), 0.f, 1.f);
+    float mid = std::clamp(gainMapMedian(counts->data()), 0.f, 1.f);
     float linear = mid <= .04045f ? mid / 12.92f : std::pow((mid + .055f) / 1.055f, 2.4f);
-    program.setVar(hdr_gainmap::uAnchor, linear / std::max(.0001f, median(counts->data() + 256)));
+    program.setVar(hdr_gainmap::uAnchor, linear / std::max(.0001f, gainMapMedian(counts->data() + 256)));
     program.setVar(hdr_gainmap::uScale, scale_);
     program.setVar(hdr_gainmap::uDown, 1);
     program.setVar(hdr_gainmap::uEps, 1.f / 64);
+    program.setVar(hdr_gainmap::uInOrigin, Size{0, 0});
+    program.setVar(hdr_gainmap::u_outOrigin, Size{0, 0});
     // ISO 21496-1 measures Ysdr/Yhdr in the base image's primaries.
     program.setVar(hdr_gainmap::uLuma, displayP3_
             ? std::array<float, 3>{0.2289746f, 0.6917385f, 0.0792869f}

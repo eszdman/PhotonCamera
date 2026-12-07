@@ -2,6 +2,7 @@
 
 #include "PostPipeline.hpp"
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace photon::post {
@@ -26,12 +27,31 @@ inline std::pair<int, int> clampInterior(int begin, int rows, int height, int ha
 }
 
 /**
- * Tail band height. The old GL implementation used 512 rows because wide
- * bands amortise the halo and divide common capture heights cleanly.
+ * Input-space range covered by one display-oriented band. Mirroring happens in
+ * display space before the inverse rotation, exactly as in extract_band.
  */
+inline std::pair<int, int> inputBandForDisplay(int outBegin, int outEnd, int outHeight,
+                                               int inWidth, int inHeight, int rotation, bool mirror) {
+    if (outEnd <= outBegin || outHeight <= 0)
+        throw std::invalid_argument("Invalid display band");
+    switch (rotation) {
+    case 90:  return {outBegin, outEnd};
+    case 270: return {inWidth - outEnd, inWidth - outBegin};
+    case 180:
+        return mirror ? std::pair<int, int>{outBegin, outEnd}
+                      : std::pair<int, int>{inHeight - outEnd, inHeight - outBegin};
+    default:
+        return mirror ? std::pair<int, int>{inHeight - outEnd, inHeight - outBegin}
+                      : std::pair<int, int>{outBegin, outEnd};
+    }
+}
+
+/** Tail band height. The old GL implementation used 512 rows because wide
+ * bands amortise the halo and divide common capture heights cleanly. */
 inline constexpr int tailTileRows = 512;
 
-/** Combined halo of CaptureSharpening (5), CorrectingFlow (4) and Sharpen2 (2). */
+/** Combined halo of CaptureSharpening (5) and Sharpen2 (2), rounded up.
+ * CorrectingFlow is not part of the banded tail and keeps the full path. */
 inline constexpr int tailHalo = 8;
 
 } // namespace photon::post

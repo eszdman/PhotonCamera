@@ -49,6 +49,19 @@ struct PostState {
     float sharpenScale = 1.f;
     float adaptiveWhitePoint = 1, rawClipLevel = 1;
 
+    // LocalLaplacian's frozen finest reconstruction. When the display tail is
+    // banded, the node leaves the full-frame output unwritten and exposes the
+    // pointwise inputs here so each tail band can render only its region.
+    struct LaplacianFinest {
+        Rgba fine{};
+        Scalar coarse{};
+        Scalar previous{};
+        SampledR16f lut{};
+        Size coarseSize{};
+        bool ready = false;
+    } laplacian;
+    bool fuseLaplacian = false;
+
     // CPU-facing half data is tightly packed. Optimal-tiled images use a single transfer at the boundary.
     std::shared_ptr<kp::Memory> uploadHalf(const void* data, Size size, unsigned channels) const;
     Rgba uploadRgba(const RgbaImage& data) const {

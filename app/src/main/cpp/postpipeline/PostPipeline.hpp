@@ -109,6 +109,9 @@ struct PostPipelineSettings {
     KernelDenoiseV3 kernelDenoise;
     settings::KernelNetPrep kernelNet;
     settings::UpscaleCrop upscale;
+    // Diagnostics for the replay/tail oracles: 0 selects bands only when the
+    // full-frame budget would be exceeded, 1 forces bands, 2 forces full-frame.
+    int tailMode = 0;
 };
 // Supply normalized binary16 samples. mergedRgb takes interleaved R,G,B triples.
 SdrImage renderPostPipeline(gpu::ComputeContext&, Size image, const std::vector<uint16_t>& merged,
