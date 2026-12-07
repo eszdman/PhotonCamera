@@ -2,7 +2,7 @@
 # Created by eszdman on 20.11.2026.
 #
 
-"""A second group must acquire Java and native bindings without generator changes."""
+"""A second group must acquire Android metadata and native bindings together."""
 import json
 import subprocess
 import sys
@@ -15,39 +15,22 @@ CLANG = sys.argv[1]
 
 def check(directory):
     cpp = directory / "settings.cpp"
-    template = directory / "Settings.java.in"
     native = directory / "bindings.inc"
-    java = directory / "Settings.java"
+    metadata = directory / "metadata.inc"
     source = (TOOLS / "tests/Settings.cpp").read_text()
     for dependency in ("Annotations.hpp", "Loader.hpp"):
         source = source.replace(f'"../{dependency}"', json.dumps((TOOLS / dependency).as_posix()))
     cpp.write_text(source)
     generator = [sys.executable, str(TOOLS / "generate.py"), str(cpp), "--clang", CLANG]
-    subprocess.run([*generator, native], check=True)
-    template.write_text('''import com.particlesdevs.photoncamera.settings.annotations.Tunable;
-import java.util.Arrays;
-public class @GROUP@ {
-@FIELDS@
-    double[] pack() { return new double[] {
-@WIRE@
-    }; }
-    public static void main(String[] args) {
-        Settings s = new Settings();
-        s.enabled = false;
-        s.mode = "small";
-        for (double value : s.pack()) System.out.println(value);
-    }
-}
-''')
-    subprocess.run([*generator, java, "--java-template", template], check=True)
-    assert "public int count = 6;" in java.read_text()
-    assert "scratch" not in java.read_text() and "scratch" not in native.read_text()
-    if len(sys.argv) == 4:
-        javac, jvm = sys.argv[2:]
-        annotation = TOOLS.parents[2] / "java/com/particlesdevs/photoncamera/settings/annotations/Tunable.java"
-        subprocess.run([javac, "-d", directory, annotation, java], check=True)
-        packet = subprocess.check_output([jvm, "-cp", directory, "Settings"])
-        cpp.write_text(source + '''
+    subprocess.run([*generator, native, "--metadata", metadata], check=True)
+    group = json.loads(json.loads(metadata.read_text().rstrip(",\n")))
+    enabled, count, mode = group["fields"]
+    assert group["group"] == "Settings" and enabled["type"] == "BOOLEAN"
+    assert count["name"] == "count" and count["defaultValue"] == 6
+    assert mode["entryValues"] == ["small", "large"] and mode["entries"] == ["small", "Large"]
+    assert "scratch" not in native.read_text()
+    packet = f'{group["packetTag"]} 0 6 0'.encode()
+    cpp.write_text(source + '''
 
 #include <array>
 #include <iostream>
@@ -73,9 +56,9 @@ int main() {
     return live.matches(-3) ? 0 : 6;
 }
 ''')
-        runner = directory / "check.exe"
-        subprocess.run([CLANG, "-std=c++17", "-I", TOOLS, cpp, "-o", runner], check=True)
-        subprocess.run([runner], input=packet, check=True)
+    runner = directory / "check.exe"
+    subprocess.run([CLANG, "-std=c++17", "-I", TOOLS, cpp, "-o", runner], check=True)
+    subprocess.run([runner], input=packet, check=True)
 
     # Even a stale binding or target-specific initializer must fail native compilation.
     cpp.write_text(source.replace("2 * 3", "7"))
@@ -109,13 +92,13 @@ struct Focus {
 """)
     generator = [sys.executable, TOOLS / "generate.py", header, "--clang", CLANG]
     reader = directory / "reader.inc"
-    subprocess.run([*generator, "--post-reader", reader], check=True)
-    template = directory / "Focus.java.in"
-    template.write_text("class @GROUP@ {\n@FIELDS@\n}")
-    java = directory / "Focus.java"
-    subprocess.run([*generator, "--java-template", template, java], check=True)
-    assert "public float strength = 0.5f;" in java.read_text()
-    assert "scratch" not in reader.read_text() and "scratch" not in java.read_text()
+    metadata = directory / "focusMetadata.inc"
+    subprocess.run([*generator, "--post-reader", reader, "--metadata", metadata], check=True)
+    group = json.loads(json.loads(metadata.read_text().rstrip(",\n")))
+    assert "packetTag" not in group and group["group"] == "Focus"
+    strength, = group["fields"]
+    assert strength["name"] == "strength" and strength["defaultValue"] == 0.5
+    assert "scratch" not in reader.read_text()
     probe = directory / "focus.cpp"
     probe.write_text("""#include <type_traits>
 #include <string_view>

@@ -3,14 +3,11 @@ package com.particlesdevs.photoncamera.processing.opengl;
 import android.content.SharedPreferences;
 import android.graphics.Point;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.util.Pair;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
-import com.particlesdevs.photoncamera.processing.cpu.HalideAlignment;
-import com.particlesdevs.photoncamera.processing.opengl.scripts.ESD4D;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.NoiseModeler;
@@ -22,7 +19,6 @@ import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -40,7 +36,8 @@ public class BurstReplayTest {
         assertFalse("Wider search failed the regression tests and was removed", args.containsKey("wideSearch"));
         assertFalse("Pixel fallback was removed; replay always uses the estimated warp", args.containsKey("pixelFallback"));
         Assume.assumeTrue("Opt in with -e burstReplay true", args.getString("burstReplay", "false").equals("true"));
-        assertTrue(HalideAlignment.isAvailable());
+        if (args.containsKey("benchmarkBackend"))
+            assertEquals("Android replay uses C++ ESD4D", "kompute", args.getString("benchmarkBackend"));
         File input = new File(args.getString("burstPath", "/storage/emulated/0/DCIM/PhotonCamera/Raw"));
         JSONObject manifest = new JSONObject(new String(Files.readAllBytes(new File(input, "manifest.json").toPath()), "UTF-8"));
         JSONArray entries = manifest.getJSONArray("frames");
@@ -56,12 +53,10 @@ public class BurstReplayTest {
         SharedPreferences prefs = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences();
         Map<String, ?> saved = prefs.getAll();
         String[] keys = {"alignerselect", "gyroprealignment", "gyroonly", "refinenet", "halideaccuratesubpixel",
-                "mergetype", "halidemergesampling", "halideinterpolatemotion", "halidecoarseglobal", "cfaresidualfusion", "cfaresidualrobustness", "enablehotpixelcorrection", "enableadaptivenoise", "enablenoisestore", "profilegpusync"};
+                "mergetype", "halidemergesampling", "halideinterpolatemotion", "halidecoarseglobal", "cfaresidualfusion", "cfaresidualrobustness", "enablehotpixelcorrection", "enableadaptivenoise", "enablenoisestore"};
         int savedCount = FrameNumberSelector.frameCount;
         double savedStrength = PhotonCamera.getSettings().mergeStrength;
         ArrayList<ImageFrame> frames = new ArrayList<>();
-        ESD4D pipeline = null;
-        ByteBuffer encoded = null;
         try {
             SharedPreferences.Editor edit = prefs.edit();
             String defaultSampling = variant.equals("nearest") || variant.equals("bilinear") || variant.equals("lanczos2")
@@ -80,8 +75,7 @@ public class BurstReplayTest {
                     .putInt(PREFIX+"cfaresidualrobustness", Boolean.parseBoolean(args.getString("residualRobustness","true")) ? 1 : 0)
                     .putInt(PREFIX+"enablehotpixelcorrection", Boolean.parseBoolean(args.getString("hotPixels","false")) ? 1 : 0)
                     .putString(PREFIX+"halidemergesampling", sampling)
-                    .putInt(PREFIX+"enablenoisestore", Boolean.parseBoolean(args.getString("noiseStore","false")) ? 1 : 0)
-                    .putInt(PREFIX+"profilegpusync", Boolean.parseBoolean(args.getString("profileGpuSync","false")) ? 1 : 0).commit();
+                    .putInt(PREFIX+"enablenoisestore", Boolean.parseBoolean(args.getString("noiseStore","false")) ? 1 : 0).commit();
             if (args.containsKey("noiseProfile")) prefs.edit().putInt(PREFIX+"enableadaptivenoise",0).commit();
             else if (args.containsKey("adaptiveNoise")) prefs.edit().putInt(PREFIX+"enableadaptivenoise",
                     Boolean.parseBoolean(args.getString("adaptiveNoise")) ? 1 : 0).commit();
@@ -138,20 +132,6 @@ public class BurstReplayTest {
                 for(int i=0;i<3;++i) model[i]=new Pair<>(noise.getDouble(2*i),noise.getDouble(2*i+1));
                 parameters.noiseModeler=new NoiseModeler(model,3200,parameters.iso,parameters.cfaPattern,null);
             }
-            if (args.containsKey("benchmarkBackend")) {
-                JSONObject timing = com.particlesdevs.photoncamera.processing.processor.BurstMergeBenchmark
-                        .measure(args.getString("benchmarkBackend"), frames, parameters,
-                                Boolean.parseBoolean(args.getString("dumpBackendMerge", "false"))
-                                        ? new File(output, outputName+".f16") : null);
-                Bundle metrics = new Bundle();
-                metrics.putString("burst_timing",timing.toString());
-                InstrumentationRegistry.getInstrumentation().sendStatus(0,metrics);
-                return;
-            }
-            if (args.getString("dumpAlignment", "false").equals("true")) {
-                dumpAlignment(frames, parameters, output, variant, accurateSeed);
-                if (args.getString("onlyAlignment", "false").equals("true")) return;
-            }
             JSONObject report = new JSONObject();
             report.put("variant", variant).put("frame_count", frames.size()).put("reference", manifest.getString("reference"));
             JSONObject tunables = new JSONObject();
@@ -162,103 +142,35 @@ public class BurstReplayTest {
             report.put("merge_strength", PhotonCamera.getSettings().mergeStrength);
             report.put("black_level",new JSONArray(parameters.blackLevel));
             report.put("noise_override",args.getString("noiseProfile","none"));
-            pipeline = new ESD4D(parameters.rawSize, frames);
-            pipeline.parameters = parameters;
-            if (Boolean.parseBoolean(args.getString("dumpAtlas", "false")) || args.containsKey("alignmentOverride")) {
-                File diagnostics = new File(output,outputName+"-alignment");
-                assertTrue(diagnostics.isDirectory() || diagnostics.mkdirs());
-                pipeline.alignmentObserver=(atlas,tile,grid,tilesX)->{
-                    try {
-                        JSONObject metadata=new JSONObject().put("atlas_size",new JSONArray(new int[]{atlas.mSize.x,atlas.mSize.y}))
-                                .put("frame_grid",new JSONArray(new int[]{grid.x,grid.y})).put("tile_raw",tile)
-                                .put("tiles_x",tilesX).put("override",args.getString("alignmentOverride","none"));
-                        dumpTextureRegion(diagnostics,"original",atlas,new int[]{0,0,atlas.mSize.x,atlas.mSize.y});
-                        if (args.containsKey("alignmentOverride")) {
-                            File override=new File(input,args.getString("alignmentOverride"));
-                            assertEquals(input.getCanonicalFile(),override.getCanonicalFile().getParentFile());
-                            byte[] data=Files.readAllBytes(override.toPath());
-                            assertEquals(atlas.mSize.x*atlas.mSize.y*16,data.length);
-                            ByteBuffer buffer=ByteBuffer.allocateDirect(data.length).order(java.nio.ByteOrder.nativeOrder());
-                            buffer.put(data).rewind();atlas.loadData(buffer);
-                            assertEquals(android.opengl.GLES31.GL_NO_ERROR,android.opengl.GLES31.glGetError());
-                            dumpTextureRegion(diagnostics,"used",atlas,new int[]{0,0,atlas.mSize.x,atlas.mSize.y});
-                        }
-                        Files.write(new File(diagnostics,"metadata.json").toPath(),metadata.toString(2).getBytes("UTF-8"));
-                    } catch(Exception e) { throw new IllegalStateException("Alignment diagnostics failed",e); }
-                };
+            BurstReplayDiagnostics diagnostics = new BurstReplayDiagnostics(args, input, output, outputName,
+                    variant, parameters.rawSize, parameters.cfaPattern, frames.size());
+            boolean benchmark = args.containsKey("benchmarkBackend");
+            File raw = benchmark || Boolean.parseBoolean(args.getString("onlyAlignment", "false")) ? null : new File(output, outputName+".u16");
+            File fp16 = Boolean.parseBoolean(args.getString("dumpBackendMerge", "false")) ? new File(output, outputName+".f16") : null;
+            JSONObject timing = com.particlesdevs.photoncamera.processing.processor.BurstMergeBenchmark
+                    .measure(frames, parameters, raw, fp16, diagnostics);
+            if (benchmark) {
+                Bundle metrics = new Bundle();
+                metrics.putString("burst_timing", timing.toString());
+                InstrumentationRegistry.getInstrumentation().sendStatus(0, metrics);
+                return;
             }
-            if (Boolean.parseBoolean(args.getString("dumpMerge", "false"))) {
-                File diagnostics = new File(output,outputName+"-merge");
-                assertTrue(diagnostics.isDirectory() || diagnostics.mkdirs());
-                // Packed sensor coordinates for the tester's upright (1446,4088),
-                // the right white panel, and the earlier (900,2868) detail.
-                int[][] regions={{1920,704,128,224},{720,144,192,112},{1376,1024,160,160}};
-                if (args.containsKey("dumpMergeRegions")) {
-                    JSONArray boxes=new JSONArray(args.getString("dumpMergeRegions"));
-                    regions=new int[boxes.length()][4];
-                    for(int i=0;i<regions.length;++i) for(int j=0;j<4;++j) regions[i][j]=boxes.getJSONArray(i).getInt(j);
-                }
-                final int[][] selectedRegions=regions;
-                JSONArray records=new JSONArray();
-                pipeline.mergeObserver=(frame,weight,ns,no,previous,candidate,merged,kernels)->{
-                    try {
-                        JSONObject record=new JSONObject().put("frame",frame).put("weight",weight)
-                                .put("noise_s",ns).put("noise_o",no);
-                        JSONArray boxes=new JSONArray();
-                        for(int i=0;i<selectedRegions.length;i++) {
-                            int[] box=selectedRegions[i]; boxes.put(new JSONArray(box));
-                            dumpTextureRegion(diagnostics,String.format(java.util.Locale.ROOT,"f%02d-r%d-base",frame,i),previous,box);
-                            dumpTextureRegion(diagnostics,String.format(java.util.Locale.ROOT,"f%02d-r%d-candidate",frame,i),candidate,box);
-                            dumpTextureRegion(diagnostics,String.format(java.util.Locale.ROOT,"f%02d-r%d-merged",frame,i),merged,box);
-                        }
-                        record.put("regions",boxes);records.put(record);
-                        if(records.length()==1) {
-                            dumpTextureRegion(diagnostics,"kernels",kernels,new int[]{0,0,kernels.mSize.x,kernels.mSize.y});
-                            Files.write(new File(diagnostics,"kernel-size.json").toPath(),new JSONArray(new int[]{kernels.mSize.x,kernels.mSize.y}).toString().getBytes("UTF-8"));
-                        }
-                        Files.write(new File(diagnostics,"records.json").toPath(),records.toString(2).getBytes("UTF-8"));
-                    } catch(Exception e) { throw new IllegalStateException("Merge diagnostics failed",e); }
-                };
-            }
-            float alignmentNoiseScale = Float.parseFloat(args.getString("alignmentNoiseScale","1"));
-            assertTrue("alignmentNoiseScale must be finite and nonnegative", Float.isFinite(alignmentNoiseScale) && alignmentNoiseScale >= 0);
-            pipeline.alignmentNoiseModelScale = alignmentNoiseScale;
-            report.put("alignment_noise_scale",alignmentNoiseScale);
-            report.put("noise_aware_alignment", accurateSeed && alignmentNoiseScale > 0);
-            long start = SystemClock.elapsedRealtimeNanos();
-            pipeline.Run();
-            report.put("processing_ms", (SystemClock.elapsedRealtimeNanos()-start)/1e6);
-            report.put("diagnostic_readbacks", pipeline.mergeObserver != null || pipeline.alignmentObserver != null);
-            report.put("alignment_override",args.getString("alignmentOverride","none"));
-            report.put("coarse_global",Boolean.parseBoolean(args.getString("coarseGlobal","false")));
-            if (pipeline.hotPixelResult != null) {
-                JSONObject hot = new JSONObject();
-                hot.put("candidates", pipeline.hotPixelResult.candidates);
-                hot.put("rejected_overfull", pipeline.hotPixelResult.rejectedOverfull);
-                JSONArray sites = new JSONArray(), counts = new JSONArray();
-                for (int site : pipeline.hotPixelResult.sites)
-                    sites.put(new JSONArray().put(site % parameters.rawSize.x).put(site / parameters.rawSize.x));
-                for (int count : pipeline.hotPixelResult.correctedPerFrame) counts.put(count);
-                hot.put("raw_xy", sites).put("corrected_per_frame", counts);
-                report.put("hot_pixels", hot);
-            }
-            encoded = Allocator.createU16FromF16(pipeline.Output, parameters.rawSize.x, parameters.rawSize.y, 65535, new float[4]);
-            assertNotNull(encoded);
-            File rawFile = new File(output, outputName+".u16");
-            try (FileOutputStream out = new FileOutputStream(rawFile)) {
-                encoded.rewind(); while (encoded.hasRemaining()) out.getChannel().write(encoded);
-            }
-            assertEquals((long)parameters.rawSize.x*parameters.rawSize.y*2, rawFile.length());
+            if (Boolean.parseBoolean(args.getString("onlyAlignment", "false"))) return;
+            report.put("backend", timing.getString("backend")).put("processing_ms", timing.getDouble("wall_ms"))
+                    .put("timing", timing).put("diagnostic_readbacks", diagnostics.observeMerge || diagnostics.observeMotion)
+                    .put("alignment_override", args.getString("alignmentOverride", "none"))
+                    .put("alignment_noise_scale", diagnostics.alignmentNoiseScale)
+                    .put("noise_aware_alignment", accurateSeed && diagnostics.alignmentNoiseScale > 0)
+                    .put("coarse_global", Boolean.parseBoolean(args.getString("coarseGlobal", "false")));
+            if (diagnostics.hotPixels != null) report.put("hot_pixels", diagnostics.hotPixels);
             report.put("width", parameters.rawSize.x).put("height", parameters.rawSize.y);
             JSONArray noise = new JSONArray();
             for (Pair<Double,Double> n : parameters.noiseModeler.baseModel) noise.put(n.first).put(n.second);
             report.put("effective_noise_profile", noise);
             Files.write(new File(output, outputName+".json").toPath(), report.toString(2).getBytes("UTF-8"));
-            android.util.Log.i("BurstReplay", "RESULT "+variant+" processing_ms="+report.getDouble("processing_ms")+" output="+rawFile);
+            android.util.Log.i("BurstReplay", "RESULT "+variant+" processing_ms="+report.getDouble("processing_ms")+" output="+raw);
         } finally {
-            if (encoded != null) Allocator.free(encoded);
-            if (pipeline != null) pipeline.close();
-            for (ImageFrame frame : frames) frame.close();
+            for (ImageFrame frame : frames) if (frame.buffer != null) frame.close();
             FrameNumberSelector.frameCount = savedCount;
             PhotonCamera.getSettings().mergeStrength = savedStrength;
             SharedPreferences.Editor restore = prefs.edit();
@@ -297,50 +209,5 @@ public class BurstReplayTest {
     }
     private static String hex(byte[] data) {
         StringBuilder b=new StringBuilder(); for(byte x:data) b.append(String.format(java.util.Locale.ROOT,"%02x",x&255)); return b.toString();
-    }
-    private static Object nativeCall(String name, Class<?>[] types, Object... values) throws Exception {
-        java.lang.reflect.Method m = HalideAlignment.class.getDeclaredMethod(name,types);
-        m.setAccessible(true); return m.invoke(null,values);
-    }
-    private static void dumpTextureRegion(File directory,String name,GLTexture texture,int[] box) throws Exception {
-        assertTrue(box[0]>=0 && box[1]>=0 && box[0]+box[2]<=texture.mSize.x && box[1]+box[3]<=texture.mSize.y);
-        int[] framebuffer=new int[1],viewport=new int[4];
-        android.opengl.GLES31.glGetIntegerv(android.opengl.GLES31.GL_FRAMEBUFFER_BINDING,framebuffer,0);
-        android.opengl.GLES31.glGetIntegerv(android.opengl.GLES31.GL_VIEWPORT,viewport,0);
-        ByteBuffer pixels=ByteBuffer.allocateDirect(box[2]*box[3]*16).order(java.nio.ByteOrder.nativeOrder());
-        try {
-            texture.BufferLoad();
-            texture.textureBuffer(new GLFormat(GLFormat.DataType.FLOAT_32,4),pixels,box[0],box[1],box[2],box[3]);
-            assertEquals(android.opengl.GLES31.GL_NO_ERROR,android.opengl.GLES31.glGetError());
-            try(FileOutputStream stream=new FileOutputStream(new File(directory,name+".f32"))) {
-                pixels.rewind();while(pixels.hasRemaining())stream.getChannel().write(pixels);
-            }
-        } finally {
-            android.opengl.GLES31.glBindFramebuffer(android.opengl.GLES31.GL_FRAMEBUFFER,framebuffer[0]);
-            android.opengl.GLES31.glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
-        }
-    }
-
-    private static void dumpAlignment(ArrayList<ImageFrame> frames, Parameters p, File output, String variant, boolean accurateSeed) throws Exception {
-        nativeCall("nSetRefineEnabled",new Class[]{boolean.class},variant.equals("refineNet"));
-        nativeCall("nSetAccurateSubpixelEnabled",new Class[]{boolean.class},accurateSeed);
-        nativeCall("nSetCoarseGlobalEnabled",new Class[]{boolean.class},false);
-        long ctx=(Long)nativeCall("nInit",new Class[]{int.class,int.class},p.rawSize.x,p.rawSize.y);
-        assertTrue(ctx!=0);
-        try {
-            for(int f=0;f<frames.size();++f) {
-                ByteBuffer normalized=Allocator.createF16(frames.get(f).buffer,p.rawSize.x,p.rawSize.y,p.whiteLevel,p.blackLevel);
-                try {
-                    Class<?>[] signature={long.class,ByteBuffer.class,float.class};
-                    if(f==0) assertEquals(0,((Integer)nativeCall("nBase",signature,ctx,normalized,1f)).intValue());
-                    else {
-                        float[] vectors=(float[])nativeCall("nAlignFrame",signature,ctx,normalized,1f/frames.get(f).pair.layerMpy);
-                        ByteBuffer bytes=ByteBuffer.allocate(vectors.length*4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                        bytes.asFloatBuffer().put(vectors);
-                        Files.write(new File(output,variant+String.format(java.util.Locale.ROOT,"-flow-f%02d.f32",f)).toPath(),bytes.array());
-                    }
-                } finally { Allocator.free(normalized); }
-            }
-        } finally { nativeCall("nRelease",new Class[]{long.class},ctx); }
     }
 }

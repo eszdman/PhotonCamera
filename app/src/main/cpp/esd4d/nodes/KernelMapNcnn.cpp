@@ -6,7 +6,7 @@
 #include "Bayer.hpp"
 #include "KernelTile.hpp"
 #include "halfConvert.h"
-#include "EmbeddedModelReader.hpp"
+#include "framework/EmbeddedModelReader.hpp"
 #include <cpu.h>
 #include <net.h>
 #include <algorithm>
@@ -96,7 +96,7 @@ bool warmKernelMap(const Geometry& geometry) {
     return true;
 }
 
-PackedQuads inferKernelMap(ComputeContext&, const std::vector<float>& luma, int w, int h, float sigma) {
+PackedQuads inferKernelMap(gpu::ComputeContext&, const std::vector<float>& luma, int w, int h, float sigma) {
     if (w <= 0 || h <= 0 || std::uint64_t(w) * h != luma.size() || !std::isfinite(sigma) || sigma < 0)
         throw std::invalid_argument("Invalid KernelNet brightness or sigma");
     kernelUsed.test_and_set();

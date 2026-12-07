@@ -10,7 +10,6 @@ import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
-import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.ultrahdr.GainMapComputer;
 import com.particlesdevs.photoncamera.processing.ultrahdr.UltraHdrEncoder;
 import com.particlesdevs.photoncamera.util.Log;
@@ -59,7 +58,7 @@ public final class StillEncoder {
      * alias when normalized in place; guarded). Never touches sdr: callers
      * keep it for SDR fallback until their own recycle.
      */
-    private static void recycleGain(GainMapComputer.Result res, PostPipeline.GainMapRaw gain) {
+    private static void recycleGain(GainMapComputer.Result res, Bitmap gain) {
         try {
             if (res != null && res.gainMap != null && !res.gainMap.isRecycled()) {
                 res.gainMap.recycle();
@@ -67,8 +66,8 @@ public final class StillEncoder {
         } catch (Exception ignored) {
         }
         try {
-            if (gain != null && gain.bitmap != null && !gain.bitmap.isRecycled()) {
-                gain.bitmap.recycle();
+            if (gain != null && !gain.isRecycled()) {
+                gain.recycle();
             }
         } catch (Exception ignored) {
         }
@@ -88,9 +87,9 @@ public final class StillEncoder {
      * @param dest   full path including the correct extension ({@code .jpg} /
      *               {@code .heic}); ownership of {@code sdr} passes to this
      *               method (recycled by the underlying encoder).
-     * @param gain   raw gain map from {@code RunHDRGainMap}, may be null.
+     * @param gain   gain map returned by the native render, may be null.
      */
-    public static Result encodeStill(Path dest, Bitmap sdr, PostPipeline.GainMapRaw gain,
+    public static Result encodeStill(Path dest, Bitmap sdr, Bitmap gain,
             ParseExif.ExifData exif, boolean useHeic) {
         try {
             return encodeStillInternal(dest, sdr, gain, exif, useHeic);
@@ -111,7 +110,7 @@ public final class StillEncoder {
         }
     }
 
-    public static Result encodeStill(Path dest, Bitmap sdr, PostPipeline.GainMapRaw gain,
+    public static Result encodeStill(Path dest, Bitmap sdr, Bitmap gain,
                                      ParseExif.ExifData exif, boolean useHeic, NativeJpeg jpeg) {
         if (!jpeg.isReady()) return encodeStill(dest, sdr, gain, exif, useHeic);
         try {
@@ -136,7 +135,7 @@ public final class StillEncoder {
         return sw.toString();
     }
 
-    private static Result encodeStillInternal(Path dest, Bitmap sdr, PostPipeline.GainMapRaw gain,
+    private static Result encodeStillInternal(Path dest, Bitmap sdr, Bitmap gain,
             ParseExif.ExifData exif, boolean useHeic) {
         boolean wantUhdr = PhotonCamera.getSettings().ultraHdr && gain != null;
         if (!useHeic) {
@@ -150,7 +149,7 @@ public final class StillEncoder {
         GainMapComputer.Result res = null;
         if (wantUhdr) {
             try {
-                res = GainMapComputer.compute(gain.bitmap, gain.scale);
+                res = GainMapComputer.compute(gain, GainMapComputer.SCALE);
             } catch (Exception e) {
                 Log.e(TAG, "GainMapComputer failed, SDR HEIC fallback", e);
                 res = null;
@@ -200,7 +199,7 @@ public final class StillEncoder {
         }
     }
 
-    private static boolean encodeJpeg(Path dest, Bitmap sdr, PostPipeline.GainMapRaw gain,
+    private static boolean encodeJpeg(Path dest, Bitmap sdr, Bitmap gain,
             ParseExif.ExifData exif) {
         if (sdr == null || sdr.isRecycled()) {
             Log.e(TAG, "encodeJpeg with null/recycled bitmap; nothing saved");
@@ -210,7 +209,7 @@ public final class StillEncoder {
             GainMapComputer.Result res = null;
             try {
                 res = GainMapComputer.compute(
-                        gain.bitmap, gain.scale);
+                        gain, GainMapComputer.SCALE);
                 byte[] uhdr = UltraHdrEncoder.encode(sdr, res, exif);
                 Files.write(dest, uhdr);
                 sdr.recycle();
@@ -225,7 +224,7 @@ public final class StillEncoder {
     }
 
     private static Result encodeJpegSibling(Path heicDest, Bitmap sdr,
-            PostPipeline.GainMapRaw gain, ParseExif.ExifData exif) {
+            Bitmap gain, ParseExif.ExifData exif) {
         // Sibling encodes SDR only; the gain bitmap is dead here.
         recycleGain(null, gain);
         if (sdr == null || sdr.isRecycled()) {

@@ -3,7 +3,7 @@
 //
 
 #include "Merge.hpp"
-#include "framework/esd4d/ComputeContext.hpp"
+#include "framework/kompute/ComputeContext.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -47,7 +47,7 @@ int main() try {
     const auto mixed = scheduledOutput(0.75f, 1.0f);
     if (scheduledOutput(0.949f, 0.95f) != mixed || scheduledOutput(1.0f, 1.0f) == mixed)
         throw std::runtime_error("Scheduled combine changed the short/long exposure weights");
-    RobustMerge queued(std::make_shared<ComputeContext>(), g, base, map, true, true);
+    RobustMerge queued(std::make_shared<photon::gpu::ComputeContext>(), g, base, map, true, true);
     RobustMerge synchronous(g, base, map);
     Warp warp;
     synchronous.addFrame(PackedQuads(base.size(), 0x38003800), warp, 0, 16, 1);
@@ -81,7 +81,7 @@ int main() try {
     if (queued.result() != synchronous.result())
         throw std::runtime_error("Queued and synchronous merge results differ");
     // Coverage needs a warp even for pre-aligned replay to produce its per-site weights.
-    auto context = std::make_shared<ComputeContext>();
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
     RobustMerge alignedCoverage(context, g, base, map, true, true, true);
     RobustMerge sourceCoverage(context, g, base, map, true, true, true);
     for (float exposure : {0.5f, 1.f, 1.f}) {

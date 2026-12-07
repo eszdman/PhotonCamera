@@ -71,7 +71,7 @@ def main():
             variants.append((name, family))
     if not families:
         raise ValueError('No ESD4D variants found in the shader catalog')
-    lines = ['#pragma once', '#include "framework/esd4d/TensorPass.hpp"', 'namespace photon::esd4d::shaders {']
+    lines = ['#pragma once', '#include "esd4d/Shader.hpp"', 'namespace photon::esd4d::shaders {']
     for family, (ports, fields, uniform) in families.items():
         lines.extend([f'struct {family} {{', f'    static constexpr unsigned count = {len(ports)};',
                       f'    static constexpr bool uniform = {str(uniform).lower()};',
@@ -87,11 +87,11 @@ def main():
             lines.extend([f'    static_assert(offsetof(Parameters, {name}) == {offset});',
                           f'    static constexpr auto {name} = &Parameters::{name};'])
         for slot, name, typ, writable in ports:
-            lines.append(f'    static constexpr TensorPort<{family}, {slot}, {typ}, {str(writable).lower()}> {name}{{}};')
+            lines.append(f'    static constexpr gpu::TensorPort<{family}, {slot}, {typ}, {str(writable).lower()}> {name}{{}};')
         lines.append('};')
     lines.append('} // namespace photon::esd4d::shaders\nnamespace photon::esd4d::assets {')
     for name, family in variants:
-        lines.append(f'inline constexpr ShaderAsset<shaders::{family}> {name}{{"{name}"}};')
+        lines.append(f'inline constexpr gpu::ShaderAsset<shaders::{family}> {name}{{"{name}"}};')
     lines.append('}\n')
     Path(dest).write_text('\n'.join(lines))
 

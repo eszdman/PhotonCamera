@@ -69,18 +69,19 @@ def metadata(node, tag):
     return None
 
 
-def parse(clang, source, namespace=None):
+def parse(clang, source, include_dirs, namespace=None):
     cmd = [clang, "-x", "c++", "-std=c++17", "-DPHOTON_DISCOVER_TUNABLES",
            "-I", str(Path(__file__).resolve().parents[2]),
            "-Werror=constant-conversion", "-Werror=literal-conversion", "-fsyntax-only",
            "-Xclang", "-ast-dump=json"]
+    cmd.extend(f"-I{directory}" for directory in include_dirs)
     if namespace:
         cmd += ["-Xclang", "-ast-dump-filter=" + namespace]
     result = subprocess.run([*cmd, "-"], input=source, stdout=subprocess.PIPE, text=True, check=True)
     return json.loads(result.stdout)
 
 
-JAVA_TYPES = {"bool": "boolean", "int": "int", "float": "float", "double": "double"}
+NUMERIC_TYPES = {"bool": "BOOLEAN", "int": "INTEGER", "float": "DECIMAL", "double": "DECIMAL"}
 
 
 @dataclass
@@ -108,9 +109,9 @@ def check_default(group, f):
             f'{value} <= static_cast<{limit}>({f.high}), "{f.name}: default outside range");')
 
 
-def discover(clang, source_file, allow_empty=False):
+def discover(clang, source_file, include_dirs=(), allow_empty=False):
     include = '#include ' + json.dumps(source_file.resolve().as_posix()) + '\n'
-    decls = dict(declarations(parse(clang, include)))
+    decls = dict(declarations(parse(clang, include, include_dirs)))
     groups = [(name, node) for name, node in decls.items() if metadata(node, "group") is not None]
     if not groups:
         groups = [(name, node) for name, node in decls.items()
@@ -165,7 +166,7 @@ def discover(clang, source_file, allow_empty=False):
                 labels.append(label[0] if label else choice)
                 probe.append(f'static_assert(static_cast<int>(::{kind}::{choice}) == {index}, '
                              f'"{name}: enum choices must be contiguous from zero");')
-        elif kind not in JAVA_TYPES:
+        elif kind not in NUMERIC_TYPES:
             raise ValueError(f"{name}: unsupported tunable type {kind}")
         if choices or kind == "bool":
             if bounds:
@@ -195,7 +196,7 @@ def discover(clang, source_file, allow_empty=False):
         probe.append(f'[[clang::annotate("value", __builtin_bit_cast(unsigned long long, S::value_{field.name}))]] '
                      f'extern int {field.name};')
     probe.append("}")
-    evaluated = parse(clang, "\n".join(probe), "photon_tuning_defaults")
+    evaluated = parse(clang, "\n".join(probe), include_dirs, "photon_tuning_defaults")
     values = {v["name"]: int(children(v, "AnnotateAttr")[0]["inner"][0]["value"])
               for v in children(evaluated, "VarDecl") if children(v, "AnnotateAttr")}
     for field in numeric_fields:
@@ -203,42 +204,19 @@ def discover(clang, source_file, allow_empty=False):
     return group, java_name, fields
 
 
-def java_number(value):
-    return str(value) + ("f" if isinstance(value, float) else "")
-
-
-def java_source(template, group, fields, tag):
-    source = template.read_text()
-    declarations, packed = [], [f"            {tag}L,"]
-    for f in fields:
-        meta = [f"{k} = {json.dumps(getattr(f, k))}" for k in ("title", "category", "description")]
-        value = f.name
-        if f.kind == "photon::tuning::FilePath":
-            if "@WIRE@" in source:
-                raise ValueError("File preferences require a named post reader")
-            meta.append("allowedPngSizes = {" + ", ".join(map(str, f.png_sizes)) + "}")
-            declarations.append("    @Tunable(" + ", ".join(meta) + f")\n    public java.io.File {f.name};")
-            continue
-        if f.choices:
-            kind = "String"
-            options = ", ".join(map(json.dumps, f.choices))
-            meta += ["entries = {" + ", ".join(map(json.dumps, f.labels)) + "}",
-                     "entryValues = {" + options + "}", "defaultValue = " + str(int(f.default))]
-            initial = json.dumps(f.choices[int(f.default)])
-            value = f"Arrays.asList({options}).indexOf({f.name})"
-        else:
-            kind = JAVA_TYPES[f.kind]
-            initial = java_number(f.default) if kind == "float" else str(f.default)
-            meta += [f"{key} = {java_number(v)}" for key, v in
-                     [("min", f.low), ("max", f.high), ("step", f.step), ("defaultValue", f.default)]]
-            if kind == "boolean":
-                initial, value = ("true" if f.default else "false"), value + " ? 1 : 0"
-            elif kind == "int":
-                initial = str(int(f.default))
-        declarations.append("    @Tunable(" + ", ".join(meta) + f")\n    public {kind} {f.name} = {initial};")
-        packed.append(f"            {value},")
-    return (source.replace("@GROUP@", group).replace("@FIELDS@", "\n\n".join(declarations))
-            .replace("@WIRE@", "\n".join(packed)))
+def android_metadata(group, fields, tag):
+    entries = []
+    for field in fields:
+        kind = "CHOICE" if field.choices else NUMERIC_TYPES.get(field.kind, "FILE")
+        entries.append(dict(name=field.name, type=kind, category=field.category, title=field.title,
+                            description=field.description, min=field.low, max=field.high, step=field.step,
+                            defaultValue=field.default, entries=field.labels, entryValues=field.choices,
+                            allowedPngSizes=field.png_sizes))
+    metadata = dict(group=group, fields=entries)
+    if tag is not None:
+        metadata["packetTag"] = tag
+    # Each group occupies one UTF-8-safe string in the native metadata array.
+    return json.dumps(json.dumps(metadata, separators=(",", ":"))) + ",\n"
 
 
 def binding_checks(fields):
@@ -302,21 +280,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source_file", type=Path, help="C++ source or header declaring the tunable group")
     parser.add_argument("output", type=Path)
-    formats = parser.add_mutually_exclusive_group()
-    formats.add_argument("--java-template", type=Path)
-    formats.add_argument("--post-reader", action="store_true")
+    parser.add_argument("--metadata", type=Path, help="Also emit the group's Android metadata array entry")
+    parser.add_argument("--post-reader", action="store_true")
+    parser.add_argument("-I", dest="include_dirs", action="append", default=[], help="C++ include directory")
     parser.add_argument("--clang", default="clang++")
     args = parser.parse_args()
-    discovered = discover(args.clang, args.source_file, allow_empty=args.post_reader)
+    discovered = discover(args.clang, args.source_file, args.include_dirs, allow_empty=args.post_reader)
     if discovered is None:
         write_output(args.output, "// No annotated fields.\n")
+        if args.metadata:
+            write_output(args.metadata, "")
         return
     group, java_name, fields = discovered
     wire = [(f.name, f.kind, f.low, f.high, f.default, f.choices) for f in fields]
     tag = int.from_bytes(hashlib.sha256(json.dumps(wire).encode()).digest()[:6], "big")
-    if args.java_template:
-        source = java_source(args.java_template, java_name, fields, tag)
-    elif args.post_reader:
+    if args.metadata:
+        write_output(args.metadata, android_metadata(java_name, fields, None if args.post_reader else tag))
+    if args.post_reader:
         source = post_reader(group, java_name, fields)
     else:
         source = cpp_source(group, fields, tag)

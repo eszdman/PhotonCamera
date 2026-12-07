@@ -4,12 +4,14 @@
 
 #pragma once
 #include "framework/CaptureTimings.hpp"
-#include "tuning/HalideMergeSampling.hpp"
+#include "Esd4dNodes.hpp"
 
 #include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
+
+namespace photon::gpu { class ComputeContext; }
 
 namespace photon::esd4d {
 
@@ -22,6 +24,8 @@ struct Geometry {
     std::int32_t shiftX, shiftY;
     std::int32_t kernelWidth, kernelHeight;
 };
+
+void checkMergeLimits(const gpu::ComputeContext&, const Geometry&, bool cfaCoverage);
 
 enum class MotionModel { tiles, gyro, flowNet };
 
@@ -40,14 +44,13 @@ struct Warp {
 
 // One burst. Both the reference and aligned inputs are in packed coordinates,
 // with dimensions rawHalf + shift. The KernelNet map stays fixed for the burst.
-class ComputeContext;
 struct Sensor;
 enum class SampleFormat;
 class RobustMerge {
   public:
     RobustMerge(Geometry geometry, const PackedQuads& reference, const PackedQuads& kernelMap,
                 bool residualRobustness = true);
-    RobustMerge(std::shared_ptr<ComputeContext>, Geometry, const PackedQuads& reference,
+    RobustMerge(std::shared_ptr<gpu::ComputeContext>, Geometry, const PackedQuads& reference,
                 const PackedQuads& kernelMap, bool residualRobustness, bool mappedBayerInput = false,
                 bool cfaCoverage = false);
     ~RobustMerge();

@@ -1,5 +1,4 @@
-#include "PostNodes.hpp"
-#include "SparseDenoise.hpp"
+#include "postpipeline/PostGraph.hpp"
 #include "net_down.hpp"
 #include "net_weights.hpp"
 #include "net_variance.hpp"
@@ -19,6 +18,10 @@
 
 namespace photon::post {
 namespace {
+class KernelNetworkDenoise final : public PostNode {
+    void run(PostState&) override;
+};
+
 using namespace shaders;
 
 Size halfSize(Size s) { return {(s.x+1)/2, (s.y+1)/2}; }
@@ -56,17 +59,13 @@ void KernelNetworkDenoise::run(PostState& s) {
     }
     const bool fresh = kernels.memory == s.inferredTexture.memory;
     const Size origin = fresh ? s.freshKernelOrigin : s.kernelOrigin;
-    const auto* support = s.denoiseSupport;
-    if (support && (support->frames < 2 || support->width < 1 || support->height < 1 ||
-                    support->effective.size() != size_t(support->width)*support->height)) support = nullptr;
+    const auto* support = s.validDenoiseSupport();
     const auto noise = support ? support->singleFrameNoise : mergedNoise;
     const auto host = kp::Memory::MemoryTypes::eHost;
     const Plane<Format::words> counts = support
         ? Plane<Format::words>{s.gpu.tensorT(support->effective, host), {support->width, support->height}}
         : Plane<Format::words>{s.gpu.tensorT(std::vector<float>{1.f}, host), {1,1}};
-    std::array<float,3> gains;
-    std::transform(s.settings.whitePoint.begin(), s.settings.whitePoint.end(), gains.begin(),
-                   [](float v) { return std::isfinite(v) && v > 0.f ? 1.f/v : 1.f; });
+    const auto gains = s.settings.sensorGains();
 
     const auto source = pyramid<4>(s, s.rgb);
     const Size grid = source[2].size;
@@ -118,7 +117,7 @@ void KernelNetworkDenoise::run(PostState& s) {
                     net_mixture::B(neighbors[1]),net_mixture::C(neighbors[2]),net_mixture::D(neighbors[3]),
                     net_mixture::Logits(hidden)).writeTo(net_mixture::Output(network));
     s.rgb = network;
-    if (support) sparseNlm(s,*support,gains,counts,2);
+    if (support) s.sparseNlm(*support, gains, counts, 2);
 
     const auto statistics = pyramid<3>(s,stats);
     // Reuse the input pyramid after the noise measurement.
@@ -145,4 +144,6 @@ void KernelNetworkDenoise::run(PostState& s) {
                        net_combine::Eighth(source[3]),net_combine::Counts(counts)).writeTo(net_combine::Output(neighbors[0]));
     s.rgb = neighbors[0];
 }
+
+PHOTON_NODE(KernelNetworkDenoise, ());
 } // namespace photon::post

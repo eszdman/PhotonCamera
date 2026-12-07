@@ -57,7 +57,11 @@ public class ImageFrame {
                       int cfa, boolean binned) {
         this.binned = binned;
         ByteBuffer direct;
-        if (binned) {
+        if (format == ImageFormat.RAW_SENSOR && row_stride != width * Short.BYTES) {
+            int height = capacity / row_stride;
+            direct = binned ? Allocator.allocateAndCopyCropBinning(width, height, in, row_stride, shift, cfa)
+                    : Allocator.allocateAndCopyCrop(width * Short.BYTES, height, in, row_stride, shift);
+        } else if (binned) {
             int height = capacity / row_stride;
             if (format == 0x25) {
                 direct = Allocator.allocateAndCopyConvertBinning(capacity, in, width, row_stride, shift, cfa);
@@ -206,59 +210,7 @@ public class ImageFrame {
     private ImageFrame() {
     }
 
-    /**
-     * Single-slot cache for the 10-bit unpack staging buffer. Every upload in
-     * a shot is same-sized and strictly serialized (each try-with-resources
-     * closes before the next opens, all on the GL thread), so one cached
-     * buffer removes ~20 malloc/munmap + page-fault cycles per shot with an
-     * identical peak: only one upload is ever in flight. The cache is
-     * released at phase end ({@link #releaseUploadStaging()}) so tracked
-     * memory returns to baseline outside the merge phase. Bytes produced are
-     * identical to a fresh allocation (same unpack into same size).
-     */
-    private static ByteBuffer sStagingCache = null;
-
-    private static synchronized ByteBuffer acquireUploadStaging(int bytes) {
-        if (sStagingCache != null) {
-            if (sStagingCache.capacity() == bytes) {
-                ByteBuffer buf = sStagingCache;
-                sStagingCache = null;
-                buf.clear();
-                return buf;
-            }
-            Allocator.free(sStagingCache);
-            sStagingCache = null;
-        }
-        return Allocator.allocate(bytes);
-    }
-
-    private static synchronized void cacheUploadStaging(ByteBuffer buf) {
-        if (buf == null) return;
-        if (sStagingCache == null) {
-            sStagingCache = buf;
-        } else {
-            // Concurrent or nested upload (not expected today): stay correct
-            // by freeing instead of caching a second buffer.
-            Allocator.free(buf);
-        }
-    }
-
-    /** Drops the cached staging buffer, if any. Idempotent. */
-    public static synchronized void releaseUploadStaging() {
-        if (sStagingCache != null) {
-            Allocator.free(sStagingCache);
-            sStagingCache = null;
-        }
-    }
-
-    /**
-     * Packs a burst frame at arrival (exact inverse of {@link #upload()}'s
-     * unpack; same guards and bit formula as HdrxProcessor's pack loop, which
-     * stays as the fallback for any unpacked leftovers). No-op unless the
-     * buffer is a tightly packed 16-bit frame and whiteLevel yields a valid
-     * sub-16-bit depth. Never throws and never corrupts: a failed pack keeps
-     * the 16-bit buffer untouched.
-     */
+    /** Pack tightly stored sensor pixels losslessly for native burst collection. */
     public static void packBurstAtArrival(ImageFrame frame, int whiteLevel, boolean verify) {
         if (frame == null || frame.buffer == null || frame.packedBits > 0) return;
         if (frame.buffer.capacity() != frame.width * frame.height * 2) return;
@@ -272,44 +224,6 @@ public class ImageFrame {
         Allocator.free(frame.buffer);
         frame.buffer = packed;
         frame.packedBits = packBits;
-    }
-
-    /**
-     * View of this frame's pixels for GL uploads. When the frame is packed,
-     * unpacks it into a tightly-packed 16-bit native buffer that the
-     * caller must release with {@link Upload#close()} (try-with-resources);
-     * unpacked frames return their own buffer and free nothing.
-     */
-    public Upload upload() {
-        if (packedBits <= 0) {
-            return new Upload(buffer, false);
-        }
-        int pixels = width * height;
-        ByteBuffer staging = acquireUploadStaging(pixels * 2);
-        if (staging == null) {
-            throw new IllegalStateException("Packed frame unpack allocation failed ("
-                    + pixels * 2 + " B)");
-        }
-        Allocator.unpack16(staging, buffer, pixels, packedBits);
-        return new Upload(staging, true);
-    }
-
-    /** Upload buffer plus ownership of a possible unpack staging copy. */
-    public static final class Upload implements AutoCloseable {
-        public final ByteBuffer buffer;
-        private final boolean temporary;
-
-        Upload(ByteBuffer buffer, boolean temporary) {
-            this.buffer = buffer;
-            this.temporary = temporary;
-        }
-
-        @Override
-        public void close() {
-            if (temporary && buffer != null) {
-                cacheUploadStaging(buffer);
-            }
-        }
     }
 
     public void close() {

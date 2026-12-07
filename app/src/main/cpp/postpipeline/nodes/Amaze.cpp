@@ -2,7 +2,7 @@
 // Created by eszdman on 21.11.2026.
 //
 
-#include "PostNodes.hpp"
+#include "postpipeline/PostGraph.hpp"
 #include "amaze_gradcd.hpp"
 #include "amaze_bound.hpp"
 #include "amaze_hvwt.hpp"
@@ -18,6 +18,12 @@
 #include <algorithm>
 
 namespace photon::post {
+namespace {
+class Amaze final : public PostNode {
+    void run(PostState&) override;
+};
+} // namespace
+
 void Amaze::run(PostState& state) {
     using namespace shaders;
     const Size window = amazeWindow(state.image, state.settings);
@@ -74,4 +80,6 @@ void Amaze::run(PostState& state) {
         }
     }
 }
+
+PHOTON_NODE(Amaze, ());
 } // namespace photon::post

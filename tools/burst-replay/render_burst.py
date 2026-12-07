@@ -11,7 +11,7 @@ import numpy as np
 import tifffile
 from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter, sobel
-from amaze_preview import demosaic, SHADERS
+from amaze_preview import demosaic, replay_binary
 
 
 def orient(a, orientation):
@@ -32,8 +32,7 @@ class Comparison:
         srgb2xyz=np.array([[.4124564,.3575761,.1804375],[.2126729,.7151522,.072175],[.0193339,.119192,.9503041]])
         m=xyz2cam@srgb2xyz;m/=m.sum(axis=1)[:,None];self.matrix=np.linalg.inv(m).astype('f4')
         # Invalidate caches when either the data, camera metadata or shader chain changes.
-        shader_bytes=b''.join(p.read_bytes() for p in sorted((SHADERS/'amaze').glob('*.glsl')))
-        shader_bytes+=(SHADERS/'utils/import_amaze.glsl').read_bytes()
+        shader_bytes=replay_binary().read_bytes()
         shader_bytes+=Path(__file__).with_name('amaze_preview.py').read_bytes()
         self.render_key=hashlib.sha256(shader_bytes+json.dumps(self.exif,sort_keys=True).encode()+Path(__file__).read_bytes()).hexdigest()
 
@@ -82,7 +81,7 @@ class Comparison:
         if rois:
             (self.output/(prefix+'-metrics.json')).write_text(json.dumps({
                 'reference':self.ref['name'],'display_ev':self.ev,'rois':rois,'metrics':metrics,
-                'method':'Photon production AMaZE on EGL; WB before demosaic; common camera matrix/sRGB transform; no sharpening, denoise or lens shading',
+                'method':'Photon production AMaZE on Vulkan; WB before demosaic; common camera matrix/sRGB transform; no sharpening, denoise or lens shading',
                 'limits':'Descriptive metrics without clean ground truth. Gradient includes noise and aliasing. Textured regions are not noise measurements.'},indent=2))
 
 

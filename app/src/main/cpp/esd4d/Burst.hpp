@@ -6,7 +6,7 @@
 #include "framework/CaptureTimings.hpp"
 #include "Bayer.hpp"
 #include "framework/DenoiseSupport.hpp"
-#include "tuning/Esd4dTunables.hpp"
+#include "Tunables.hpp"
 #include <functional>
 #include <filesystem>
 #include <optional>
@@ -39,6 +39,11 @@ struct NoiseCalibration {
     std::function<std::optional<NoiseModel>(NoiseModel, float confidence)> commit;
 };
 using MotionProvider = std::function<Warp(std::size_t, const BurstFrame&, const BurstFrame&)>;
+struct HotPixelStats {
+    std::size_t candidates = 0;
+    bool rejectedOverfull = false;
+    std::vector<int> correctedPerFrame;
+};
 struct BurstOptions {
     Sensor sensor{};
     Esd4dTunables tunables;
@@ -49,6 +54,11 @@ struct BurstOptions {
     // Optional external matcher (gyro, dense flow, or an existing atlas).
     // The callback receives normalized half-float Bayer pixels.
     MotionProvider motion;
+    // Optional synchronous replay probes. The field may be replaced before warp.
+    std::function<void(size_t, Warp&)> inspectMotion;
+    std::function<void(size_t, float, float, float, const uint32_t*, const uint32_t*, const uint32_t*)> inspectMerge;
+    HotPixelStats* hotPixelStats = nullptr;
+    float alignmentNoiseScale = 1;
     std::filesystem::path pipelineCacheDirectory;
     CaptureTimings* timings = nullptr;
     CaptureTimings* mergeGpuTimings = nullptr;
@@ -69,5 +79,5 @@ struct BurstResult {
 };
 BurstResult processBurst(const BurstOptions&, std::vector<BurstFrame> frames);
 BurstResult processBurst(const BurstOptions&, std::vector<BurstFrame> frames,
-                         std::shared_ptr<ComputeContext> context);
+                         std::shared_ptr<gpu::ComputeContext> context);
 } // namespace photon::esd4d

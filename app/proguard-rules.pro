@@ -49,10 +49,6 @@
 -keep class com.particlesdevs.photoncamera.settings.SettingsManagerExtensions { *; }
 -keep class com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableSeekBarPreference { *; }
 
-# Keep all postpipeline nodes with @Tunable fields for reflection
--keepclassmembers class com.particlesdevs.photoncamera.processing.opengl.postpipeline.** {
-    @com.particlesdevs.photoncamera.settings.annotations.Tunable <fields>;
-}
 -keep class org.chickenhook.restrictionbypass.*{
     public *;
 }

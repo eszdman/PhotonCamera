@@ -49,7 +49,7 @@ def compile_pass(source, root, interface, glsl, header, depfile, spv):
     declarations = ['#version 450', '#define PHOTON_AMAZE_VULKAN',
                     f'layout(local_size_x = {local_x}, local_size_y = {local_y}) in;',
                     interface.with_name('half_storage.glsl').read_text(), interface.read_text()]
-    cpp = ['#pragma once', '#include "framework/post/PostPass.hpp"', 'namespace photon::post::shaders {',
+    cpp = ['#pragma once', '#include "postpipeline/PostPass.hpp"', 'namespace photon::post::shaders {',
            f'struct {name} {{', f'    static constexpr char asset[] = "amaze_{name}";',
            f'    static constexpr unsigned localX = {local_x}, localY = {local_y};',
            '    static constexpr unsigned sampledMask = 0;', '    using Parameters = Tile;', '    static constexpr bool parameterBuffer = false;',

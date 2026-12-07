@@ -11,12 +11,10 @@ import androidx.annotation.Keep;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.GyroAlignment;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
-import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
-import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline;
+import com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
-import com.particlesdevs.photoncamera.settings.TunableInjector;
-import com.particlesdevs.photoncamera.settings.merge.ESD4D;
+import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter;
 import com.particlesdevs.photoncamera.util.Allocator;
 import com.particlesdevs.photoncamera.util.Log;
 import java.nio.ByteBuffer;
@@ -28,9 +26,6 @@ import java.util.ArrayList;
 final class KomputeBurst {
     private final ArrayList<ImageFrame> frames;
     private final Parameters params;
-    private final ESD4D tuning = new ESD4D();
-    private boolean useGyro;
-    private boolean consumed;
     ByteBuffer bayer;
     private ByteBuffer kernels;
     private Point kernelSize;
@@ -41,35 +36,34 @@ final class KomputeBurst {
         this.params = params;
     }
 
-    static KomputeBurst tryMerge(ArrayList<ImageFrame> frames, Parameters params) {
+    static KomputeBurst merge(ArrayList<ImageFrame> frames, Parameters params) {
+        return merge(frames, params, null);
+    }
+
+    static KomputeBurst merge(ArrayList<ImageFrame> frames, Parameters params, Object replayDiagnostics) {
         KomputeBurst shot = new KomputeBurst(frames, params);
         try {
-            if (!shot.run()) return null;
+            shot.run(replayDiagnostics);
             return shot;
-        } catch (RuntimeException | LinkageError e) {
-            if (shot.consumed) throw new IllegalStateException("Kompute burst failed after input transfer", e);
-            Log.w("HdrxProcessor", "Using GLES for this burst: " + e);
-            return null;
+        } catch (LinkageError e) {
+            throw new IllegalStateException("Native ESD4D is unavailable", e);
         } finally {
-            if (shot.consumed) for (ImageFrame frame : frames) if (frame.buffer != null) frame.close();
+            for (ImageFrame frame : frames) if (frame.buffer != null) frame.close();
         }
     }
 
-    private boolean run() {
+    private void run(Object replayDiagnostics) {
         long prepareStart = android.os.SystemClock.elapsedRealtimeNanos();
-        TunableInjector.inject(tuning);
-        if (!tuning.supportsKomputeMerge()) return false;
-        useGyro = tuning.gyroOnly || (tuning.gyroPrealignment && "halide".equals(tuning.alignerSelect));
         int pixels = Math.multiplyExact(params.rawSize.x, params.rawSize.y);
         for (ImageFrame f : frames) {
             if (f.width != params.rawSize.x || f.height != params.rawSize.y || f.buffer == null ||
                     !f.buffer.isDirect() || f.packedBits < 0 || f.packedBits > 16 ||
                     (f.packedBits == 0 && f.buffer.capacity() != 2L * pixels) ||
                     (f.packedBits != 0 && (f.fp16 || f.buffer.capacity() < (pixels * (long)f.packedBits + 7) / 8)))
-                return false;
+                throw new IllegalArgumentException("Invalid RAW buffer for frame " + f.number);
         }
         System.loadLibrary("ncnnMl");
-        if (tuning.enableAdaptiveNoise) ImageNoiseEstimator.ensureLoaded();
+        double[] tuning = TunableSettingsAdapter.mergePacket(PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll());
         double s = 0, o = 0;
         for (Pair<Double,Double> n : params.noiseModeler.baseModel) { s += n.first; o += n.second; }
         boolean success = false;
@@ -77,12 +71,11 @@ final class KomputeBurst {
             long prepareNs = android.os.SystemClock.elapsedRealtimeNanos() - prepareStart;
             String nativeStages = mergeWithTunables(params.rawSize.x, params.rawSize.y, params.cfaPattern, params.whiteLevel, params.blackLevel,
                     s/3, o/3, params.binned,
-                    (float)PhotonCamera.getSettings().mergeStrength, tuning.pack(),
-                    PhotonCamera.getAppContext().getCacheDir().getAbsolutePath(), PhotonCamera.getAppContext().getAssets());
+                    (float)PhotonCamera.getSettings().mergeStrength, tuning,
+                    PhotonCamera.getAppContext().getCacheDir().getAbsolutePath(), PhotonCamera.getAppContext().getAssets(), replayDiagnostics);
             params.mergeStages = String.format(java.util.Locale.US, " javaSetup=%.1f", prepareNs / 1e6) + nativeStages;
             Log.d("CaptureTiming", "Vulkan merge wall ms (" + frames.size() + " frames)" + params.mergeStages);
             success = true;
-            return true;
         } finally {
             if (!success) {
                 if (bayer != null) Allocator.free(bayer);
@@ -92,18 +85,17 @@ final class KomputeBurst {
     }
 
     private native String mergeWithTunables(int w, int h, int cfa, int white, float[] black, double s, double o,
-            boolean binned, float strength, double[] tunables, String cache, AssetManager assets);
+            boolean binned, float strength, double[] tunables, String cache, AssetManager assets, Object replayDiagnostics);
     private static native void add(long burst, ByteBuffer raw, int bits, boolean fp16, float exposure,
             int iso, int x, int y, boolean binned, float[] homography);
 
-    private void collect(long burst) {
+    private void collect(long burst, boolean useGyro) {
         ImageFrame ref = frames.get(0);
         for (ImageFrame frame : frames) {
             float[] h = useGyro && frame != ref ? GyroAlignment.between(ref, frame, params) : null;
             add(burst, frame.buffer, frame.packedBits, frame.fp16, frame.pair.layerMpy,
                     frame.pair.iso, frame.cropOriginX, frame.cropOriginY, frame.binned,
                     h == null ? null : GyroAlignment.columnMajor(h));
-            consumed = true;
             frame.close();
         }
     }

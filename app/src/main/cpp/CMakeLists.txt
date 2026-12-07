@@ -114,9 +114,6 @@ if(EXISTS "${NCNN_LIB_DIR}/libncnn.a")
 
     add_library(ncnnMl SHARED
         ${SRC_DIR}/ncnnMl.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/flownetupsample.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/flownetcorrlookup.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/flownetcorrfused.cpp
         ${VULKAN_LAYER_SRCS}
     )
 
@@ -316,35 +313,17 @@ if (${ANDROID_ABI} STREQUAL "arm64-v8a"
             dl)
 endif()
 
-option(PHOTON_BUILD_ESD4D "Build the experimental Kompute burst merge library" OFF)
-if(EXISTS "${NCNN_LIB_DIR}/libncnn.a" OR PHOTON_BUILD_ESD4D)
-    # The original ncnn JNI sources are built without exceptions. Keep the
-    # estimator's error boundary in its own translation units.
-    add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)
-    target_compile_features(image_noise_jni PRIVATE cxx_std_17)
-    target_link_libraries(ncnnMl PRIVATE image_noise_jni)
-    if(NOT PHOTON_BUILD_ESD4D)
-        target_sources(image_noise_jni PRIVATE noise/NoiseNetwork.cpp)
-        target_include_directories(image_noise_jni PRIVATE "${NCNN_INC_DIR}")
-        target_compile_options(image_noise_jni PRIVATE -fno-rtti)
-    endif()
-else()
-    # Optional no-ncnn builds report zero coverage and keep the sensor/store fallback.
-    file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/ncnnMl_stub.cpp" [=[
-extern "C" JNIEXPORT void JNICALL
-Java_com_particlesdevs_photoncamera_processing_ml_ImageNoiseEstimator_loadModel(JNIEnv*, jclass, jobject) {}
-extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_particlesdevs_photoncamera_processing_ml_ImageNoiseEstimator_predictNative(
-    JNIEnv* env, jclass, jobject, jint, jint, jint, jfloat) { return env->NewFloatArray(4); }
-]=])
+set(ESD4D_FLOWNET ON)
+add_subdirectory(esd4d)
+# Keep exceptions enabled in the JNI wrappers. All captures use native post rendering.
+add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)
+target_compile_features(image_noise_jni PRIVATE cxx_std_17)
+add_library(esd4d_jni OBJECT android/tunableMetadata.cpp android/esd4dStartup.cpp android/postCapture.cpp
+        android/NativeJpeg.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp)
+set_property(SOURCE android/UnlimitedRaw.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+if(TARGET burstreplay)
+    target_compile_definitions(esd4d_jni PRIVATE PHOTON_BURST_REPLAY)
+    target_include_directories(esd4d_jni PRIVATE ../../androidTest/cpp)
 endif()
-if(PHOTON_BUILD_ESD4D)
-    add_subdirectory(esd4d)
-    # Keep exception handling enabled in the Kompute JNI wrappers while linking
-    # them into the same shared library as the ncnn inference wrappers.
-    add_library(esd4d_jni OBJECT framework/android/esd4dStartup.cpp framework/android/esd4dCapture.cpp
-            framework/android/postCapture.cpp
-            framework/android/NativeJpeg.cpp)
-    target_link_libraries(esd4d_jni PUBLIC photon_esd4d)
-    target_link_libraries(ncnnMl PRIVATE esd4d_jni allocator jnigraphics dl)
-endif()
+target_link_libraries(esd4d_jni PUBLIC photon_esd4d)
+target_link_libraries(ncnnMl PRIVATE image_noise_jni esd4d_jni allocator jnigraphics dl)

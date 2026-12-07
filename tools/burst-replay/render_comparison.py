@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import tifffile
 from PIL import Image, ImageDraw
-from amaze_preview import demosaic
+from amaze_preview import demosaic, replay_binary
 
 ROOT=Path(__file__).resolve().parent
 OUT=ROOT/'outputs'
@@ -15,9 +15,11 @@ EXIF=json.loads((INPUT/'manifest.json').read_text())['frames'][0]['exif']
 def camera_rgb(name):
     cache=OUT/(name+'-amaze-camera-rgb.npy')
     rawfile=OUT/(name+'.u16')
-    if cache.exists() and (not rawfile.exists() or cache.stat().st_mtime>rawfile.stat().st_mtime): return np.load(cache,mmap_mode='r')
     if name.startswith('jamy'):
         return np.load(OUT/('jamy-native' if name=='jamy' else name)/'linear-camera-rgb.npy',mmap_mode='r')
+    renderer_time = max(replay_binary().stat().st_mtime, Path(__file__).with_name('amaze_preview.py').stat().st_mtime)
+    if cache.exists() and cache.stat().st_mtime > max(renderer_time, rawfile.stat().st_mtime if rawfile.exists() else 0):
+        return np.load(cache,mmap_mode='r')
     if name=='single': raw=(tifffile.imread(INPUT/'IMG_20261112_112734_f00.dng').astype('f4')-64)/959
     elif name=='captured': raw=tifffile.imread(INPUT/'IMG_20261112_112734.dng').astype('f4')/65535
     else: raw=np.fromfile(OUT/(name+'.u16'),'<u2').reshape(3072,4096).astype('f4')/65535

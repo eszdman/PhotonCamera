@@ -2,7 +2,7 @@
 // Created by eszdman on 19.11.2026.
 //
 
-#include "FlowNet.hpp"
+#include "Alignment.hpp"
 #include "halfConvert.h"
 #include "flownetcorrfused.h"
 #include "flownetcorrlookup.h"
@@ -27,7 +27,7 @@ ncnn::Mat flowInput(const Sensor& sensor, const BurstFrame& frame, float exposur
         float q[] = {halfValue(frame.pixels[i]), halfValue(frame.pixels[i + 1]),
                      halfValue(frame.pixels[i + sensor.width]),
                      halfValue(frame.pixels[i + sensor.width + 1])};
-        // Keep optical/flowRGB's trained channel order for each CFA.
+        // Keep the channel order used to train FlowNet for each CFA.
         switch (sensor.cfa) {
         case 0:
             return std::array<float, 3>{q[3], q[1], q[0]};
@@ -53,12 +53,9 @@ ncnn::Mat flowInput(const Sensor& sensor, const BurstFrame& frame, float exposur
         }
     return input;
 }
-} // namespace
-MotionProvider makeFlowNetMotion(Sensor sensor, const std::string& params, const std::string& weights,
-                                 int threads) {
-    geometryFor(sensor);
-    if (sensor.width < 4 || sensor.height < 4 || sensor.cfa < 0 || sensor.cfa > 3 || threads < 1)
-        throw std::invalid_argument("Invalid FlowNet geometry or thread count");
+template<class LoadModel>
+std::shared_ptr<ncnn::Net> loadFlowNet(int threads, LoadModel load) {
+    if (threads < 1) throw std::invalid_argument("Invalid FlowNet thread count");
     auto net = std::make_shared<ncnn::Net>();
     net->opt.num_threads = threads;
     net->opt.use_fp16_storage = false;
@@ -68,8 +65,15 @@ MotionProvider makeFlowNetMotion(Sensor sensor, const std::string& params, const
     net->register_custom_layer("FlownetUpsample", create<ncnn::FlownetUpsample>);
     net->register_custom_layer("FlownetCorrLookup", create<ncnn::FlownetCorrLookup>);
     net->register_custom_layer("FlownetCorrFused", create<ncnn::FlownetCorrFused>);
-    if (net->load_param(params.c_str()) || net->load_model(weights.c_str()))
+    if (load(*net))
         throw std::runtime_error("Could not load the FlowNet ncnn model");
+    return net;
+}
+
+MotionProvider flowNetMotion(Sensor sensor, const std::shared_ptr<ncnn::Net>& net) {
+    geometryFor(sensor);
+    if (sensor.width < 4 || sensor.height < 4 || sensor.cfa < 0 || sensor.cfa > 3)
+        throw std::invalid_argument("Invalid FlowNet geometry");
     return [net, sensor](std::size_t, const BurstFrame& ref, const BurstFrame& alt) {
         const auto count = std::size_t(sensor.width) * sensor.height;
         if (ref.pixels.size() != count || alt.pixels.size() != count ||
@@ -96,4 +100,23 @@ MotionProvider makeFlowNetMotion(Sensor sensor, const std::string& params, const
         return warp;
     };
 }
+} // namespace
+
+MotionProvider makeFlowNetMotion(Sensor sensor, const std::string& params, const std::string& weights,
+                                 int threads) {
+    return flowNetMotion(sensor, loadFlowNet(threads, [&](ncnn::Net& net) {
+        return net.load_param(params.c_str()) || net.load_model(weights.c_str());
+    }));
+}
+
+#ifdef __ANDROID__
+MotionProvider makeFlowNetMotion(Sensor sensor, AAssetManager* assets) {
+    if (!assets) throw std::invalid_argument("Missing FlowNet model assets");
+    static const auto model = loadFlowNet(4, [assets](ncnn::Net& net) {
+        return net.load_param(assets, "models/flownet_flat.ncnn.param") ||
+               net.load_model(assets, "models/flownet_flat.ncnn.bin");
+    });
+    return flowNetMotion(sensor, model);
+}
+#endif
 } // namespace photon::esd4d

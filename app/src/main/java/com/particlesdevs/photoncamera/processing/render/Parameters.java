@@ -119,8 +119,6 @@ public class Parameters {
     public String mergeStages = "", postStages = "", postGpuStages = "", postPhases = "";
     public long mergeTimeNs;
     public long postProcessingTimeNs;
-    /** Highest VramStage (live+renderbuffer) sample this shot, MB. 0 = not measured. */
-    public long peakVramMB = 0;
     /** Highest MemStage entry this shot, MB. 0 = not measured. */
     public long peakMemoryMB = 0;
 
@@ -790,8 +788,7 @@ public class Parameters {
                 "\n FocalL=" + FltFormat(focalLength) +
                 "\n " + timings +
                 (PhotonCamera.DEBUG
-                        ? "\n PeakVram=" + peakVramMB + "MB"
-                        + "\n PeakMemory=" + peakMemoryMB + "MB"
+                        ? "\n PeakMemory=" + peakMemoryMB + "MB"
                         : "") +
                 "\n Version=" + PhotonCamera.getVersion();
     }

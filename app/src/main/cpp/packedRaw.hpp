@@ -10,6 +10,15 @@
 #endif
 
 namespace photon {
+// Android RAW10 stores four high bytes followed by the four pairs of low bits.
+inline void decodeCameraRaw10Row(const uint8_t* row_start, uint16_t* dst, int width) {
+    for (int px = 0; px < width; px += 4, row_start += 5) {
+        const uint8_t low = row_start[4];
+        for (int i = 0; i < 4; ++i)
+            dst[px + i] = (uint16_t(row_start[i]) << 2) | ((low >> (2 * i)) & 3);
+    }
+}
+
 // Scalar bitstream decode (reference implementation; also the tail handler
 // and the fallback for bit depths without a fast path).
 inline void unpackScalar(const uint8_t *packed, int64_t startByte, uint16_t *out,

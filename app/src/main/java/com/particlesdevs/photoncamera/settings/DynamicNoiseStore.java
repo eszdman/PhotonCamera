@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.annotations.SerializedName;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.settings.annotations.TunableAction;
 import com.particlesdevs.photoncamera.util.Log;
 
 import java.io.File;
@@ -68,6 +69,15 @@ public class DynamicNoiseStore {
     // Explicit storage root keeps persistence tests independent of Android.
     DynamicNoiseStore(File storageDirectory) {
         this.storageDirectory = storageDirectory;
+    }
+
+    @TunableAction(title = "Reset adaptive noise model", category = "Merge",
+            description = "Clear learned noise estimates for all cameras, including binned captures",
+            confirmation = "Clear learned noise models for all cameras and resolutions? New photos will rebuild the calibration.",
+            successMessage = "Adaptive noise models reset",
+            failureMessage = "Could not reset adaptive noise models")
+    public static void resetAdaptiveNoiseModel() throws IOException {
+        dynamicNoiseStore.resetAll();
     }
 
     /**

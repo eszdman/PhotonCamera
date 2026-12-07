@@ -4,9 +4,9 @@
 
 #include "Burst.hpp"
 #include "Tunables.hpp"
-#include "framework/esd4d/PipelineCache.hpp"
+#include "shaders/PreparePipelines.hpp"
 #ifdef ESD4D_HAS_FLOWNET
-#include "FlowNet.hpp"
+#include "Alignment.hpp"
 #endif
 #include <filesystem>
 #include <fstream>
@@ -17,7 +17,7 @@
 // Plain text manifest + raw binary planes; independent of camera SDKs.
 int main(int argc, char** argv) try {
     if (argc == 3 && std::string(argv[1]) == "--prepare-pipelines") {
-        auto count = photon::esd4d::preparePipelines(argv[2]);
+        auto count = photon::preparePipelines(argv[2]);
         std::cout << "Prepared " << count << " pipelines\n";
         return 0;
     }

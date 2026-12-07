@@ -26,7 +26,7 @@ int main(int argc, char** argv) try {
     if (argc < 7)
         throw std::invalid_argument(
             "post_replay sdr|gainmap WIDTH HEIGHT TILE merged.f16 out.rgba8 [noiseS noiseO] [--tone "
-            "curve|sky|new|off] [--rotation degrees] [--matrix csv] [--pipeline-cache dir]\n"
+            "curve|new|off] [--rotation degrees] [--matrix csv] [--pipeline-cache dir]\n"
             "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]");
     const std::string mode = argv[1];
     Size size{std::stoi(argv[2]), std::stoi(argv[3])};
@@ -71,7 +71,7 @@ int main(int argc, char** argv) try {
         } else
             throw std::invalid_argument("Unknown option: " + option);
     }
-    settings.loadTunables(preferences, 3, 1);
+    settings.loadTunables(preferences);
     std::vector<uint32_t> pixels;
     if (mode == "sdr" || mode == "gainmap") {
         // Deterministic camera parameters shared with PostPipelineReplayTest.
@@ -81,7 +81,7 @@ int main(int argc, char** argv) try {
         auto input = readImage<uint16_t>(argv[5], count);
         using Clock = std::chrono::steady_clock;
         const auto start = Clock::now();
-        photon::esd4d::ComputeContext context(pipelineCache);
+        photon::gpu::ComputeContext context(pipelineCache);
         const auto ready = Clock::now();
         auto base = renderPostPipeline(context, size, input, settings,
                                        mode == "gainmap" ? &gain : nullptr);
@@ -92,17 +92,18 @@ int main(int argc, char** argv) try {
                   << " post_total_ms=" << Milliseconds(done - start).count() << '\n';
         pixels = mode == "gainmap" ? std::move(gain.pixels) : std::move(base.pixels);
     } else {
-        linear.blackLevels.enable = false;
+        auto checkpoint = settings.linearSettings();
+        checkpoint.blackLevels.enable = false;
         if (mode == "mono")
-            linear.demosaicing = Demosaicing::monochrome;
+            checkpoint.demosaicing = Demosaicing::monochrome;
         else if (mode == "quad")
-            linear.demosaicing = Demosaicing::quad;
+            checkpoint.demosaicing = Demosaicing::quad;
         else if (mode == "legacy")
-            linear.demosaicing = Demosaicing::legacy;
+            checkpoint.demosaicing = Demosaicing::legacy;
         else if (mode != "amaze")
             throw std::invalid_argument("Unknown mode: " + mode);
-        photon::esd4d::ComputeContext context(pipelineCache);
-        pixels = renderLinear(context, size, readImage<float>(argv[5], count), linear);
+        photon::gpu::ComputeContext context(pipelineCache);
+        pixels = renderLinear(context, size, readImage<float>(argv[5], count), checkpoint);
     }
     std::ofstream out(argv[6], std::ios::binary);
     out.write(reinterpret_cast<const char*>(pixels.data()), pixels.size() * sizeof(uint32_t));

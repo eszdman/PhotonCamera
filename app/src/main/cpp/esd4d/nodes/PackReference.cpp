@@ -7,6 +7,11 @@
 #include <cmath>
 
 namespace photon::esd4d {
+namespace {
+class PackReference final : public BurstNode {
+    void run(BurstState&) override;
+};
+} // namespace
 
 void PackReference::run(BurstState& state) {
     const auto& frame = state.frames.front();
@@ -33,4 +38,5 @@ void refreshRepairedReference(PackedReference& reference, const Sensor& sensor, 
     }
 }
 
+PHOTON_NODE(PackReference, ());
 } // namespace photon::esd4d

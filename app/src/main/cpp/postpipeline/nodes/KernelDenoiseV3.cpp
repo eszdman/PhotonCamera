@@ -26,10 +26,7 @@ struct KernelDenoiseV3 {
 #endif
 
 #ifndef PHOTON_DISCOVER_TUNABLES
-#include "framework/post/PostState.hpp"
-#include "SparseDenoise.hpp"
-#include "kernel_sparse_nlm.hpp"
-#include "kernel_sparse_scatter.hpp"
+#include "postpipeline/PostGraph.hpp"
 #include "kernel_pyramid_quarter.hpp"
 #include "kernel_pyramid_context.hpp"
 #include "kernel_pyramid_predict.hpp"
@@ -38,80 +35,11 @@ struct KernelDenoiseV3 {
 #include "kernel_pyramid_restore.hpp"
 #include <algorithm>
 #include <array>
-#include <cmath>
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
 
 namespace photon::post {
-namespace {
-// A deficient quad can affect output pixels four positions away after feathering.
-// Build a compact tile list before dispatch; atlas coordinates are independent of CFA phase.
-std::vector<Size> sparseTiles(const DenoiseSupport& info, Size image, Size shift) {
-    const int nx = (image.x + 15) / 16, ny = (image.y + 15) / 16;
-    std::vector<uint8_t> active(size_t(nx) * ny);
-    const float cutoff = .70f * info.frames;
-    for (int y = 0; y < info.height; ++y) {
-        const float* row = info.effective.data() + size_t(y) * info.width;
-        for (int x = 0; x < info.width; ++x) {
-            if (row[x] >= cutoff) continue;
-            int px = 2*x - shift.x, py = 2*y - shift.y;
-            // The shader clamps its support fetches at the raw boundary.
-            int left = x == 0 ? 0 : std::max(0, px - 4);
-            int right = x + 1 == info.width ? image.x - 1 : std::min(image.x - 1, px + 5);
-            int top = y == 0 ? 0 : std::max(0, py - 4);
-            int bottom = y + 1 == info.height ? image.y - 1 : std::min(image.y - 1, py + 5);
-            if (left > right || top > bottom) continue;
-            for (int j = top/16; j <= bottom/16; ++j)
-                for (int i = left/16; i <= right/16; ++i) active[size_t(j)*nx+i] = 1;
-        }
-    }
-    std::vector<Size> tiles;
-    for (int j=0; j<ny; ++j)
-        for (int i=0; i<nx; ++i)
-            if (active[size_t(j)*nx+i]) tiles.push_back({16*i,16*j});
-    return tiles;
-}
-
-} // namespace
-
-void sparseNlm(PostState &s, const DenoiseSupport &info, const std::array<float, 3> &gains,
-               Plane<Format::words> effective, int iterations) {
-    using namespace shaders;
-    const auto shift = s.kernelOrigin;
-    auto tiles = sparseTiles(info, s.image, shift);
-    if (tiles.empty()) return;
-    if (!effective.memory) {
-        effective = {s.gpu.tensorT(info.effective, kp::Memory::MemoryTypes::eHost), {info.width, info.height}};
-    }
-    const int cols = std::min(int(tiles.size()), (s.image.x + 15) / 16);
-    const Size atlasSize{cols * 16, 16 * ((int(tiles.size()) + cols - 1) / cols)};
-    const Size dispatch{atlasSize.x, atlasSize.y / 2};
-    const auto atlas = s.rgba(atlasSize);
-    auto origins = s.gpu.tensor(tiles.data(), tiles.size(), sizeof(Size), kp::Memory::DataTypes::eCustom,
-                                kp::Memory::MemoryTypes::eHost);
-    const Plane<Format::words> list{origins, {int(tiles.size()), 1}};
-    for (int pass = 0; pass < iterations; ++pass) {
-        auto filter = s.passes.useProgram<kernel_sparse_nlm>(dispatch);
-        filter.setVar(kernel_sparse_nlm::Shift, shift);
-        filter.setVar(kernel_sparse_nlm::SupportSize, {info.width, info.height});
-        filter.setVar(kernel_sparse_nlm::Frames, float(info.frames));
-        filter.setVar(kernel_sparse_nlm::Gain, gains);
-        filter.setVar(kernel_sparse_nlm::NoiseModel, info.singleFrameNoise);
-        filter.setVar(kernel_sparse_nlm::TileCount, int(tiles.size()));
-        filter.setVar(kernel_sparse_nlm::Columns, cols);
-        filter.bindInputs(kernel_sparse_nlm::Base(s.rgb), kernel_sparse_nlm::Counts(effective),
-                          kernel_sparse_nlm::Tiles(list)).writeTo(kernel_sparse_nlm::Output(atlas));
-        // All neighborhoods were read before this scatter; adjacent tiles cannot race.
-        auto scatter = s.passes.useProgram<kernel_sparse_scatter>(dispatch);
-        scatter.setVar(kernel_sparse_scatter::TileCount, int(tiles.size()));
-        scatter.setVar(kernel_sparse_scatter::Columns, cols);
-        scatter.setVar(kernel_sparse_scatter::FullSize, s.image);
-        scatter.bindInputs(kernel_sparse_scatter::Atlas(atlas), kernel_sparse_scatter::Tiles(list))
-               .writeTo(kernel_sparse_scatter::Output(s.rgb));
-    }
-}
-
 void KernelDenoiseV3::run(PostState &s) const {
     const std::array<float, 2> noise{s.settings.noiseS, s.settings.noiseO};
     if (noise[0] == 0 && noise[1] == 0) return;
@@ -129,9 +57,7 @@ void KernelDenoiseV3::run(PostState &s) const {
     const bool fresh = map.memory == s.inferredTexture.memory;
     const Size origin = fresh ? s.freshKernelOrigin : s.kernelOrigin;
     const Size grid{(s.image.x + 3) / 4, (s.image.y + 3) / 4};
-    std::array<float, 3> gains{};
-    std::transform(s.settings.whitePoint.begin(), s.settings.whitePoint.end(), gains.begin(),
-                   [](float v) { return std::isfinite(v) && v > 0.f ? 1.f / v : 1.f; });
+    const auto gains = s.settings.sensorGains();
 
     const auto quarter = s.rgba(grid);
     s.passes.useProgram<kernel_pyramid_quarter>()
@@ -190,11 +116,10 @@ void KernelDenoiseV3::run(PostState &s) const {
         base = restored;
     }
     s.rgb = base;
-    const auto *support = revised ? s.denoiseSupport : nullptr;
-    if (support && (support->frames < 2 || support->width < 1 || support->height < 1 ||
-                    support->effective.size() != size_t(support->width) * support->height))
-        support = nullptr;
-    if (support) sparseNlm(s, *support, gains, {}, 1);
+    if (revised) {
+        if (const auto* support = s.validDenoiseSupport()) s.sparseNlm(*support, gains, {}, 1);
+    }
 }
+PHOTON_NODE(KernelDenoiseV3, (const KernelDenoiseV3&));
 } // namespace photon::post
 #endif

@@ -1,69 +1,64 @@
 #ifndef PHOTON_ESD4D_MERGEFRAMES_NODE
 #define PHOTON_ESD4D_MERGEFRAMES_NODE
 
-#include "esd4d/nodes/BurstNode.hpp"
-#include "esd4d/tuning/HalideMergeSampling.hpp"
 #include "framework/tuning/Annotations.hpp"
 
 namespace photon::esd4d {
+
+enum class HalideMergeSampling {
+    cubic TUNABLE_LABEL("CFA cubic (sharp subpixel)"),
+    bilinear TUNABLE_LABEL("CFA bilinear (subpixel)"),
+    lanczos2 TUNABLE_LABEL("CFA Lanczos-2"),
+    nearest TUNABLE_LABEL("Texel nearest (rounded)"),
+    texel TUNABLE_LABEL("Texel legacy (floor)"),
+};
 
 enum class MergeType {
     current TUNABLE_LABEL("Current"),
     cfaCoverage TUNABLE_LABEL("CFA coverage"),
 };
 
-class MergeFrames final : public BurstNode {
-  public:
-    struct Settings {
-        TUNABLE_OPTION("Alignment", "Halide merge sampling",
-                "Without gyro: cubic and Lanczos preserve fine detail; bilinear smooths more. Interpolated "
-                "greens share their physical quincunx lattice while retaining distinct CFA positions. "
-                "Residual fusion uses the matching sampling model")
-        HalideMergeSampling halideMergeSampling = HalideMergeSampling::lanczos2;
+struct MergeFramesSettings {
+    TUNABLE_OPTION("Alignment", "Halide merge sampling",
+            "Without gyro: cubic and Lanczos preserve fine detail; bilinear smooths more. Interpolated "
+            "greens share their physical quincunx lattice while retaining distinct CFA positions. "
+            "Residual fusion uses the matching sampling model")
+    HalideMergeSampling halideMergeSampling = HalideMergeSampling::lanczos2;
 
-        TUNABLE_OPTION("Alignment", "Halide interpolate motion",
-                "Experimental: interpolate vectors at their patch centers and sample the CFA once, instead of "
-                "blending four warped samples")
-        bool halideInterpolateMotion = false;
+    TUNABLE_OPTION("Alignment", "Halide interpolate motion",
+            "Experimental: interpolate vectors at their patch centers and sample the CFA once, instead of "
+            "blending four warped samples")
+    bool halideInterpolateMotion = false;
 
-        TUNABLE("Merge", "CFA residual fusion",
-                "Experimental Halide merge without gyro: 0 keeps the selected sampler; 0.5 tests regularized "
-                "CFA residual reconstruction at 1x. Uses one interpolated motion vector and retains robust "
-                "merge rejection. Higher values can amplify noise and ringing",
-                0, 1, 0.05)
-        float cfaResidualFusion = 0.0f;
+    TUNABLE("Merge", "CFA residual fusion",
+            "Experimental Halide merge without gyro: 0 keeps the selected sampler; 0.5 tests regularized "
+            "CFA residual reconstruction at 1x. Uses one interpolated motion vector and retains robust "
+            "merge rejection. Higher values can amplify noise and ringing",
+            0, 1, 0.05)
+    float cfaResidualFusion = 0.0f;
 
-        TUNABLE_OPTION("Merge", "Merge type",
-                "Vulkan burst merge. Current uses the configured sampler and robustness settings. "
-                "CFA coverage gathers same-color Bayer samples and weights each frame by coverage and robust agreement")
-        MergeType mergeType = MergeType::current;
+    TUNABLE_OPTION("Merge", "Merge type",
+            "Vulkan burst merge. Current uses the configured sampler and robustness settings. "
+            "CFA coverage gathers same-color Bayer samples and weights each frame by coverage and robust agreement")
+    MergeType mergeType = MergeType::current;
 
-        TUNABLE_OPTION("Merge", "CFA residual robustness",
-                "Track locally accepted frame weights to reduce unmerged blotches, independently of CFA "
-                "residual fusion strength. Off restores the original robustness for comparison")
-        bool cfaResidualRobustness = true;
+    TUNABLE_OPTION("Merge", "CFA residual robustness",
+            "Track locally accepted frame weights to reduce unmerged blotches, independently of CFA "
+            "residual fusion strength. Off restores the original robustness for comparison")
+    bool cfaResidualRobustness = true;
 
-        TUNABLE_OPTION("Merge", "Export denoiser support", "Retain effective sample counts for sparse kernelDenoise v3 on equal-exposure robust Bayer bursts")
-        bool exportDenoiseSupport = true;
+    TUNABLE_OPTION("Merge", "Export denoiser support", "Retain effective sample counts for sparse kernelDenoise v3 on equal-exposure robust Bayer bursts")
+    bool exportDenoiseSupport = true;
 
-        TUNABLE_OPTION("Merge", "Mapped Vulkan Bayer input",
-                "Let integrated Vulkan GPUs read each alternate Bayer frame directly from its mapped buffer. "
-                "Disable to compare with staged uploads")
-        bool mappedBayerInput = false;
+    TUNABLE_OPTION("Merge", "Mapped Vulkan Bayer input",
+            "Let integrated Vulkan GPUs read each alternate Bayer frame directly from its mapped buffer. "
+            "Disable to compare with staged uploads")
+    bool mappedBayerInput = false;
 
-        TUNABLE_OPTION("Merge", "GPU sync profiling",
-                "Drain the GPU queue after every merge-loop stage so Stage[merge:*] logs measure true "
-                "per-stage time (submit + GPU execution) instead of submit-only. Measurement only: serializes "
-                "the pipeline and inflates the shot time")
-        bool profileGpuSync = false;
-
-        TUNABLE("Merge", "Network merge noise multiplier",
-                "Scales the noise model fed to the kernel network",
-                0.1, 20.0, 0.05)
-        float noiseMpy = 1.0f;
-    };
-
-    void run(BurstState&) override;
+    TUNABLE("Merge", "Network merge noise multiplier",
+            "Scales the noise model fed to the kernel network",
+            0.1, 20.0, 0.05)
+    float noiseMpy = 1.0f;
 };
 
 } // namespace photon::esd4d
@@ -73,18 +68,21 @@ class MergeFrames final : public BurstNode {
 #include "BurstPipeline.hpp"
 #include "EsdShaders.hpp"
 #include "KernelMap.hpp"
-#include "framework/esd4d/MergeQueue.hpp"
+#include "esd4d/MergeQueue.hpp"
 #include <algorithm>
 #include <cmath>
 #include <utility>
 
 namespace photon::esd4d {
-
 namespace {
+class MergeFrames final : public BurstNode {
+    void run(BurstState&) override;
+};
+
 using WarpShader = shaders::warp;
 using CombineShader = shaders::combine;
 
-ShaderAsset<shaders::warp> warpShader(const Warp& warp, bool cfaCoverage) {
+gpu::ShaderAsset<shaders::warp> warpShader(const Warp& warp, bool cfaCoverage) {
     using namespace assets;
     if (warp.motionModel == MotionModel::flowNet) return cfaCoverage ? warp_coverage_flow : warp_flow;
     if (warp.motionModel == MotionModel::gyro) return cfaCoverage ? warp_coverage_gyro : warp_gyro;
@@ -104,7 +102,7 @@ ShaderAsset<shaders::warp> warpShader(const Warp& warp, bool cfaCoverage) {
     throw std::invalid_argument("Unknown CFA sampler");
 }
 
-ShaderAsset<CombineShader> combineShader(CombineMode mode) {
+gpu::ShaderAsset<CombineShader> combineShader(CombineMode mode) {
     // CFA coverage uses combine_pooled.comp with CFA_COVERAGE enabled.
     if (mode == CombineMode::coverage) return assets::combine_coverage;
     if (mode == CombineMode::scheduled) return assets::combine_scheduled;
@@ -162,7 +160,7 @@ void MergeFrames::run(BurstState& state) {
             return f.layerMultiplier == state.frames.front().layerMultiplier;
         });
     MergeQueue queue(state.context, geometry, std::exchange(state.reference.quads, {}),
-                     state.result.kernelMap, mode, settings.mappedBayerInput, track);
+                     state.result.kernelMap, mode, settings.mappedBayerInput, track, bool(options.inspectMerge));
     state.mark("referenceUpload");
     alignment.releaseReferenceForMerge();
     const float strength = std::exp2(options.mergeStrength);
@@ -187,6 +185,7 @@ void MergeFrames::run(BurstState& state) {
         field.sensorNoiseS = float(noise.s);
         field.sensorNoiseO = float(noise.o);
         const float exposure = frame.exposure();
+        if (options.inspectMotion) options.inspectMotion(matched->index, field);
         auto gpu = queue.beginFrame(&field, noiseS, noiseO, exposure, options.mergeGpuTimings);
 
         // warp.comp projects the alternate into the reference CFA coordinates.
@@ -204,7 +203,19 @@ void MergeFrames::run(BurstState& state) {
         combine.bindInputs(CombineShader::Base(gpu.previous), CombineShader::Aligned(gpu.aligned),
                            CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap))
                .writeTo(CombineShader::Output(gpu.next));
+        const float weight = 1.f / gpu.exposureCount;
         queue.submit(gpu);
+        if (options.inspectMerge) {
+            queue.wait();
+            std::vector<std::shared_ptr<kp::Memory>> planes{gpu.previous, gpu.aligned, gpu.next};
+            auto readback = gpu.gpu.sequence();
+            readback->record<kp::OpMemoryBarrier>(planes, vk::AccessFlagBits::eShaderWrite,
+                vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader,
+                vk::PipelineStageFlagBits::eTransfer);
+            readback->eval<kp::OpSyncLocal>(planes);
+            options.inspectMerge(matched->index, weight, noiseS, noiseO,
+                                 gpu.previous->data(), gpu.aligned->data(), gpu.next->data());
+        }
         state.mark("recordAndSubmit");
         matched.reset();
         state.mark("releaseFrame");
@@ -253,5 +264,6 @@ void mergeStagedFrame(MergeQueue& queue, CombineMode mode, const Warp* field, fl
     queue.submit(gpu);
 }
 
+PHOTON_NODE(MergeFrames, ());
 } // namespace photon::esd4d
 #endif // PHOTON_DISCOVER_TUNABLES

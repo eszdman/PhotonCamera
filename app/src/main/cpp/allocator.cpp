@@ -8,7 +8,7 @@
 #include <android/bitmap.h>
 #include "android/log.h"
 #include "packedRaw.hpp"
-#include "framework/android/KernelSupportOwner.hpp"
+#include "android/KernelSupportOwner.hpp"
 #include <mutex>
 #include <unordered_map>
 
@@ -162,7 +162,9 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyConvert(JNIEnv
         return nullptr;
     }
     jlong cap = env->GetDirectBufferCapacity(originBuffer);
-    if (offset < 0 || height <= 0 || (int64_t)offset + (int64_t)height * row_stride > cap) {
+    const int64_t rowBytes = int64_t(width / 4) * 5;
+    if (offset < 0 || height <= 0 || width <= 0 || width % 4 || rowBytes > row_stride ||
+        int64_t(offset) + int64_t(height - 1) * row_stride + rowBytes > cap) {
         LOGD("allocateAndCopyConvert: bounds violation cap=%lld offset=%d row_stride=%d h=%d", (long long)cap, offset, row_stride, height);
         free(allocation);
         return nullptr;
@@ -170,52 +172,13 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyConvert(JNIEnv
     uint8_t* input = static_cast<uint8_t*>(ptr) + offset;
     uint16_t* output = allocation;
 
-    // Calculate bytes per row of actual image data (without padding)
-    int bytes_per_row = (width * 10) / 8;
-
-    // Process each row
-    for (int row = 0; row < height; row++) {
-        uint8_t* row_start = input + (row * row_stride);
-
-        // Process each group of 4 pixels (5 bytes) in the row
-        for (int col = 0; col < bytes_per_row; col += 5) {
-            // Ensure we don't read beyond the row
-            if (col + 4 >= bytes_per_row) break;
-
-            uint8_t b0 = row_start[col];
-            uint8_t b1 = row_start[col + 1];
-            uint8_t b2 = row_start[col + 2];
-            uint8_t b3 = row_start[col + 3];
-            uint8_t b4 = row_start[col + 4];
-
-            // Convert and store as 16-bit values
-            *output++ = (b0 << 2) | (b4 & 0x03);        // Pixel 0
-            *output++ = (b1 << 2) | ((b4 >> 2) & 0x03); // Pixel 1
-            *output++ = (b2 << 2) | ((b4 >> 4) & 0x03); // Pixel 2
-            *output++ = (b3 << 2) | (b4 >> 6);          // Pixel 3
-        }
-    }
+    for (int row = 0; row < height; ++row)
+        photon::decodeCameraRaw10Row(input + size_t(row) * row_stride, output + size_t(row) * width, width);
 
     LOGD("Buffer allocated and converted successfully with padding handling");
     memoryCount += output_size;
     LOGD("Current memory count: %ld MB", (memoryCount / 1024) / 1024);
     return buffer;
-}
-
-// Helper: decode one RAW10 row into dst (width uint16_t values)
-static void decodeRaw10Row(const uint8_t* row_start, uint16_t* dst, int width) {
-    int bytes_per_row = (width * 10) / 8;
-    for (int col = 0, px = 0; col + 4 < bytes_per_row && px + 3 < width; col += 5, px += 4) {
-        uint8_t b0 = row_start[col];
-        uint8_t b1 = row_start[col + 1];
-        uint8_t b2 = row_start[col + 2];
-        uint8_t b3 = row_start[col + 3];
-        uint8_t b4 = row_start[col + 4];
-        dst[px]     = (uint16_t)((b0 << 2) | (b4 & 0x03));
-        dst[px + 1] = (uint16_t)((b1 << 2) | ((b4 >> 2) & 0x03));
-        dst[px + 2] = (uint16_t)((b2 << 2) | ((b4 >> 4) & 0x03));
-        dst[px + 3] = (uint16_t)((b3 << 2) | (b4 >> 6));
-    }
 }
 
 // Helper: CFA-aware 2x2 binning matching dngCreator::applyBayerBinning
@@ -334,7 +297,9 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyConvertBinning
         return nullptr;
     }
     jlong cap2 = env->GetDirectBufferCapacity(originBuffer);
-    if (offset < 0 || height <= 0 || (int64_t)offset + (int64_t)height * row_stride > cap2) {
+    const int64_t rowBytes = int64_t(width / 4) * 5;
+    if (offset < 0 || height <= 0 || width <= 0 || width % 4 || rowBytes > row_stride ||
+        int64_t(offset) + int64_t(height - 1) * row_stride + rowBytes > cap2) {
         LOGD("allocateAndCopyConvertBinning: bounds violation cap=%lld offset=%d row_stride=%d h=%d", (long long)cap2, offset, row_stride, height);
         free(allocation);
         return nullptr;
@@ -349,7 +314,7 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyConvertBinning
     }
     uint8_t* input = static_cast<uint8_t*>(ptr) + offset;
     for (int row = 0; row < height; row++) {
-        decodeRaw10Row(input + row * row_stride, decoded + row * width, width);
+        photon::decodeCameraRaw10Row(input + row * row_stride, decoded + row * width, width);
     }
 
     applyBayerBinning(decoded, allocation, width, height, out_width, out_height, cfa);

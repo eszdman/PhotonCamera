@@ -12,9 +12,15 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def run():
     ctx = moderngl.create_standalone_context(require=430, backend='egl')
-    src = (ROOT/'src/main/assets/shaders/merge/hotpixeldetect.glsl').read_text()
-    src = src.replace('#define LAYOUT //', '#define LAYOUT layout(local_size_x=8,local_size_y=8) in;')
-    program = ctx.compute_shader('#version 430\n'+src)
+    shaders = ROOT/'src/main/cpp/shaders/esd4d'
+    src = (shaders/'hot_pixels.comp').read_text()
+    # Adapt Vulkan push constants and includes to the headless GLSL test driver.
+    src = src.replace('#extension GL_GOOGLE_include_directive : require', '')
+    src = src.replace('#include "workgroup.glsl"', (shaders/'include/workgroup.glsl').read_text())
+    src = src.replace('layout(push_constant) uniform Detector {', '').replace('uint capacity;\n};', 'uniform uint capacity;')
+    src = src.replace('ivec2 rawSize,shift;', 'uniform ivec2 rawSize,shift;')
+    src = src.replace('float exposure,noiseS,noiseO,threshold;', 'uniform float exposure,noiseS,noiseO,threshold;')
+    program = ctx.compute_shader(src.replace('#version 450', '#version 430'))
     h, w = 46, 62
     y, x = np.mgrid[:h, :w]
     raw = (.15 + .005*x/w + .006*y/h).astype('f2').astype('f4')
@@ -45,15 +51,16 @@ def run():
                     iy,ix=np.nonzero(plane-maximum>threshold)
                     expected|={(int(2*j+cx),int(2*i+cy)) for i,j in zip(iy,ix)
                                if 4<=2*j+cx<w-4 and 4<=2*i+cy<h-4}
-            tex=ctx.texture((ww,hh),4,packed.tobytes(),dtype='f2');tex.use(0)
+            reference=ctx.buffer(packed.tobytes());reference.bind_to_storage_buffer(0)
             for capacity in (1,64):
-                buffer=ctx.buffer(np.zeros(1+4*capacity,'u4').tobytes());buffer.bind_to_storage_buffer(1)
-                for name,value in dict(inTexture=0,rawSize=(w,h),cfaShift=(sx,sy),exposure=exposure,
-                                       noiseS=.0004,noiseO=.000001,detectThr=sigma,maxCount=capacity).items():
+                buffer=ctx.buffer(np.zeros(1+2*capacity,'u4').tobytes());buffer.bind_to_storage_buffer(1)
+                for name,value in dict(rawSize=(w,h),shift=(sx,sy),exposure=exposure,
+                                       noiseS=.0004,noiseO=.000001,threshold=sigma,capacity=capacity).items():
                     program[name].value=value
                 program.run((ww+7)//8,(hh+7)//8);ctx.memory_barrier()
                 data=np.frombuffer(buffer.read(),'u4');count=int(data[0]);actual=set()
-                for px,py,mask,_ in data[1:1+4*min(count,capacity)].reshape(-1,4).astype(int):
+                for index,mask in data[1:1+2*min(count,capacity)].reshape(-1,2).astype(int):
+                    py,px=divmod(index,ww)
                     for c in range(4):
                         if mask&(1<<c):actual.add((2*px-sx+c%2,2*py-sy+c//2))
                 if capacity==64:
@@ -62,7 +69,7 @@ def run():
                     assert count>capacity and actual<=expected
                 checks.append({'cfa_shift':[sx,sy],'exposure':exposure,'sigma':sigma,'capacity':capacity,'proposed_quads':count})
                 buffer.release()
-            tex.release()
+            reference.release()
     return {'gpu':ctx.info['GL_RENDERER'],'checks':checks,'count':len(checks)}
 
 

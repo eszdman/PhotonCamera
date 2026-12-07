@@ -1,8 +1,0 @@
-package com.particlesdevs.photoncamera.processing.opengl.postpipeline;
-
-import com.particlesdevs.photoncamera.settings.annotations.Tunable;
-
-/** Preference metadata generated from the native Vulkan node. */
-public final class KernelDenoiseV3 {
-@FIELDS@
-}

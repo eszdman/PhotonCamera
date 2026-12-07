@@ -11,8 +11,8 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
-import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline;
-import com.particlesdevs.photoncamera.processing.opengl.scripts.ESD4D;
+import com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline;
+import com.particlesdevs.photoncamera.processing.opengl.BurstReplayDiagnostics;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.util.Allocator;
 import java.io.File;
@@ -23,7 +23,8 @@ import java.util.ArrayList;
 import org.json.JSONObject;
 
 public final class BurstMergeBenchmark {
-    public static JSONObject measure(String backend, ArrayList<ImageFrame> frames, Parameters p, File mergeOutput)
+    public static JSONObject measure(ArrayList<ImageFrame> frames, Parameters p, File rawOutput, File fp16Output,
+                                     BurstReplayDiagnostics diagnostics)
         throws Exception {
         PowerManager power =
             (PowerManager) PhotonCamera.getAppContext().getSystemService(Context.POWER_SERVICE);
@@ -32,56 +33,33 @@ public final class BurstMergeBenchmark {
             result.put("thermal_start", power.getCurrentThermalStatus());
         ByteBuffer output = null;
         KomputeBurst nativeShot = null;
-        ESD4D gl = null;
         try {
             long cpu = android.os.Process.getElapsedCpuTime();
             long start = SystemClock.elapsedRealtimeNanos();
-            if ("kompute".equals(backend)) {
-                nativeShot = KomputeBurst.tryMerge(frames, p);
-                assertNotNull("Kompute fallback invalidates timing", nativeShot);
-                output = nativeShot.bayer;
-            } else {
-                assertEquals("gles", backend);
-                gl = new ESD4D(p.rawSize, frames);
-                gl.parameters = p;
-                try {
-                    gl.Run();
-                    output = gl.Output;
-                } finally {
-                    gl.close();
-                }
-            }
-            for (ImageFrame frame : frames)
-                if (frame.buffer != null)
-                    frame.close();
+            nativeShot = KomputeBurst.merge(frames, p, diagnostics);
+            output = nativeShot.bayer;
             result.put("wall_ms", (SystemClock.elapsedRealtimeNanos() - start) / 1e6);
             result.put("process_cpu_ms", android.os.Process.getElapsedCpuTime() - cpu);
             assertEquals(p.rawSize.x * p.rawSize.y * 2, output.capacity());
             result.put("output_sha256", sha256(output));
-            if (mergeOutput != null) {
-                ByteBuffer pixels = output.duplicate();
-                pixels.clear();
-                try (FileOutputStream stream = new FileOutputStream(mergeOutput)) {
-                    while (pixels.hasRemaining()) stream.getChannel().write(pixels);
-                }
+            if (fp16Output != null) write(fp16Output, output);
+            if (rawOutput != null) {
+                ByteBuffer raw = Allocator.createU16FromF16(output, p.rawSize.x, p.rawSize.y, 65535, new float[4]);
+                assertNotNull(raw);
+                try { write(rawOutput, raw); }
+                finally { Allocator.free(raw); }
             }
-            if (nativeShot != null) {
-                result.put("merge_stages_ms", p.mergeStages.trim());
-                PostPipeline post = new PostPipeline();
+            result.put("merge_stages_ms", p.mergeStages.trim());
+            try (PostPipeline post = new PostPipeline()) {
                 nativeShot.handOffKernels(post);
-                try {
-                    result.put("kernel_sha256", sha256(post.kernelParamsBase));
-                } finally {
-                    Allocator.free(post.kernelParamsBase);
-                }
-            } else {
-                result.put("kernel_sha256", sha256(gl.kernelsMapBase));
+                result.put("kernel_sha256", sha256(post.kernelParamsBase));
+                diagnostics.finish(post.kernelParamsSize, post.kernelParamsBase);
             }
             if (android.os.Build.VERSION.SDK_INT >= 29)
                 result.put("thermal_end", power.getCurrentThermalStatus());
             return result.put("applied_s", p.noiseModeler.baseModel[0].first)
                 .put("applied_o", p.noiseModeler.baseModel[0].second)
-                .put("backend", backend)
+                .put("backend", "kompute")
                 .put("frames", frames.size())
                 .put("width", p.rawSize.x)
                 .put("height", p.rawSize.y);
@@ -90,9 +68,16 @@ public final class BurstMergeBenchmark {
                 Allocator.free(output);
             if (nativeShot != null)
                 nativeShot.releaseKernels();
-            if (gl != null && gl.kernelsMapBase != null)
-                Allocator.free(gl.kernelsMapBase);
         }
+    }
+
+    private static void write(File file, ByteBuffer buffer) throws java.io.IOException {
+        ByteBuffer pixels = buffer.duplicate();
+        pixels.clear();
+        try (FileOutputStream stream = new FileOutputStream(file)) {
+            while (pixels.hasRemaining()) stream.getChannel().write(pixels);
+        }
+        assertEquals(buffer.capacity(), file.length());
     }
 
     private static String sha256(ByteBuffer buffer) throws Exception {

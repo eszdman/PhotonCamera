@@ -30,7 +30,7 @@ baseline=results['accurate']['rois']['sky']['green_highpass_std']
 for name,row in results.items():
     row['sky_std_ratio_to_current']=row['rois']['sky']['green_highpass_std']/baseline
 report=dict(method=__doc__,results=results,rois=rois,
-    display='Photon production AMaZE shader chain on EGL; WB before demosaic; identical camera matrix and sRGB transfer; no sharpening/denoising/lens shading in comparison render',
+    display='Photon production AMaZE checkpoint on Vulkan; WB before demosaic; identical camera matrix and sRGB transfer; no sharpening/denoising/lens shading in comparison render',
     limitations=['No clean ground truth: gradient is a contrast proxy and can include noise/aliasing.',
         'Jamy-L performs joint demosaic/merge, Photon outputs CFA followed by AMaZE; spatial noise correlation differs.',
         'One low-motion static scene does not establish general ghosting or moving-subject performance.',

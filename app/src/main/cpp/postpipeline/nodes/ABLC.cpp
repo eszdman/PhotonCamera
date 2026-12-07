@@ -33,9 +33,7 @@ struct ABLC {
 #endif
 
 #ifndef PHOTON_DISCOVER_TUNABLES
-#include "PostNodes.hpp"
-#include "Histogram.hpp"
-#include "rgb_histogram.hpp"
+#include "postpipeline/PostGraph.hpp"
 #include "levelcorrection.hpp"
 #include <algorithm>
 #include <cmath>
@@ -43,25 +41,11 @@ struct ABLC {
 
 namespace photon::post {
 using namespace shaders;
-std::vector<uint32_t> rgbHistogram(PostState& s, int bins, std::array<float, 3> exposure, float offset) {
-    if (bins < 16 || bins > 16384) throw std::invalid_argument("Invalid post histogram size");
-    auto counts = s.gpu.tensorT(std::vector<uint32_t>(3 * bins, 0));
-    s.upload({counts});
-    rgb_histogram::Parameters p;
-    p.bins = bins;
-    for (int c = 0; c < 3; ++c) p.exposure[c] = exposure[c] * float(bins - 1);
-    p.binOffset = offset;
-    // Common histograms fit in 3 KiB of shared memory. Each lane counts a 4x4
-    // patch of the scale-3 lattice before the group merges its nonempty bins.
-    p.samplesPerAxis = bins <= 256 ? 4 : 1;
-    const int step = 3 * p.samplesPerAxis;
-    Size grid{(s.rgb.size.x + step - 1) / step, (s.rgb.size.y + step - 1) / step};
-    auto histogram = s.passes.useProgram<rgb_histogram>(grid);
-    histogram.setVars(p);
-    histogram.bindInputs(rgb_histogram::InputBuffer(s.rgb)).writeTo(rgb_histogram::Histogram({counts, {bins, 3}}));
-    s.download({counts});
-    return counts->vector();
-}
+namespace {
+class ABLC final : public PostNode {
+    void run(PostState&) override;
+};
+} // namespace
 
 void ABLC::run(PostState& s) {
     const auto& t = s.settings.blackLevels;
@@ -69,7 +53,7 @@ void ABLC::run(PostState& s) {
     const double noise = std::sqrt(s.settings.noiseO) * std::exp2(t.noiseEV);
     const double floor = std::exp2(-t.maxEV), gain = 1 / (16 * noise + floor);
     const float g = float(gain);
-    auto hist = rgbHistogram(s, bins, {g, g, g}, float(4 * noise * gain * (bins - 1)));
+    auto hist = s.rgbHistogram(bins, {g, g, g}, float(4 * noise * gain * (bins - 1)));
     levelcorrection::Parameters p;
     for (int c = 0; c < 3; ++c) {
         auto begin = hist.begin() + c * bins;
@@ -90,5 +74,7 @@ void ABLC::run(PostState& s) {
     program.bindInputs(levelcorrection::InputBuffer(s.rgb)).writeTo(output);
     s.rgb = output;
 }
+
+PHOTON_NODE(ABLC, ());
 } // namespace photon::post
 #endif // PHOTON_DISCOVER_TUNABLES

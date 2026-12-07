@@ -3,7 +3,18 @@
 //
 
 #pragma once
-#include "tuning/Esd4dTunables.hpp"
+
+#include "Esd4dNodes.hpp"
+
+namespace photon::esd4d {
+
+// One preferences/JNI snapshot. Each processing stage declares the settings it owns.
+struct TUNABLE_GROUP("ESD4D") Esd4dTunables
+    : RepairHotPixelsSettings, EstimateNoiseSettings, Esd4dPipelineSettings,
+      HalideMatcherSettings, MergeFramesSettings {};
+} // namespace photon::esd4d
+
+#ifndef PHOTON_DISCOVER_TUNABLES
 #include "framework/tuning/Loader.hpp"
 #include "Esd4dBindings.inc"
 
@@ -18,3 +29,4 @@ inline Esd4dTunables loadTunables(std::istream& input, Esd4dTunables defaults = 
     return tuning::load(input, defaults);
 }
 } // namespace photon::esd4d
+#endif

@@ -26,7 +26,7 @@ struct DeconvolutionSharpening {
 #endif
 
 #ifndef PHOTON_DISCOVER_TUNABLES
-#include "PostNodes.hpp"
+#include "postpipeline/PostGraph.hpp"
 #include "rl_initialize0.hpp"
 #include "rl_initialize1.hpp"
 #include "rl_mask0.hpp"
@@ -43,6 +43,17 @@ struct DeconvolutionSharpening {
 namespace photon::post {
 using namespace shaders;
 namespace {
+class DeconvolutionSharpening final : public PostNode {
+  public:
+    DeconvolutionSharpening(const settings::DeconvolutionSharpening& tuning, float strength)
+        : tuning_(tuning), strength_(strength) {}
+
+  private:
+    const settings::DeconvolutionSharpening& tuning_;
+    float strength_;
+    void run(PostState&) override;
+};
+
 struct Gaussian {
     float sigma;
     int radius;
@@ -219,5 +230,7 @@ void DeconvolutionSharpening::run(PostState& s) {
     else
         renderBands<false>(s, kernel, tuning_, strength_);
 }
+
+PHOTON_NODE(DeconvolutionSharpening, (const settings::DeconvolutionSharpening&, float));
 } // namespace photon::post
 #endif // PHOTON_DISCOVER_TUNABLES

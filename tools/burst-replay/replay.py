@@ -11,7 +11,7 @@ DEVICE='/storage/emulated/0/Android/data/com.particlesdevs.photoncamera/files/bu
 def replay(name, variant='accurate', noise=None, strength=-.5, transport='1',
            device_input=DEVICE+'/input', output=ROOT/'outputs', residual_fusion=0, dump_merge=False, residual_robustness=True,
            adaptive_noise=None, joint_green=False, hot_pixels=False, dump_regions=None,
-           dump_atlas=False, alignment_override=None, coarse_global=False, alignment_noise_scale=1.0, profile_gpu_sync=False):
+           dump_atlas=False, alignment_override=None, coarse_global=False, alignment_noise_scale=1.0):
     output=Path(output)
     output.mkdir(parents=True,exist_ok=True)
     adb=['adb','-t',str(transport)]
@@ -25,7 +25,6 @@ def replay(name, variant='accurate', noise=None, strength=-.5, transport='1',
     args+=['-e','jointGreen',str(joint_green).lower(),'-e','hotPixels',str(hot_pixels).lower()]
     args+=['-e','coarseGlobal',str(coarse_global).lower()]
     args+=['-e','alignmentNoiseScale',str(alignment_noise_scale)]
-    args+=['-e','profileGpuSync',str(profile_gpu_sync).lower()]
     if noise: args+=['-e','noiseProfile',Path(noise).name]
     if adaptive_noise is not None: args+=['-e','adaptiveNoise',str(adaptive_noise).lower()]
     if dump_merge: args+=['-e','dumpMerge','true']
@@ -52,6 +51,8 @@ def replay(name, variant='accurate', noise=None, strength=-.5, transport='1',
     if dump_atlas or alignment_override:
         subprocess.run(adb+['pull',DEVICE+'/'+name+'-alignment',str(output)],check=True)
     report=json.loads((output/f'{name}.json').read_text())
+    if report.get('backend') != 'kompute':
+        raise RuntimeError('Expected native C++ ESD4D replay. Install the matching app and test APKs.')
     print(name,report['processing_ms'],'ms',flush=True)
 
 
@@ -74,7 +75,6 @@ if __name__=='__main__':
     p.add_argument('--alignment-override',type=Path,help='Diagnostic FP32 atlas replacing the computed field before merging')
     p.add_argument('--adaptive-noise',action=argparse.BooleanOptionalAction,default=None,
                    help='Override adaptive fitting for this replay; fixed --noise takes precedence')
-    p.add_argument('--profile-gpu-sync',action='store_true',help='Serialize GPU stages for diagnostic timings; inflates shot time')
     a=p.parse_args()
     if not a.name.replace('-','').replace('_','').isalnum(): p.error('Invalid output name')
-    replay(a.name,a.variant,a.noise,a.strength,a.transport,a.device_input,a.output,a.residual_fusion,a.dump_merge,not a.no_residual_robustness,a.adaptive_noise,a.joint_green,a.hot_pixels,a.dump_regions,a.dump_atlas,a.alignment_override,a.coarse_global,a.alignment_noise_scale,a.profile_gpu_sync)
+    replay(a.name,a.variant,a.noise,a.strength,a.transport,a.device_input,a.output,a.residual_fusion,a.dump_merge,not a.no_residual_robustness,a.adaptive_noise,a.joint_green,a.hot_pixels,a.dump_regions,a.dump_atlas,a.alignment_override,a.coarse_global,a.alignment_noise_scale)

@@ -15,6 +15,7 @@ namespace photon::esd4d {
 struct BurstState;
 
 struct MatchedFrame {
+    size_t index;
     BurstFrame frame;
     Warp warp;
 };

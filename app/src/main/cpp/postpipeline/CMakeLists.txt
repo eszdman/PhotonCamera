@@ -17,29 +17,30 @@ set(generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_amaze.py")
 set(out "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${out}")
 file(GLOB native_node_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nodes/*.cpp")
-file(GLOB settings_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nodes/settings/*.hpp")
-# The old settings path forwards to PostPipeline.cpp for external settings discovery.
-list(REMOVE_ITEM settings_headers "${CMAKE_CURRENT_SOURCE_DIR}/nodes/settings/PostPipeline.hpp")
 list(APPEND native_node_sources "${CMAKE_CURRENT_SOURCE_DIR}/PostPipeline.cpp")
 set(tuning_generator "${tuning_dir}/generate.py")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_node_sources} ${settings_headers}
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_node_sources}
     "${tuning_generator}" "${tuning_dir}/Annotations.hpp" "${tuning_dir}/FilePath.hpp")
 set(reader_includes "")
-set(node_headers "")
-foreach(source IN LISTS native_node_sources settings_headers)
+set(metadata_includes "")
+set(node_declarations "")
+set(node_factories "")
+foreach(source IN LISTS native_node_sources)
     get_filename_component(node "${source}" NAME_WE)
-    if(source IN_LIST native_node_sources)
-        photon_node_declaration("${source}" declaration)
-        if(NOT declaration)
-            continue()
-        endif()
-        file(GENERATE OUTPUT "${out}/nodes/${node}.hpp" CONTENT "${declaration}")
-        list(APPEND node_headers "${out}/nodes/${node}.hpp")
+    photon_node_declaration("${source}" PostGraph declaration factory)
+    string(APPEND node_factories "${factory}")
+    if(NOT declaration)
+        continue()
     endif()
+    string(APPEND node_declarations "${declaration}\n")
     execute_process(COMMAND "${ESD4D_PYTHON}" "${tuning_generator}" "${source}" "${out}/${node}Reader.inc"
-        --post-reader --clang "${ESD4D_CLANG}" COMMAND_ERROR_IS_FATAL ANY)
+        --post-reader --metadata "${out}/${node}Metadata.inc" --clang "${ESD4D_CLANG}" COMMAND_ERROR_IS_FATAL ANY)
+    string(APPEND metadata_includes "#include \"${node}Metadata.inc\"\n")
     string(APPEND reader_includes "#include \"${node}Reader.inc\"\n")
 endforeach()
+file(GENERATE OUTPUT "${out}/PostNodeSettings.hpp" CONTENT "${node_declarations}")
+file(GENERATE OUTPUT "${out}/PostNodeCatalog.inc" CONTENT "${node_factories}")
+file(GENERATE OUTPUT "${out}/PostNodeMetadata.inc" CONTENT "${metadata_includes}")
 file(GENERATE OUTPUT "${out}/PostNodeReaders.inc" CONTENT "${reader_includes}")
 set(settings_header "${CMAKE_CURRENT_SOURCE_DIR}/PostPipeline.hpp")
 set(settings_layout "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_settings_layout.py")
@@ -53,8 +54,8 @@ endif()
 add_custom_command(OUTPUT "${out}/PostSettingsLayout.inc"
     COMMAND "${ESD4D_PYTHON}" -B "${settings_layout}" "${out}/PostSettingsLayout.inc" "${ESD4D_CLANG}"
         ${clang_target_args} "-I${out}" "-I${CMAKE_CURRENT_SOURCE_DIR}/.." "-I${CMAKE_CURRENT_SOURCE_DIR}/../esd4d" "${settings_header}"
-    DEPENDS ${node_headers} "${tuning_generator}" "${tuning_dir}/Annotations.hpp" "${settings_layout}" "${settings_header}" ${settings_headers}
-        "${CMAKE_CURRENT_SOURCE_DIR}/../framework/esd4d/ComputeContext.hpp" VERBATIM)
+    DEPENDS "${out}/PostNodeSettings.hpp" "${tuning_generator}" "${tuning_dir}/Annotations.hpp" "${settings_layout}" "${settings_header}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../framework/kompute/ComputeContext.hpp" VERBATIM)
 add_custom_target(post_settings_layout DEPENDS "${out}/PostSettingsLayout.inc")
 add_dependencies(photon_esd4d post_settings_layout)
 function(build_post_shader shader_type block)
@@ -220,7 +221,6 @@ foreach(hsv RANGE 0 1)
     post_fragment(modern_${hsv} "${shared_shaders}/Initial/modern.glsl" --large --define EXPOCURVE=1 --scalar ExposureCurve
         --define USE_HSV=${hsv} --float-image HSVMap)
 endforeach()
-post_fragment(headroom "${shared_shaders}/headroom/render.glsl" --large)
 post_fragment(anisoupscale "${shared_shaders}/upscalecrop/anisoupscale.glsl")
 post_fragment(bicubic "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/bicubic.glsl")
 set(deconv "${shared_shaders}/capturedeconv")
@@ -247,19 +247,19 @@ set(post_catalog_entries "")
 foreach(type IN LISTS post_shader_types)
     string(APPEND post_catalog_entries "    visit(shaders::${type}{});\n")
 endforeach()
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../framework/post/PostShaderCatalog.hpp.in"
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/PostShaderCatalog.hpp.in"
     "${out}/PostShaderCatalog.hpp" @ONLY)
 add_custom_target(post_shader_layouts DEPENDS ${headers})
 add_dependencies(photon_esd4d post_shader_layouts)
 cmrc_add_resource_library(post_shaders NAMESPACE post WHENCE "${out}" ${binaries})
 option(PHOTON_POST_FORCE_BUFFERS "Use buffer-backed FP16 post planes even when sampled/storage images are supported" OFF)
 if(PHOTON_POST_FORCE_BUFFERS)
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../framework/post/PostPass.cpp" TARGET_DIRECTORY photon_esd4d
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/PostPass.cpp" TARGET_DIRECTORY photon_esd4d
         APPEND PROPERTY COMPILE_DEFINITIONS PHOTON_POST_FORCE_BUFFERS)
 endif()
 target_sources(photon_esd4d PRIVATE ${native_node_sources}
-    ../framework/post/PostRenderer.cpp ../framework/post/PostSettings.cpp
-    ../framework/post/PostPass.cpp ../framework/post/PostState.cpp
+    PostRenderer.cpp PostSettings.cpp
+    PostPass.cpp PostState.cpp
     ${headers})
 target_include_directories(photon_esd4d PUBLIC "${out}" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(photon_esd4d PRIVATE post_shaders)

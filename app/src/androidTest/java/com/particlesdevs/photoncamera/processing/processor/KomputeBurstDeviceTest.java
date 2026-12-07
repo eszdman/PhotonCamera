@@ -5,16 +5,14 @@
 package com.particlesdevs.photoncamera.processing.processor;
 
 import android.content.SharedPreferences;
-import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.util.Pair;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import com.particlesdevs.photoncamera.BuildConfig;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.render.ColorCorrectionTransform;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
-import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline;
+import com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.NoiseModeler;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
@@ -22,7 +20,6 @@ import com.particlesdevs.photoncamera.util.Allocator;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
-import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
@@ -30,7 +27,44 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class KomputeBurstDeviceTest {
     @Test public void mergePackedAndUnpackedFramesForPostPipeline() {
-        Assume.assumeTrue(BuildConfig.BUILD_ESD4D);
+        checkBurst("halide", false);
+    }
+
+    @Test public void mergeFlowNetFramesForPostPipeline() {
+        checkBurst("flownet", false);
+    }
+
+    @Test public void mergeWithoutLocalAlignment() {
+        checkBurst("off", false);
+    }
+
+    @Test public void gyroOnlyOverridesFlowNet() {
+        checkBurst("flownet", true);
+    }
+
+    @Test public void invalidInputReleasesEveryFrame() {
+        Parameters p = new Parameters();
+        p.rawSize = new Point(16, 16);
+        ArrayList<ImageFrame> frames = new ArrayList<>();
+        try {
+            for (int i = 0; i < 2; ++i) {
+                ImageFrame f = new ImageFrame(ByteBuffer.allocateDirect(512));
+                f.width = 16;
+                f.height = i == 0 ? 16 : 8;
+                frames.add(f);
+            }
+            try {
+                KomputeBurst.merge(frames, p);
+                fail("Mismatched frame dimensions accepted");
+            } catch (IllegalArgumentException expected) {
+                for (ImageFrame f : frames) assertNull(f.buffer);
+            }
+        } finally {
+            for (ImageFrame f : frames) if (f.buffer != null) f.close();
+        }
+    }
+
+    private void checkBurst(String aligner, boolean gyroOnly) {
         final int width = 320, height = 192;
         Parameters p = new Parameters();
         p.rawSize = new Point(width, height);
@@ -46,20 +80,22 @@ public class KomputeBurstDeviceTest {
         for (int i=0; i<width*height; i++) input.putShort(i*2,(short)544);
         ArrayList<ImageFrame> frames = new ArrayList<>();
         KomputeBurst result = null;
-        PostPipeline pipeline = new PostPipeline() {
-            @Override public Bitmap Run(ByteBuffer input, Parameters parameters) {
-                throw new AssertionError("Native burst post render fell back to GLES");
-            }
-        };
+        PostPipeline pipeline = new PostPipeline();
         SharedPreferences prefs = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences();
         String key = "pref_tunable_postpipeline_denoiser";
         String saved = prefs.getString(key, null);
+        String alignerKey = "pref_tunable_esd4d_alignerselect";
+        String savedAligner = prefs.getString(alignerKey, null);
+        String gyroKey = "pref_tunable_esd4d_gyroonly";
+        boolean hadGyro = prefs.contains(gyroKey);
+        int savedGyro = prefs.getInt(gyroKey, 0);
         String refineKey = "pref_tunable_esd4d_refinenet";
         boolean hadRefine = prefs.contains(refineKey);
         int savedRefine = prefs.getInt(refineKey, 0);
         boolean originalNr = PhotonCamera.getSettings().hdrxNR;
         try {
-            prefs.edit().putInt(refineKey, 1).commit();
+            prefs.edit().putString(alignerKey, aligner).putInt(gyroKey, gyroOnly ? 1 : 0)
+                    .putInt(refineKey, 1).commit();
             for (int i=0; i<3; i++) {
                 ImageFrame frame = new ImageFrame(input);
                 frames.add(frame);
@@ -74,8 +110,7 @@ public class KomputeBurstDeviceTest {
                     frame.packedBits = 10;
                 }
             }
-            result = KomputeBurst.tryMerge(frames,p);
-            assertNotNull("Test requires the Kompute backend and local alignment",result);
+            result = KomputeBurst.merge(frames,p);
             for (ImageFrame frame : frames) assertNull(frame.buffer);
             assertEquals(width*height*2,result.bayer.capacity());
             java.nio.ShortBuffer pixels = result.bayer.order(ByteOrder.nativeOrder()).asShortBuffer();
@@ -83,8 +118,11 @@ public class KomputeBurstDeviceTest {
             result.handOffKernels(pipeline);
             assertEquals(new Point(82,48),pipeline.kernelParamsSize);
             assertEquals(82*48*4,pipeline.kernelParams.capacity());
-            for (int i=3; i<pipeline.kernelParams.capacity(); i+=4)
-                assertEquals((short)0x3c00,pipeline.kernelParams.get(i));
+            for (int i = 0; i < pipeline.kernelParams.capacity(); i += 4) {
+                for (int c = 0; c < 3; ++c)
+                    assertTrue(Float.isFinite(android.util.Half.toFloat(pipeline.kernelParams.get(i+c))));
+                assertEquals((short)0x3c00, pipeline.kernelParams.get(i+3));
+            }
             assertTrue("Reference kernel sigma", pipeline.kernelSigma > 0);
             p.whitePoint = new float[]{1, 1, 1};
             p.sensorPix = new Rect(0, 0, width, height);
@@ -94,11 +132,14 @@ public class KomputeBurstDeviceTest {
             p.noiseModeler.computeStackingNoiseModel(frames.size());
             prefs.edit().putString(key, "kernel_v3").commit();
             PhotonCamera.getSettings().hdrxNR = true;
-            Bitmap bitmap = pipeline.runCapture(result.bayer, p);
-            assertTrue(bitmap.getWidth() > 0 && bitmap.getHeight() > 0);
-            bitmap.recycle();
+            PostPipeline.Result rendered = pipeline.runCapture(result.bayer, p, null);
+            assertTrue(rendered.base.getWidth() > 0 && rendered.base.getHeight() > 0);
+            rendered.base.recycle();
+            if (rendered.gainMap != null) rendered.gainMap.recycle();
         } finally {
-            SharedPreferences.Editor restore = prefs.edit().putString(key, saved);
+            SharedPreferences.Editor restore = prefs.edit().putString(key, saved).putString(alignerKey, savedAligner);
+            if (hadGyro) restore.putInt(gyroKey, savedGyro);
+            else restore.remove(gyroKey);
             if (hadRefine) restore.putInt(refineKey, savedRefine);
             else restore.remove(refineKey);
             restore.commit();

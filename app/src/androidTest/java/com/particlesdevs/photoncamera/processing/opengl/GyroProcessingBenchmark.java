@@ -73,7 +73,7 @@ public class GyroProcessingBenchmark {
         SharedPreferences prefs=settings.getDefaultPreferences();
         String burstKey=context.getString(R.string.pref_save_burst_dngs_key);
         String[] keys={PREFIX+"gyroprealignment",PREFIX+"gyroonly",PREFIX+"alignerselect",
-                PREFIX+"enablenoisestore",PREFIX+"profilegpusync",burstKey};
+                PREFIX+"enablenoisestore",burstKey};
         Map<String,?> saved=prefs.getAll();
         String savedCamera=PhotonCamera.getSettings().mCameraID;
         CameraCharacteristics savedCharacteristics=CaptureController.mCameraCharacteristics;
@@ -83,7 +83,7 @@ public class GyroProcessingBenchmark {
         CaptureController savedController=PhotonCamera.getCaptureController();
         try {
             settings.set(SettingsManager.SCOPE_GLOBAL,PreferenceKeys.Key.KEY_SAVE_BURST_DNGS,false);
-            prefs.edit().putInt(PREFIX+"enablenoisestore",0).putInt(PREFIX+"profilegpusync",0)
+            prefs.edit().putInt(PREFIX+"enablenoisestore",0)
                     .putString(PREFIX+"alignerselect","halide").commit();
             PhotonCamera.getSettings().mCameraID=cameraId;
             CaptureController controller=initializeController(context);

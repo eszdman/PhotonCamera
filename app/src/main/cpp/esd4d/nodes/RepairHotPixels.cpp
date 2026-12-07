@@ -1,47 +1,31 @@
 #ifndef PHOTON_ESD4D_REPAIRHOTPIXELS_NODE
 #define PHOTON_ESD4D_REPAIRHOTPIXELS_NODE
 
-#include <cstddef>
-#include <vector>
-#include "esd4d/nodes/BurstNode.hpp"
 #include "framework/tuning/Annotations.hpp"
 
 namespace photon::esd4d {
 
-class ComputeContext;
-struct Sensor;
-struct BurstFrame;
-struct NoiseModel;
+struct RepairHotPixelsSettings {
+    TUNABLE("Merge", "Max hotPixels",
+            "Maximum proposed Bayer quads; skip correction if exceeded",
+            16384, 262144, 1000)
+    int MAX_HOT_PIXELS = 65535;
 
-class RepairHotPixels final : public BurstNode {
-  public:
-    struct Settings {
-        TUNABLE("Merge", "Max hotPixels",
-                "Maximum proposed Bayer quads; skip correction if exceeded",
-                16384, 262144, 1000)
-        int MAX_HOT_PIXELS = 65535;
+    TUNABLE("Merge", "Max reasonable hotPixels",
+            "Maximum confirmed defect sites; skip correction if exceeded",
+            1000, 10000, 100)
+    int MAX_REASONABLE_HOTPIXELS = 2000;
 
-        TUNABLE("Merge", "Max reasonable hotPixels",
-                "Maximum confirmed defect sites; skip correction if exceeded",
-                1000, 10000, 100)
-        int MAX_REASONABLE_HOTPIXELS = 2000;
+    TUNABLE_OPTION("Merge", "Enable hotPixel correction",
+            "Conservative burst-only correction of persistent isolated bright sensor defects before "
+            "alignment. Requires at least three frames")
+    bool enableHotPixelCorrection = false;
 
-        TUNABLE_OPTION("Merge", "Enable hotPixel correction",
-                "Conservative burst-only correction of persistent isolated bright sensor defects before "
-                "alignment. Requires at least three frames")
-        bool enableHotPixelCorrection = false;
-
-        TUNABLE("Merge", "HotPixels detect threshold",
-                "Higher values require stronger outliers; minimum six-sigma and burst/texture safeguards "
-                "always apply",
-                0.5, 5.0, 0.1)
-        double detectThr = 1.5;
-    };
-
-    static std::vector<std::size_t> run(ComputeContext&, const Sensor&, std::vector<BurstFrame>&,
-                                        NoiseModel, const Settings&);
-
-    void run(BurstState&) override;
+    TUNABLE("Merge", "HotPixels detect threshold",
+            "Higher values require stronger outliers; minimum six-sigma and burst/texture safeguards "
+            "always apply",
+            0.5, 5.0, 0.1)
+    double detectThr = 1.5;
 };
 
 } // namespace photon::esd4d
@@ -53,7 +37,7 @@ class RepairHotPixels final : public BurstNode {
 // Created by eszdman on 21.11.2026.
 //
 
-#include "HotPixels.hpp"
+#include "framework/kompute/ComputeContext.hpp"
 #include "../../halfConvert.h"
 #include "EsdShaders.hpp"
 #include <algorithm>
@@ -61,6 +45,10 @@ class RepairHotPixels final : public BurstNode {
 
 namespace photon::esd4d {
 namespace {
+class RepairHotPixels final : public BurstNode {
+    void run(BurstState&) override;
+};
+
 using Index = std::ptrdiff_t;
 float sample(const BurstFrame& frame, Index i) {
     return std::clamp(halfValue(frame.pixels[i]), 0.f, 1.f);
@@ -202,9 +190,9 @@ bool canCompareFrames(const Sensor& sensor, const std::vector<BurstFrame>& frame
 
 // Each shader entry describes a Bayer quad. Decode only populated entries,
 // so the full reference and proposal buffers can be released before verification.
-std::vector<std::size_t> detectHotPixelCandidates(ComputeContext& context, const Sensor& sensor,
+std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, const Sensor& sensor,
                                                  const BurstFrame& reference, NoiseModel noise,
-                                                 float threshold, unsigned maxQuads) {
+                                                 float threshold, unsigned maxQuads, HotPixelStats* stats) {
     const auto geometry = geometryFor(sensor);
     const int width = geometry.rawHalfWidth + geometry.shiftX;
     const int height = geometry.rawHalfHeight + geometry.shiftY;
@@ -234,7 +222,10 @@ std::vector<std::size_t> detectHotPixelCandidates(ComputeContext& context, const
 
     const auto* words = candidates->data();
     const unsigned count = words[0];
-    if (count > capacity) return {};
+    if (count > capacity) {
+        if (stats) stats->rejectedOverfull = true;
+        return {};
+    }
     std::vector<std::size_t> sites;
     sites.reserve(count);
     for (unsigned i = 0; i < count; ++i) {
@@ -246,12 +237,13 @@ std::vector<std::size_t> detectHotPixelCandidates(ComputeContext& context, const
             if (mask & (1u << channel))
                 sites.push_back(Index(y + channel / 2) * sensor.width + x + channel % 2);
     }
+    if (stats) stats->candidates = sites.size();
     return sites;
 }
 
 std::vector<std::size_t> confirmPersistentDefects(const std::vector<std::size_t>& candidates,
                                                  const std::vector<BurstFrame>& frames, int width,
-                                                 NoiseModel noise, Thresholds thresholds, std::size_t limit) {
+                                                 NoiseModel noise, Thresholds thresholds, std::size_t limit, HotPixelStats* stats) {
     if (candidates.empty()) return {};
     const auto count = std::min<std::size_t>(10, frames.size());
     std::vector<const BurstFrame*> samples;
@@ -261,7 +253,10 @@ std::vector<std::size_t> confirmPersistentDefects(const std::vector<std::size_t>
     std::vector<std::size_t> confirmed;
     for (auto site : candidates) {
         if (persistent(samples, site, width, noise, thresholds.strong, thresholds.weak)) {
-            if (confirmed.size() == limit) return {};
+            if (confirmed.size() == limit) {
+                if (stats) stats->rejectedOverfull = true;
+                return {};
+            }
             confirmed.push_back(site);
         }
     }
@@ -270,49 +265,51 @@ std::vector<std::size_t> confirmPersistentDefects(const std::vector<std::size_t>
 }
 
 void repairFrames(std::vector<BurstFrame>& frames, const std::vector<std::size_t>& sites,
-                  const Sensor& sensor, NoiseModel noise, float threshold) {
+                  const Sensor& sensor, NoiseModel noise, float threshold, HotPixelStats* stats) {
     for (auto& frame : frames) {
+        int count = 0;
         std::vector<std::uint16_t> repaired;
         for (auto site : sites) {
             auto v = neighbors(frame, site, sensor.width);
             float b = (v[3] + v[4]) * .5f;
             float center = sample(frame, site);
-            repaired.push_back(center > v.back() && center - b > noiseThreshold(noise, b, threshold)
-                                   ? f32ToF16(replacement(frame, site, sensor, noise, sites))
-                                   : frame.pixels[site]);
+            if (center > v.back() && center - b > noiseThreshold(noise, b, threshold)) {
+                repaired.push_back(f32ToF16(replacement(frame, site, sensor, noise, sites)));
+                ++count;
+            } else {
+                repaired.push_back(frame.pixels[site]);
+            }
         }
+        if (stats) stats->correctedPerFrame.push_back(count);
         for (std::size_t i = 0; i < sites.size(); ++i)
             frame.pixels[sites[i]] = repaired[i];
     }
 }
 
-} // namespace
-
-std::vector<std::size_t> RepairHotPixels::run(ComputeContext& context, const Sensor& sensor,
-                                              std::vector<BurstFrame>& frames, NoiseModel noise,
-                                              const Settings& settings) {
+std::vector<std::size_t> repairHotPixels(gpu::ComputeContext& context, const Sensor& sensor,
+                                        std::vector<BurstFrame>& frames, NoiseModel noise,
+                                        const RepairHotPixelsSettings& settings, HotPixelStats* stats) {
     if (!canCompareFrames(sensor, frames)) return {};
     const auto thresholds = detectionThresholds(settings.detectThr);
     auto candidates = detectHotPixelCandidates(context, sensor, frames.front(), noise,
-                                               thresholds.weak, settings.MAX_HOT_PIXELS);
+                                               thresholds.weak, settings.MAX_HOT_PIXELS, stats);
     auto defects = confirmPersistentDefects(candidates, frames, sensor.width, noise,
-                                           thresholds, settings.MAX_REASONABLE_HOTPIXELS);
-    repairFrames(frames, defects, sensor, noise, thresholds.weak);
+                                           thresholds, settings.MAX_REASONABLE_HOTPIXELS, stats);
+    repairFrames(frames, defects, sensor, noise, thresholds.weak, stats);
     return defects;
 }
 
-std::vector<std::size_t> correctHotPixels(ComputeContext& context, const Sensor& sensor,
-                                          std::vector<BurstFrame>& frames, NoiseModel noise,
-                                          const RepairHotPixels::Settings& settings) {
-    return RepairHotPixels::run(context, sensor, frames, noise, settings);
-}
+} // namespace
+
 void RepairHotPixels::run(BurstState& state) {
     const auto& sensor = state.options.sensor;
     auto& sites = state.result.hotPixelSites;
-    sites = correctHotPixels(state.context, sensor, state.frames, state.result.appliedNoise, state.options.tunables);
+    sites = repairHotPixels(state.context, sensor, state.frames, state.result.appliedNoise,
+                            state.options.tunables, state.options.hotPixelStats);
     if (!sites.empty())
         refreshRepairedReference(state.reference, sensor, state.result.geometry, state.frames.front(), sites);
 }
 
+PHOTON_NODE(RepairHotPixels, ());
 } // namespace photon::esd4d
 #endif // PHOTON_DISCOVER_TUNABLES

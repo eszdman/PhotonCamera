@@ -2,7 +2,7 @@
 # Created by eszdman on 21.11.2026.
 #
 
-"""Compare Android PostPipeline.Run and the portable Kompute graph on a merged BGGR DNG.
+"""Compare Android native capture and the standalone Vulkan renderer on a merged BGGR DNG.
 
 Build the target and instrumentation with :app:packageDebug :app:packageDebugAndroidTest
 and -I tools/burst-replay/post-replay.gradle, then install both APKs. The Gradle init
@@ -65,8 +65,8 @@ def run(args):
                 pixels=pixels[y:y+ch,x:x+cw]
                 w,h=cw,ch
             pixels.tofile(work/'post-input.f16')
-        # The instrumentation takes ownership of a native allocation and writes
-        # the real GLES bitmap and gain map in its target app's files directory.
+        # The instrumentation renders from a native allocation and writes
+        # the native capture bitmap and gain map in its target app's files directory.
         target = f'/sdcard/Android/data/{args.package}/files'
         remote = device('shell','mktemp','-d','/data/local/tmp/post-replay.XXXXXXXX',
                         capture_output=True,text=True).stdout.strip()
@@ -80,12 +80,12 @@ def run(args):
                           args.package+'.test/androidx.test.runner.AndroidJUnitRunner',capture_output=True,text=True)
             if 'OK (1 test)' not in proc.stdout:
                 raise RuntimeError(proc.stdout)
-            device('pull',target+'/post-gles.rgba8',target+'/post-gles-gain.rgba8',work)
+            device('pull',target+'/post-native.rgba8',target+'/post-native-gain.rgba8',work)
             device('push',args.runner,remote+'/post_replay')
             device('push',work/'post-input.f16',remote+'/post-input.f16')
             results = {}
             args.output.mkdir(parents=True, exist_ok=True)
-            for mode,reference_name in [('sdr','post-gles'),('gainmap','post-gles-gain')]:
+            for mode,reference_name in [('sdr','post-native'),('gainmap','post-native-gain')]:
                 with (work/(mode+'.log')).open('w') as log:
                     command = [remote+'/post_replay',mode,w,h,1024,remote+'/post-input.f16',remote+'/result',
                                '--tone',args.tone,'--rotation',args.rotation,'--matrix',args.matrix]
@@ -98,7 +98,7 @@ def run(args):
                                     for path in (work/(reference_name+'.rgba8'),work/'native.rgba8')]
                 results[mode] = statistics(reference,native)
                 if mode == 'sdr':
-                    for name,image in [('gles',reference),('kompute',native)]:
+                    for name,image in [('android',reference),('standalone',native)]:
                         Image.fromarray(image).convert('RGB').save(args.output/(name+'.png'))
             report = dict(input=args.dng.name, width=w, height=h,
                           device=device('shell','getprop','ro.product.model',capture_output=True,text=True).stdout.strip(),
@@ -120,7 +120,7 @@ if __name__ == '__main__':
     parser.add_argument('runner', type=Path, help='Android arm64 post_replay executable')
     parser.add_argument('output', type=Path)
     parser.add_argument('--serial')
-    parser.add_argument('--tone', choices=['curve','sky','new','off'], default='curve')
+    parser.add_argument('--tone', choices=['curve','new','off'], default='curve')
     parser.add_argument('--rotation', type=int, choices=[0,90,180,270], default=0)
     parser.add_argument('--matrix', default='1,0,0,0,1,0,0,0,1', help='Nine row-major intermediate-to-sRGB coefficients')
     parser.add_argument('--crop', nargs=2, type=int, metavar=('WIDTH','HEIGHT'))

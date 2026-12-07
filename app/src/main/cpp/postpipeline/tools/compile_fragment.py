@@ -86,7 +86,7 @@ def generate(args):
     sampled_mask = sum(1 << inputs.index(name) for name in set(args.gather_sampler))
     n = len(resources)
     shader = args.name
-    cpp = ['#pragma once', '#include "framework/post/PostPass.hpp"', 'namespace photon::post::shaders {',
+    cpp = ['#pragma once', '#include "postpipeline/PostPass.hpp"', 'namespace photon::post::shaders {',
            f'struct {shader} {{', f'    static constexpr char asset[] = "{shader}";',
            f'    static constexpr unsigned count = {n};', '    struct Parameters {',
            f'        alignas(8) std::array<Size, {n}> sizes{{}};']

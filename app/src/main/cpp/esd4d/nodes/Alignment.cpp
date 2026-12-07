@@ -32,7 +32,6 @@ struct HalideMatcherSettings {
 #ifndef PHOTON_DISCOVER_TUNABLES
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include "Alignment.hpp"
-#include "Burst.hpp"
 #include "halfConvert.h"
 #include "HalideBuffer.h"
 #include "align_pads.h"

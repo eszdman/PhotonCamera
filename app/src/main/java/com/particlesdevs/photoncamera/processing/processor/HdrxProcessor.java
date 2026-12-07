@@ -1,8 +1,6 @@
 package com.particlesdevs.photoncamera.processing.processor;
 
 import com.particlesdevs.photoncamera.processing.encoder.NativeJpeg;
-import android.graphics.Bitmap;
-import com.particlesdevs.photoncamera.BuildConfig;
 import android.graphics.Point;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
@@ -10,7 +8,6 @@ import android.hardware.camera2.CaptureResult;
 import android.os.SystemClock;
 import android.util.Pair;
 
-import com.particlesdevs.photoncamera.processing.opengl.scripts.ESD4D;
 import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.api.Camera2ApiAutoFix;
 import com.particlesdevs.photoncamera.api.CameraMode;
@@ -25,9 +22,7 @@ import com.particlesdevs.photoncamera.processing.ProcessingEventsListener;
 import com.particlesdevs.photoncamera.processing.encoder.HeicSupport;
 import com.particlesdevs.photoncamera.processing.encoder.ImageFormatConfig;
 import com.particlesdevs.photoncamera.processing.encoder.StillEncoder;
-import com.particlesdevs.photoncamera.processing.opengl.postpipeline.PostPipeline;
-import com.particlesdevs.photoncamera.processing.opengl.GLTexture;
-import com.particlesdevs.photoncamera.processing.ultrahdr.GainMapComputer;
+import com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
@@ -120,7 +115,6 @@ public class HdrxProcessor extends ProcessorBase {
         processingEventsListener.onProcessingStarted("HDRX");
         long processingStartMs = SystemClock.elapsedRealtime();
         Allocator.resetPeakMemory();
-        GLTexture.resetPeakVram();
 
         Log.d(TAG, "ApplyHdrX() called from" + Thread.currentThread().getName());
 
@@ -144,9 +138,7 @@ public class HdrxProcessor extends ProcessorBase {
         // each burst frame is repacked at ceil(log2(whiteLevel+1)) bits
         // (2 B/px -> 1.25 B/px at the common 10-bit setting). Frames already
         // packed at arrival (RAW16Saver) are skipped below and act as the
-        // fast path; this loop only handles leftovers. Uploads unpack
-        // on demand (ImageFrame.upload()); the merged output and the
-        // single-frame path stay 16-bit. Only tightly packed buffers are
+        // fast path. Native ESD4D decodes the packed samples during merge. Only tightly packed buffers are
         // repacked; padded layouts keep their current form.
         // Dynamic parameters scale the binned levels later; packing already
         // sees the four-tap sums and must reserve their extra two bits now.
@@ -375,32 +367,19 @@ public class HdrxProcessor extends ProcessorBase {
 
         ByteBuffer output = null;
         // True when output already holds white/black-level normalized fp16
-        // (ESD4D's merge2o renders straight into an R16F buffer).
+        // from native ESD4D.
         boolean outputF16 = false;
         Log.d(TAG, "Packing");
         //WrapperAl.packImages();
         Log.d(TAG, "Packed");
         Log.d(TAG, "Stage[frame-select] elapsed:" + (System.currentTimeMillis() - frameSelectT) + " ms");
-        ESD4D esd4d = null;
         KomputeBurst nativeBurst = null;
         if (images.size() > 1) {
             long mergeStartNs = SystemClock.elapsedRealtimeNanos();
-            if (BuildConfig.BUILD_ESD4D) nativeBurst = KomputeBurst.tryMerge(images, processingParameters);
-            if (nativeBurst != null) {
-                output = nativeBurst.bayer;
-            } else {
-                esd4d = new ESD4D(new Point(width, height), images);
-                esd4d.parameters = processingParameters;
-                try {
-                    esd4d.Run();
-                    output = esd4d.Output;
-                } finally {
-                    esd4d.close();
-                    for (ImageFrame frame : images) if (frame.buffer != null) frame.close();
-                }
-            }
+            nativeBurst = KomputeBurst.merge(images, processingParameters);
+            output = nativeBurst.bayer;
             processingParameters.mergeTimeNs = SystemClock.elapsedRealtimeNanos() - mergeStartNs;
-            Log.d(TAG, (nativeBurst != null ? "Kompute" : "GLES") + " ESD4D merged " + images.size()
+            Log.d(TAG, "Vulkan ESD4D merged " + images.size()
                     + " frames in " + processingParameters.mergeTimeNs / 1_000_000L + " ms");
             long postMergeT = System.currentTimeMillis();
             Allocator.logStage(TAG, "post-merge");
@@ -436,10 +415,9 @@ public class HdrxProcessor extends ProcessorBase {
             Log.e(TAG, "HEIC save mode on unsupported device; JPEG fallback");
             useHeic = false;
         }
-        Bitmap img;
-        PostPipeline pipeline = null;
-        long postSetupNs, renderNs, gainMapNs = 0, overlayNs = 0;
-        try {
+        PostPipeline.Result rendered;
+        long postSetupNs, renderNs;
+        try (PostPipeline pipeline = new PostPipeline()) {
             if (ImageFormatConfig.savesRaw(saveMode)) {
                 // DNG carries uint16 raw counts: re-encode the fp16 merge back to
                 // the IncreasedWL scale (FAKE_WL, black 0) just for the save.
@@ -462,8 +440,7 @@ public class HdrxProcessor extends ProcessorBase {
                     return;
                 }
             }
-            // PostPipeline consumes normalized fp16 raw (Bayer2Float uploads a
-            // FLOAT_16 texture). The single-frame path skips ESD4D, so its raw
+            // PostPipeline consumes normalized FP16. The single-frame path skips ESD4D, so its raw
             // uint16 buffer is normalized here with the sensor levels.
             // Startup owns Vulkan compilation. Keep its wait outside the post-processing metric.
             PhotonCamera.awaitVulkanPipelines();
@@ -477,80 +454,31 @@ public class HdrxProcessor extends ProcessorBase {
 
             processingParameters.noiseModeler.computeStackingNoiseModel(images.size());
 
-            pipeline = new PostPipeline();
-            pipeline.singleSensorFrame = images.size() == 1;
-            if (nativeBurst != null) {
-                nativeBurst.handOffKernels(pipeline);
-            } else if (esd4d != null) {
-                pipeline.kernelSigma = esd4d.kernelGenerationSigma;
-                pipeline.kernelParams = esd4d.kernelsMapCPU;
-                pipeline.kernelParamsSize = esd4d.kernelsMapCPUSize;
-                pipeline.kernelParamsBase = esd4d.kernelsMapBase;
-                // CPU copy handed off; UpscaleCrop nulls the pipeline side after
-                // its GPU upload, freeing the result buffer for the render.
-                esd4d.kernelsMapCPU = null;
-                esd4d.kernelsMapCPUSize = null;
-                esd4d.kernelsMapBase = null;
-            }
+            if (nativeBurst != null) nativeBurst.handOffKernels(pipeline);
 
             long renderCallStartNs = SystemClock.elapsedRealtimeNanos();
             postSetupNs = renderCallStartNs - renderStartNs;
-            img = pipeline.runCapture(output, processingParameters, useHeic ? null : jpeg);
+            rendered = pipeline.runCapture(output, processingParameters, useHeic ? null : jpeg);
             renderNs = SystemClock.elapsedRealtimeNanos() - renderCallStartNs;
             processingParameters.postProcessingTimeNs = postSetupNs + renderNs;
             Allocator.logStage(TAG, "post-render");
             Allocator.logProc(TAG, "post-render");
         } finally {
-            if (output != null && (pipeline == null || !pipeline.isStackFrameReleased())) Allocator.free(output);
+            if (output != null) Allocator.free(output);
             if (nativeBurst != null) nativeBurst.releaseKernels();
-            if (esd4d != null && esd4d.kernelsMapBase != null) Allocator.free(esd4d.kernelsMapBase);
-            if (pipeline != null && pipeline.kernelParamsBase != null) {
-                Allocator.free(pipeline.kernelParamsBase);
-                pipeline.kernelParamsBase = null;
-                pipeline.kernelParams = null;
-            }
         }
         Allocator.logStage(TAG, "post-raw-free");
         Allocator.logProc(TAG, "post-raw-free");
-        // Deterministic collection of pipeline garbage (e.g. ~90 MB transient
-        // Java inside Amaze at 50 MP): survival was GC-timing-dependent before
-        // this (collected-an-encode-survived vs retained-and-LMK). A hint only;
-        // ART still decides, but it removes the flakiness in practice.
-        System.gc();
-
-        PostPipeline.GainMapRaw gm = null;
-        if (!jpeg.isReady() && PhotonCamera.getSettings().ultraHdr) {
-            long gainMapStartNs = SystemClock.elapsedRealtimeNanos();
-            try {
-                gm = pipeline.RunHDRGainMap(processingParameters, img, GainMapComputer.SCALE);
-            } catch (Exception e) {
-                Log.e(TAG, "Ultra HDR gain-map pass failed, falling back to SDR JPEG", e);
-            } finally {
-                gainMapNs = SystemClock.elapsedRealtimeNanos() - gainMapStartNs;
-                processingParameters.postProcessingTimeNs += gainMapNs;
-            }
-        }
-        Allocator.logStage(TAG, "post-gainmap");
-
-        if (!pipeline.debugData.isEmpty()) {
-            long overlayStartNs = SystemClock.elapsedRealtimeNanos();
-            img = overlay(img, pipeline.debugData.toArray(new Bitmap[0]));
-            overlayNs = SystemClock.elapsedRealtimeNanos() - overlayStartNs;
-            processingParameters.postProcessingTimeNs += overlayNs;
-        }
         processingParameters.postPhases = String.format(java.util.Locale.US,
-                "setup=%.1f render=%.1f gainMap=%.1f overlay=%.1f",
-                postSetupNs / 1e6, renderNs / 1e6, gainMapNs / 1e6, overlayNs / 1e6);
+                "setup=%.1f render=%.1f", postSetupNs / 1e6, renderNs / 1e6);
         Log.d("CaptureTiming", "Post wall ms " + processingParameters.postPhases);
         if (PhotonCamera.DEBUG) {
-            processingParameters.peakVramMB = GLTexture.getPeakVramMB();
             processingParameters.peakMemoryMB = Allocator.getPeakMemoryMB();
         }
         exifData.setRenderedProcessing(processingParameters, useHeic);
         if (PhotonCamera.DEBUG) {
             Log.d(TAG, processingParameters.processingTimeDescription()
-                    + " PeakVram=" + processingParameters.peakVramMB
-                    + "MB PeakMemory=" + processingParameters.peakMemoryMB + "MB");
+                    + " PeakMemory=" + processingParameters.peakMemoryMB + "MB");
         }
         try {
             processingEventsListener.onProcessingFinished("HdrX JPG Processing Finished");
@@ -561,7 +489,7 @@ public class HdrxProcessor extends ProcessorBase {
         imageFile = Paths.get(imageFile.toAbsolutePath()
                 + (useHeic ? ".heic" : ".jpg"));
         StillEncoder.Result still = StillEncoder.encodeStill(
-                imageFile, img, gm, exifData, useHeic, jpeg);
+                imageFile, rendered.base, rendered.gainMap, exifData, useHeic, jpeg);
         boolean imageSaved = still.saved;
         imageFile = still.file;
 
@@ -571,13 +499,6 @@ public class HdrxProcessor extends ProcessorBase {
         catch (Exception e){
             Log.d(TAG,"Error in processingEventsListener.notifyImageSavedStatus:"+Log.getStackTraceString(e));
         }
-
-        try {
-            pipeline.close();
-        } catch (Exception e) {
-            Log.e(TAG, "PostPipeline close failed (non-fatal): " + Log.getStackTraceString(e));
-        }
-
 
         Allocator.logStage(TAG, "hdrx-end");
         callback.onFinished();

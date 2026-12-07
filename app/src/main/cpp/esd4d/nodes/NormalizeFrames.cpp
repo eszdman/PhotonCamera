@@ -3,17 +3,18 @@
 //
 
 #include "BurstPipeline.hpp"
-#include "framework/esd4d/ComputeContext.hpp"
+#include "framework/kompute/ComputeContext.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace photon::esd4d {
-
 namespace {
+class NormalizeFrames final : public BurstNode {
+    void run(BurstState&) override;
+};
+
 Geometry validateInputs(const BurstOptions& options, const std::vector<BurstFrame>& frames) {
-    if (options.tunables.profileGpuSync)
-        throw std::invalid_argument("Selected ESD4D diagnostics require GLES");
     if (options.tunables.alignerSelect == AlignerSelect::flownet && !options.tunables.gyroOnly && !options.motion)
         throw std::invalid_argument("FlowNet alignment requires a motion provider");
     const auto& sensor = options.sensor;
@@ -46,8 +47,9 @@ void NormalizeFrames::run(BurstState& state) {
             frame.format = SampleFormat::NormalizedF16;
         }
     }
-    state.context.checkMergeLimits(geometry, options.tunables.mergeType == MergeType::cfaCoverage);
+    checkMergeLimits(state.context, geometry, options.tunables.mergeType == MergeType::cfaCoverage);
     state.result.geometry = geometry;
 }
 
+PHOTON_NODE(NormalizeFrames, ());
 } // namespace photon::esd4d

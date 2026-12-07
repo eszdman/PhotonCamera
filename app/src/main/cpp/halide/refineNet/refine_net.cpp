@@ -1,7 +1,7 @@
 #include "refine_net.h"
 #include "observations.h"
 #ifndef PHOTON_REFINE_NET_APK_ASSETS
-#include "../../esd4d/EmbeddedModelReader.hpp"
+#include "../../framework/EmbeddedModelReader.hpp"
 #include <string>
 CMRC_DECLARE(esdmodel);
 #endif

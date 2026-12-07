@@ -47,9 +47,12 @@ public class RAW16Saver extends DefaultSaver{
                 break;
             case UNLIMITED:
                 Log.d(TAG, "unlimitedaddImage: " + this + " " + mUnlimitedProcessor);
-                mUnlimitedProcessor.unlimitedCycle(image);
-                image.close();
-                bufferLock = false;
+                try {
+                    mUnlimitedProcessor.unlimitedCycle(image);
+                } finally {
+                    image.close();
+                    bufferLock = false;
+                }
                 break;
             default:
                 Log.d(TAG, "start buffer size:" + IMAGE_BUFFER.size());

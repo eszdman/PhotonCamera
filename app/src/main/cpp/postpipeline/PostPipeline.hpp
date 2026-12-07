@@ -3,24 +3,10 @@
 //
 
 #pragma once
+#include "PostNodeSettings.hpp"
 #include "framework/CaptureTimings.hpp"
-#include "framework/esd4d/ComputeContext.hpp"
-#include "nodes/ABLC.hpp"
-#include "nodes/settings/AutoExposureCurve.hpp"
-#include "nodes/Bayer2Float.hpp"
-#include "nodes/DeconvolutionSharpening.hpp"
-#include "nodes/settings/HeadroomRender.hpp"
-#include "nodes/settings/Initial.hpp"
-#include "nodes/settings/KernelNetPrep.hpp"
-#include "nodes/settings/LinearExposure.hpp"
-#include "nodes/LocalLaplacian2.hpp"
-#include "nodes/settings/ModernInitial.hpp"
-#include "nodes/PostPipeline.hpp"
-#include "nodes/KernelDenoiseV3.hpp"
+#include "framework/kompute/ComputeContext.hpp"
 #include "framework/DenoiseSupport.hpp"
-#include "nodes/settings/Sharpen2.hpp"
-#include "nodes/UpscaleCrop.hpp"
-#include "nodes/ESD3D2.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -37,15 +23,19 @@ struct Size {
 };
 enum class Demosaicing { amaze, legacy, quad, monochrome, mergedRgb };
 
-struct LinearSettings {
+struct LinearParameters {
     settings::ABLC blackLevels;
-    Demosaicing demosaicing = Demosaicing::amaze;
     int tileSize = 1024;
     float noiseS = 0, noiseO = 0, quadGradSize = 1.5f;
     std::array<float, 3> whitePoint{1, 1, 1};
     std::array<float, 4> monoBlackLevel{};
     bool denoise = false;
     ESD3D2 esd3d;
+
+    std::array<float, 3> sensorGains() const;
+};
+struct LinearSettings : LinearParameters {
+    Demosaicing demosaicing = Demosaicing::amaze;
 };
 
 struct RgbaImage {
@@ -60,16 +50,15 @@ struct SdrImage {
 struct DisplaySettings {
     settings::LocalLaplacian2 localContrast;
     settings::Sharpen2 sharpen;
-    bool unsharp = false, captureSharpening = false, mirror = false;
-    float sharpness = 0, cropSharpenScale = settings::PostPipeline{}.upscaleSharpenScale, captureRadius = 1,
-          captureIntensity = 0;
+    bool captureSharpening = false, mirror = false;
+    float sharpness = 0, captureRadius = 1, captureIntensity = 0;
     std::array<float, 8> aberration{};
     int rotationDegrees = 0;
     RgbaImage watermark{};
 };
 // Starts after tone mapping and crop expansion, returns the oriented SDR image.
-SdrImage finishDisplay(esd4d::ComputeContext&, const RgbaImage&, const DisplaySettings&, float noiseS = 0,
-                       float noiseO = 0);
+SdrImage finishDisplay(gpu::ComputeContext&, const RgbaImage&, const DisplaySettings&, float noiseS = 0,
+                       float noiseO = 0, const settings::PostPipeline& graph = {});
 
 struct BayerSettings : settings::Bayer2Float {
     int cfaPattern = 0;
@@ -79,14 +68,10 @@ struct BayerSettings : settings::Bayer2Float {
     std::vector<std::uint32_t> gainMap{0x3c003c00, 0x3c003c00};
 };
 
-enum class ToneMode { curve, modern, sky, off };
 struct ToneSettings {
-    ToneMode mode = ToneMode::curve;
     settings::AutoExposureCurve exposure;
-    settings::LinearExposure linear;
     settings::Initial initial;
     settings::ModernInitial modern;
-    settings::HeadroomRender sky;
     // Row-major camera color transforms in the same order as GLProg.setVar.
     std::array<float, 9> sensorToIntermediate{1, 0, 0, 0, 1, 0, 0, 0, 1};
     std::array<float, 9> intermediateToSRGB{1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -103,15 +88,17 @@ struct PostPipelineSettings {
     CaptureTimings* gpuTimings = nullptr;
     settings::PostPipeline graph;
     BayerSettings bayer;
-    LinearSettings linear;
+    LinearParameters linear;
+    int sensorMode = 0;
+    bool mergedRgb = false;
+    LinearSettings linearSettings() const;
     ToneSettings tone;
-    bool deconvolution = true;
     settings::DeconvolutionSharpening sharpening;
     DisplaySettings display;
     // Set wideAspect only when the capture controller has not already zoom-cropped the sensor.
     bool wideAspect = false;
     using Preferences = std::unordered_map<std::string, std::string>;
-    void loadTunables(const Preferences&, int sensorMode, int alignmentMode);
+    void loadTunables(const Preferences&);
     Size fullRawSize{};    // Set on a digitally cropped capture.
     // Transfer the reference map and its generation sigma from a completed native burst.
     std::shared_ptr<const DenoiseSupport> denoiseSupport;
@@ -123,7 +110,7 @@ struct PostPipelineSettings {
     settings::UpscaleCrop upscale;
 };
 // Supply normalized binary16 samples. mergedRgb takes interleaved R,G,B triples.
-SdrImage renderPostPipeline(esd4d::ComputeContext&, Size image, const std::vector<uint16_t>& merged,
+SdrImage renderPostPipeline(gpu::ComputeContext&, Size image, const std::vector<uint16_t>& merged,
                             const PostPipelineSettings&, SdrImage* ultraHdrGainMap = nullptr,
                             float gainMapScale = 6.f);
 
@@ -133,22 +120,22 @@ struct SdrReadback {
     Size size;
     std::shared_ptr<const uint32_t> pixels;
 };
-SdrReadback renderPostReadback(esd4d::ComputeContext&, Size image, const uint16_t* merged,
+SdrReadback renderPostReadback(gpu::ComputeContext&, Size image, const uint16_t* merged,
                                std::size_t sampleCount, const PostPipelineSettings&, SdrImage* ultraHdrGainMap,
                                float gainMapScale);
 
 // Borrows the input until return. The RGBA8 output is valid during the synchronous callback.
-void renderPostPipelineTo(esd4d::ComputeContext&, Size image, const uint16_t* merged, std::size_t sampleCount,
+void renderPostPipelineTo(gpu::ComputeContext&, Size image, const uint16_t* merged, std::size_t sampleCount,
                           const PostPipelineSettings&, SdrImage* ultraHdrGainMap, float gainMapScale,
                           const std::function<void(Size, const uint32_t*)>& writeOutput);
 
 // Merged, already black/white-normalized binary16 samples from ESD4D.
-std::vector<std::uint32_t> renderMergedLinear(esd4d::ComputeContext&, Size,
+std::vector<std::uint32_t> renderMergedLinear(gpu::ComputeContext&, Size,
                                               const std::vector<std::uint16_t>& merged, const BayerSettings&,
                                               const LinearSettings&);
 
 // Starts at the Bayer2Float output boundary. Neutral and blackLevel are in
 // the domains passed to the Java demosaic nodes. Returns packed RGBA16F.
-std::vector<std::uint32_t> renderLinear(esd4d::ComputeContext& context, Size image,
+std::vector<std::uint32_t> renderLinear(gpu::ComputeContext& context, Size image,
                                         const std::vector<float>& calibratedCfa, const LinearSettings& settings);
 } // namespace photon::post

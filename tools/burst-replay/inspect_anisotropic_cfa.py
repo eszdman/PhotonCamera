@@ -140,7 +140,7 @@ def main():
         m = unpack(renderer.run(src, src, (x//2, y//2), .5, 0, .0001))
         crop_raw[name] = m
         np.save(OUT/(name.lower().replace(' ', '-')+'-crop.npy'), m)
-    # AMaZE owns another EGL context. Complete all combine dispatches before
+    # AMaZE runs in the native replay process. Complete all combine dispatches before
     # starting it, since releasing that context does not restore this one.
     ctx.release()
     synthetic = {}

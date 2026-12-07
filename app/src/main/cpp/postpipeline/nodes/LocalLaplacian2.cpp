@@ -50,6 +50,11 @@ struct LocalLaplacian2 {
 namespace photon::post {
 using namespace shaders;
 namespace {
+class LocalLaplacian2 final : public DisplayNode {
+    using DisplayNode::DisplayNode;
+    void run(PostState&) override;
+};
+
 constexpr int anchors = 24, samples = 512, maxLevels = 12;
 SampledR16f remapLut(PostState& s, const settings::LocalLaplacian2& t) {
     const float sigma = std::clamp(t.midtone, .001f, 1.f);
@@ -131,5 +136,7 @@ void LocalLaplacian2::run(PostState& s) {
     reconstruct<recon_rgb>(s, s.rgb, gaussian.front(), current, lut, out);
     s.rgb = out;
 }
+
+PHOTON_NODE(LocalLaplacian2, (const DisplaySettings&));
 } // namespace photon::post
 #endif // PHOTON_DISCOVER_TUNABLES

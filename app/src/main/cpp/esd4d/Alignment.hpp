@@ -3,12 +3,14 @@
 //
 
 #pragma once
-#include "Bayer.hpp"
+#include "Burst.hpp"
+#include <string>
+
+#ifdef __ANDROID__
+struct AAssetManager;
+#endif
 
 namespace photon::esd4d {
-struct BurstOptions;
-struct BurstFrame;
-struct NoiseModel;
 
 // The precise Halide backend caches one Q3 pyramid for a burst. Available
 // when ESD4D_HALIDE_ALIGNMENT is enabled.
@@ -26,4 +28,11 @@ class PreciseAlignment {
     struct State;
     std::unique_ptr<State> state_;
 };
+
+// Load the optional ncnn model once and reuse it across equal-geometry bursts.
+MotionProvider makeFlowNetMotion(Sensor, const std::string& parameters, const std::string& weights,
+                                 int threads = 4);
+#ifdef __ANDROID__
+MotionProvider makeFlowNetMotion(Sensor, AAssetManager*);
+#endif
 } // namespace photon::esd4d

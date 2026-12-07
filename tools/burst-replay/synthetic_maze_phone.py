@@ -36,7 +36,8 @@ def run(transport):
     meta=json.loads((OUT/'phone-gradient-alignment/metadata.json').read_text())
     exact=atlas(folder,meta);wrong=atlas(folder,meta,1.5)
     try:
-        install(ROOT/'outputs/brightness-robustness/bayer-min.apk')
+        apkdir=ROOT.parents[1]/'app/build/outputs/apk/debug'
+        install(apkdir/json.loads((apkdir/'output-metadata.json').read_text())['elements'][0]['outputFile'])
         install(ROOT.parents[1]/'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
         subprocess.run(adb+['shell','mkdir','-p',remote],check=True)
         subprocess.run(adb+['push']+[str(p) for p in folder.iterdir() if p.is_file()]+[remote+'/'],check=True)

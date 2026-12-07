@@ -10,7 +10,7 @@ parameter map and its dimensions, the applied and measured noise models, and any
 confirmed hot-pixel sites. Pass the frame vector with `std::move` to transfer
 ownership and release each alternate frame after upload.
 
-Read `ESD4D.cpp` for the processing order. `buildBurstPipeline` registers the
+`processBurst` in `ESD4D.cpp` registers and runs the
 once-per-burst stages with the same `KomputePipeline` used by C++ PostPipeline.
 It selects noise estimation and hot-pixel repair from the capture settings.
 Alignment starts before KernelNet so the matcher can work while the reference
@@ -160,9 +160,9 @@ guided flow upsampling, warp and merge.
 Declare annotated fields in the source that owns the operation. `ESD4D.cpp`
 owns aligner and gyro selection, `nodes/Alignment.cpp` owns the Halide matcher
 controls, and `nodes/MergeFrames.cpp` owns warp sampling and residual fusion.
-CMake exports these declarations for native callers. When adding settings,
-include their source in the discovery block and their struct as a base of
-`Esd4dTunables` in `tuning/Esd4dTunables.hpp`.
+CMake collects node declarations for both native compilation and settings discovery.
+Add a new settings struct as a base of `Esd4dTunables` in `Tunables.hpp`.
+Base order determines the packed field order.
 Each new field in that struct is automatically included in the preferences
 and the packed snapshot. A checkbox takes the field's native type and default.
 
@@ -177,11 +177,11 @@ For a menu use an enum class. An enumerator may carry a `TUNABLE_LABEL` for disp
 The existing field and enumerator names identify saved preferences.
 
 Clang discovers annotated fields of the `TUNABLE_GROUP` and evaluates their
-C++ default initializers. CMake generates the native member visitor. Gradle
-uses the NDK's Clang to generate the Java preferences and array writer.
-Both builds reject unsupported field types, invalid ranges, and defaults outside
-the range. Android transfers one packed array per merge, with a schema identifier
-in the first slot.
+C++ default initializers. CMake emits the native member visitor and a matching
+metadata array. On Android, `TunableSettingsAdapter` reads that array once via JNI.
+The settings screen, backup and restore, and the ESD4D packet writer all use those
+field descriptors. Stored keys use `pref_tunable_<group>_<field>` in lowercase.
+The first slot of the merge packet carries the native schema identifier.
 
 The JNI entry point refreshes the live object with `photon::tuning::inject(opt.tunables, values)`,
 where `values` is the packed Java snapshot. Desktop callers can use
@@ -210,7 +210,7 @@ noiseMpy=1.25
 
 Run `esd4d_burst burst.txt merged.f16 --tunables settings.txt`. Omitted fields
 keep the manifest settings and schema defaults. `--fixed-noise` takes precedence
-over the file. On Android, alignment comparison and GPU sync profiling select GLES.
+over the file.
 The memory write threshold is 0.80. Lower scores may reuse a stored estimate.
 For black frames without stored calibration, the sensor model supplies the
 capture estimate, with the trained constant fallback available for missing shot noise.
@@ -230,8 +230,8 @@ build/esd4d-pc/esd4d_burst burst.txt merged.f16 --pipeline-cache .cache/esd4d
 build/esd4d-pc/postpipeline/post_replay sdr 4096 3072 1024 merged.f16 out.rgba8 --pipeline-cache .cache/esd4d
 ```
 
-C++ callers use `preparePipelines(directory)` at startup and pass the same directory
-in `BurstOptions::pipelineCacheDirectory` or to the `ComputeContext` used by
+C++ callers use `photon::preparePipelines(directory)` at startup and pass the same directory
+in `BurstOptions::pipelineCacheDirectory` or to the `photon::gpu::ComputeContext` used by
 `renderPostPipeline`. Warm-up compares each embedded module's
 binary and pipeline layout, creates missing or changed pipelines without a dispatch,
 and atomically saves the Vulkan cache. An unchanged launch skips pipeline creation
@@ -247,13 +247,18 @@ such as moire strength update dispatch parameters. Both reuse the startup cache.
 The Android app builds the native backend by default and warms its pipelines on a
 background executor. HdrxProcessor transfers the selected burst frames through JNI.
 PostPipeline receives the merged normalized FP16 Bayer plane and RGBA16F KernelNet
-map. Single-frame captures keep their original path. FlowNet, alignment debug
-comparison, unsupported device limits and unsupported input layouts use GLES.
-Build with `-PphotonBuildEsd4d=false` to use GLES for every burst.
+map. Single-frame and merged captures both render through Vulkan post.
+Android always merges multi-frame HDRX captures with C++ ESD4D. Halide uses the AOT
+matcher where available, FlowNet uses ncnn with the bundled model, and gyro-only
+and alignment-off use the Vulkan merge directly. Android DNG replay and merge benchmarks use the same JNI capture path.
+Debug replay can export the motion fields and packed Bayer regions before and after each Vulkan combine.
 
-The static target is `photon_esd4d`. Enable it from the app's native CMake
-project with `-DPHOTON_BUILD_ESD4D=ON`, or cross-compile the same standalone
-runner and checks with the NDK. For example
+Unlimited RAW streams camera RAW10 or RAW16 planes into a C++ per-pixel average.
+It uses the logical image dimensions and row stride, and normalizes the completed
+stack to 16-bit Bayer for DNG saving or Vulkan post-processing.
+
+The Android app links the `photon_esd4d` static target for post-processing.
+You can also cross-compile the standalone runner and checks with the NDK. For example
 
 ```sh
 cmake -S src/main/cpp/esd4d -B build/esd4d-arm64 -G Ninja \

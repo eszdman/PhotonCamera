@@ -19,7 +19,7 @@ struct Bayer2Float {
 #endif
 
 #ifndef PHOTON_DISCOVER_TUNABLES
-#include "PostNodes.hpp"
+#include "postpipeline/PostGraph.hpp"
 #include "mask_bayer.hpp"
 #include "mask_rgb.hpp"
 #include "accum_rgb.hpp"
@@ -27,7 +27,6 @@ struct Bayer2Float {
 #include "dilate.hpp"
 #include "accum_bayer.hpp"
 #include "tofloat_bayer.hpp"
-#include "kernel_impulse_bayer.hpp"
 #include "tofloat_repaired.hpp"
 #include "mask_repaired.hpp"
 #include "accum_repaired.hpp"
@@ -36,6 +35,16 @@ struct Bayer2Float {
 namespace photon::post {
 using namespace shaders;
 namespace {
+class Bayer2Float final : public PostNode {
+  public:
+    Bayer2Float(const BayerSettings& settings, Size offset) : settings_(settings), offset_(offset) {}
+
+  private:
+    const BayerSettings& settings_;
+    Size offset_;
+    void run(PostState&) override;
+};
+
 using Color = std::array<float, 3>;
 using Words = Plane<Format::words>;
 
@@ -103,16 +112,6 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
 
 } // namespace
 
-void KernelBayerRepair::run(PostState& s) {
-    // A failed kernel inference falls back to ESD3D2 on the original Bayer.
-    if (std::min(s.image.x, s.image.y) < 6 || !s.resolveKernelMap().memory) return;
-    using Pass = shaders::kernel_impulse_bayer;
-    auto repair = s.passes.useProgram<Pass>();
-    repair.setVar(Pass::NoiseModel, {s.settings.noiseS, s.settings.noiseO});
-    s.cfa = s.scalar(s.image);
-    repair.bindInputs(Pass::InputBuffer(s.mergedBayer)).writeTo(s.cfa);
-}
-
 void Bayer2Float::run(PostState& s) {
     Rgba map{s.uploadHalf(settings_.gainMap.data(), settings_.mapSize, 4), settings_.mapSize};
     s.gainMap = map;
@@ -161,5 +160,7 @@ void Bayer2Float::run(PostState& s) {
         s.mergedBayer = {};
     }
 }
+
+PHOTON_NODE(Bayer2Float, (const BayerSettings&, Size));
 } // namespace photon::post
 #endif // PHOTON_DISCOVER_TUNABLES

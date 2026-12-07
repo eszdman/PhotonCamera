@@ -247,8 +247,10 @@ The initial preview used Menon demosaicing and produced misleading color
 artifacts. Those previews and initial reader outputs are archived under
 `outputs/discarded-*` and are excluded from the final comparison.
 
-`amaze_preview.py` now executes all 13 actual Photon AMaZE shader stages through
-desktop EGL, with the app's tile layout, scratch formats and white balance
+`amaze_preview.py` uses the host Vulkan `post_replay` executable. Build the
+`post_replay` CMake target from `app/src/main/cpp/esd4d` and put it on
+`PATH`, or point `PHOTON_POST_REPLAY` at the binary. It uses the native
+AMaZE checkpoint with white balance
 before demosaic. The final camera-matrix/sRGB display transform is identical
 for all variants; no sharpening, spatial denoising or lens shading is added to
 the comparison render. Jamy-L already outputs RGB through its joint merge and
@@ -354,7 +356,7 @@ Use `adb devices -l` and replace transport 1 if necessary. The app's versioned
 APK filename is recorded in `app/build/outputs/apk/debug/output-metadata.json`;
 use the new filename if the project version has changed. The instrumentation
 test uses tinydng, checks decoded pixel SHA-256 and all four black levels against
-the desktop manifest, and runs the real ESD4D merge. Saved preferences are
+the desktop manifest, and runs the capture pipeline through C++ ESD4D and Vulkan. Saved preferences are
 restored in `finally`; adaptive profile storage is disabled during replay.
 Results go into app-specific external storage, avoiding scoped-storage failure
 when reading a non-media JSON file in DCIM.

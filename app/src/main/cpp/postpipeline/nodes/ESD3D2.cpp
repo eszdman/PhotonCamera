@@ -69,7 +69,7 @@ struct ESD3D2 {
 #endif // PHOTON_POST_ESD3D2
 
 #ifndef PHOTON_DISCOVER_TUNABLES
-#include "framework/post/PostState.hpp"
+#include "postpipeline/PostGraph.hpp"
 #include "convdiff.hpp"
 #include "esd_gradient_luma.hpp"
 #include "esd3d2_radial.hpp"
@@ -184,5 +184,6 @@ void ESD3D2::run(PostState& state) const {
         case Version::adaptive_radius: return process<esd3d2_steered, esd3d2_adaptive>(state);
     }
 }
+PHOTON_NODE(ESD3D2, (const ESD3D2&));
 } // namespace photon::post
 #endif // PHOTON_DISCOVER_TUNABLES

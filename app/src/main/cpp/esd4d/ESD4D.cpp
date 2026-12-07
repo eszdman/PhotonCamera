@@ -32,6 +32,9 @@ struct Esd4dPipelineSettings {
 
 #ifndef PHOTON_DISCOVER_TUNABLES
 #include "BurstPipeline.hpp"
+#include "framework/kompute/ComputeContext.hpp"
+#include <stdexcept>
+#include <utility>
 
 namespace photon::esd4d {
 
@@ -46,41 +49,28 @@ bool usesHalideAlignment(const BurstOptions& options, std::size_t frameCount) {
 #endif
 }
 
-namespace {
-std::vector<std::size_t> mergeOrder(const std::vector<BurstFrame>& frames) {
-    std::size_t shortest = 0;
-    float minimum = 1;
-    for (std::size_t i = 1; i < frames.size(); ++i) {
-        float exposure = frames[i].exposure();
-        if (exposure < minimum) {
-            shortest = i;
-            minimum = exposure;
-        }
-    }
-    std::vector<std::size_t> order;
-    order.reserve(frames.size() - 1);
-    if (shortest) order.push_back(shortest);
-    for (std::size_t i = 1; i < frames.size(); ++i)
-        if (i != shortest) order.push_back(i);
-    return order;
+BurstResult processBurst(const BurstOptions& options, std::vector<BurstFrame> frames) {
+    return processBurst(options, std::move(frames), std::make_shared<gpu::ComputeContext>(options.pipelineCacheDirectory));
 }
 
-class StartAlignment final : public BurstNode {
-    void run(BurstState& state) override {
-        state.alignment.emplace(state, mergeOrder(state.frames));
-    }
-};
-} // namespace
+BurstResult processBurst(const BurstOptions& options, std::vector<BurstFrame> frames,
+                         std::shared_ptr<gpu::ComputeContext> context) {
+    if (!context) throw std::invalid_argument("Missing compute context");
+    BurstState state{*context, options, frames, usesHalideAlignment(options, frames.size())};
+    state.result.appliedNoise = options.sensorNoise;
 
-BurstGraph buildBurstPipeline(const Esd4dTunables& settings) {
     BurstGraph nodes;
-    nodes.add<NormalizeFrames>("NormalizeFrames");
-    nodes.add<PackReference>("PackReference");
-    if (settings.enableAdaptiveNoise) nodes.add<EstimateNoise>("EstimateNoise");
-    if (settings.enableHotPixelCorrection) nodes.add<RepairHotPixels>("RepairHotPixels");
-    nodes.add<StartAlignment>("StartAlignment");
-    nodes.add<MergeFrames>("MergeFrames");
-    return nodes;
+    nodes.add(node::NormalizeFrames);
+    nodes.add(node::PackReference);
+    if (options.tunables.enableAdaptiveNoise) nodes.add(node::EstimateNoise);
+    if (options.tunables.enableHotPixelCorrection) nodes.add(node::RepairHotPixels);
+    nodes.add(node::StartAlignment);
+    nodes.add(node::MergeFrames);
+    nodes.forEachNode([&](const char* name, auto& node) {
+        node.run(state);
+        state.mark(name);
+    });
+    return std::move(state.result);
 }
 
 } // namespace photon::esd4d

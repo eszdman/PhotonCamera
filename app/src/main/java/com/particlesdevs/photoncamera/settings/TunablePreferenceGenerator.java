@@ -8,7 +8,8 @@ import androidx.preference.PreferenceGroup;
 import androidx.preference.PreferenceScreen;
 
 import com.particlesdevs.photoncamera.util.Log;
-import com.particlesdevs.photoncamera.settings.annotations.Tunable;
+import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter.Setting;
+import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter.Type;
 import com.particlesdevs.photoncamera.settings.annotations.TunableAction;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableActionPreference;
@@ -17,7 +18,6 @@ import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableListP
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableSeekBarPreference;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -69,39 +69,28 @@ public class TunablePreferenceGenerator {
             Log.d(TAG, "Context: " + (context != null ? "OK" : "NULL"));
             Log.d(TAG, "PreferenceScreen: " + (tunableSubmenu != null ? "OK" : "NULL"));
             
-            if (TUNABLE_CLASSES.isEmpty()) {
-                Log.w(TAG, "No tunable classes registered - UI will not be generated!");
-                return;
+            Map<String, List<Setting>> categorizedFields = new HashMap<>();
+            for (Setting field : TunableSettingsAdapter.settings(TUNABLE_CLASSES)) {
+                categorizedFields.computeIfAbsent(field.category, ignored -> new ArrayList<>()).add(field);
             }
-            
-            // Group preferences by category
-            Map<String, List<TunableFieldInfo>> categorizedFields = new HashMap<>();
-            
-            // Scan all registered classes
-            for (Class<?> clazz : TUNABLE_CLASSES) {
-                Log.d(TAG, "About to scan class: " + clazz.getName());
-                scanClass(clazz, categorizedFields);
-            }
-            
+
             Log.d(TAG, "Found " + categorizedFields.size() + " categories");
             
             // Create preference categories and add preferences
-            for (Map.Entry<String, List<TunableFieldInfo>> entry : categorizedFields.entrySet()) {
+            for (Map.Entry<String, List<Setting>> entry : categorizedFields.entrySet()) {
                 String categoryName = entry.getKey();
-                List<TunableFieldInfo> fields = entry.getValue();
+                List<Setting> fields = entry.getValue();
                 
                 Log.d(TAG, "Processing category: " + categoryName + " with " + fields.size() + " fields");
                 
-                // Sort by order
-                fields.sort((a, b) -> Integer.compare(a.order, b.order));
                 
                 // Find or create category in the tunable submenu
                 PreferenceGroup category = findOrCreateCategory(context, tunableSubmenu, categoryName);
                 Log.d(TAG, "Category created/found: " + categoryName);
                 
                 // Add preferences for each field
-                for (TunableFieldInfo fieldInfo : fields) {
-                    //Log.d(TAG, "Adding preference for: " + fieldInfo.fieldName);
+                for (Setting fieldInfo : fields) {
+                    //Log.d(TAG, "Adding preference for: " + fieldInfo.name);
                     addPreference(context, category, fieldInfo);
                 }
             }
@@ -133,43 +122,6 @@ public class TunablePreferenceGenerator {
         }
     }
     
-    private static void scanClass(Class<?> clazz, Map<String, List<TunableFieldInfo>> categorizedFields) {
-        String className = clazz.getSimpleName();
-        Log.d(TAG, "Scanning class: " + className);
-        
-        Field[] fields = clazz.getDeclaredFields();
-        Log.d(TAG, "Found " + fields.length + " fields in " + className);
-        
-        int fieldOrder = 0; // Track field declaration order
-        
-        for (Field field : fields) {
-            //Log.d(TAG, "Checking field: " + field.getName() + ", has annotation: " + field.isAnnotationPresent(Tunable.class));
-            if (field.isAnnotationPresent(Tunable.class)) {
-                Tunable annotation = field.getAnnotation(Tunable.class);
-                if (annotation == null) {
-                    Log.w(TAG, "Field " + field.getName() + " has @Tunable but annotation is null!");
-                    continue;
-                }
-                
-                TunableFieldInfo info = new TunableFieldInfo();
-                info.className = className;
-                info.classType = clazz;
-                info.fieldName = field.getName();
-                info.fieldType = field.getType();
-                info.annotation = annotation;
-                info.order = fieldOrder++; // Use declaration order
-                
-                String category = annotation.category();
-                if (!categorizedFields.containsKey(category)) {
-                    categorizedFields.put(category, new ArrayList<>());
-                }
-                categorizedFields.get(category).add(info);
-                
-                //Log.d(TAG, "Found tunable field: " + className + "." + field.getName() + " (order: " + info.order + ")");
-            }
-        }
-    }
-    
     private static PreferenceGroup findOrCreateCategory(Context context, PreferenceScreen screen, String categoryName) {
         String categoryKey = "pref_category_tunable_" + categoryName.toLowerCase(Locale.ROOT).replace(" ", "_");
         PreferenceGroup existing = screen.findPreference(categoryKey);
@@ -185,49 +137,45 @@ public class TunablePreferenceGenerator {
         return category;
     }
     
-    private static void addPreference(Context context, PreferenceGroup category, TunableFieldInfo info) {
-        Tunable annotation = info.annotation;
-        String prefKey = "pref_tunable_" + info.className.toLowerCase() + "_" + info.fieldName.toLowerCase();
+    private static void addPreference(Context context, PreferenceGroup category, Setting info) {
+        String prefKey = info.key;
         if (category.findPreference(prefKey) != null) return;
 
         // String fields with entries/entryValues become a list selector
-        if (info.fieldType == String.class
-                && annotation.entries().length > 0
-                && annotation.entryValues().length > 0) {
+        if (info.type == Type.CHOICE
+                && info.entries.length > 0
+                && info.entryValues.length > 0) {
             addListPreference(context, category, prefKey, info);
             return;
         }
 
         // step == 0 means plain text input without a slider
-        if (annotation.step() == 0f) {
+        if (info.step == 0f && info.type != Type.FILE) {
             addFreeTextPreference(context, category, prefKey, info);
             return;
         }
 
         // Check if this should be a checkbox (min=0, max=1, step=1)
-        float min = annotation.min();
-        float max = annotation.max();
-        float step = annotation.step();
+        float min = info.min;
+        float max = info.max;
+        float step = info.step;
         boolean isCheckbox = (min == 0.0f && max == 1.0f && step == 1.0f);
         
         // Create appropriate preference based on type
-        if (info.fieldType == float.class || info.fieldType == Float.class ||
-            info.fieldType == double.class || info.fieldType == Double.class ||
-            info.fieldType == int.class || info.fieldType == Integer.class ||
-            info.fieldType == boolean.class || info.fieldType == Boolean.class) {
+        if (info.type == Type.DECIMAL || info.type == Type.INTEGER || info.type == Type.BOOLEAN) {
 
             // Use checkbox for boolean-like tunables (min=0, max=1, step=1)
             if (isCheckbox) {
                 TunableCheckBoxPreference checkBox = new TunableCheckBoxPreference(context);
                 checkBox.setKey(prefKey);
-                checkBox.setTitle(annotation.title());
+                checkBox.setTitle(info.title);
 
-                if (!annotation.description().isEmpty()) {
-                    checkBox.setSummary(annotation.description());
+                if (!info.description.isEmpty()) {
+                    checkBox.setSummary(info.description);
                 }
 
                 // Get default value and convert to int (0 or 1)
-                float defaultValue = getFieldDefaultValue(info);
+                float defaultValue = (float) info.defaultValue;
                 int intDefault = (defaultValue != 0.0f) ? 1 : 0;
                 checkBox.setDefaultValue(intDefault);
 
@@ -238,15 +186,15 @@ public class TunablePreferenceGenerator {
                 // Create seekbar preference for other numeric types
                 TunableSeekBarPreference seekBar = new TunableSeekBarPreference(context);
                 seekBar.setKey(prefKey);
-                seekBar.setTitle(annotation.title());
+                seekBar.setTitle(info.title);
 
-                if (!annotation.description().isEmpty()) {
-                    seekBar.setSummary(annotation.description());
+                if (!info.description.isEmpty()) {
+                    seekBar.setSummary(info.description);
                 }
 
                 // Set min/max/step
-                seekBar.setMinValue(annotation.min());
-                seekBar.setMaxValue(annotation.max());
+                seekBar.setMinValue(info.min);
+                seekBar.setMaxValue(info.max);
 
                 // Auto-detect if float based on step value
                 // If step has decimals (not a whole number), treat as float
@@ -256,14 +204,14 @@ public class TunablePreferenceGenerator {
                 seekBar.setIsFloat(isFloat);
 
                 // Calculate step per unit (for seekbar)
-                float range = annotation.max() - annotation.min();
+                float range = info.max - info.min;
                 int stepsPerUnit = (int) (1.0f / step);
                 seekBar.setStepPerUnit(Math.max(1, stepsPerUnit));
 
-                //Log.d(TAG, "Field " + info.fieldName + " - step: " + step + ", isFloat: " + isFloat + ", stepsPerUnit: " + stepsPerUnit);
+                //Log.d(TAG, "Field " + info.name + " - step: " + step + ", isFloat: " + isFloat + ", stepsPerUnit: " + stepsPerUnit);
 
                 // Get default value from the actual field
-                float defaultValue = getFieldDefaultValue(info);
+                float defaultValue = (float) info.defaultValue;
 
                 // Set default value AFTER isFloat and stepPerUnit are set
                 seekBar.setDefaultValue(defaultValue);
@@ -275,15 +223,15 @@ public class TunablePreferenceGenerator {
 
                 //Log.d(TAG, "Added seekbar preference: " + prefKey + " with default: " + defaultValue);
             }
-        } else if (info.fieldType == java.io.File.class) {
+        } else if (info.type == Type.FILE) {
             // Create PNG preference for File type fields
             TunablePngPreference pngPref = new TunablePngPreference(context);
             pngPref.setKey(prefKey);
-            pngPref.setTitle(annotation.title());
-            pngPref.setAllowedPngSizes(annotation.allowedPngSizes());
+            pngPref.setTitle(info.title);
+            pngPref.setAllowedPngSizes(info.allowedPngSizes);
 
-            if (!annotation.description().isEmpty()) {
-                pngPref.setSummary(annotation.description());
+            if (!info.description.isEmpty()) {
+                pngPref.setSummary(info.description);
             } else {
                 pngPref.setSummary("None selected");
             }
@@ -298,25 +246,20 @@ public class TunablePreferenceGenerator {
      * Creates a plain text input preference (no slider) when the annotation step is 0.
      * The value is stored as a String and parsed back to the field type on injection.
      */
-    private static void addFreeTextPreference(Context context, PreferenceGroup category, String prefKey, TunableFieldInfo info) {
-        Tunable annotation = info.annotation;
-        float defaultValue = getFieldDefaultValue(info);
-        Class<?> fieldType = info.fieldType;
+    private static void addFreeTextPreference(Context context, PreferenceGroup category, String prefKey, Setting info) {
+        float defaultValue = (float) info.defaultValue;
+        Type fieldType = info.type;
 
         EditTextPreference editText = new EditTextPreference(context);
         editText.setKey(prefKey);
-        editText.setTitle(annotation.title());
-        editText.setDialogTitle(annotation.title());
+        editText.setTitle(info.title);
+        editText.setDialogTitle(info.title);
         editText.setIconSpaceReserved(false);
 
         int inputType;
-        if (fieldType == float.class || fieldType == Float.class
-                || fieldType == double.class || fieldType == Double.class) {
+        if (fieldType == Type.DECIMAL) {
             inputType = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL;
-        } else if (fieldType == int.class || fieldType == Integer.class
-                || fieldType == long.class || fieldType == Long.class
-                || fieldType == short.class || fieldType == Short.class
-                || fieldType == byte.class || fieldType == Byte.class) {
+        } else if (fieldType == Type.INTEGER) {
             inputType = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED;
         } else {
             inputType = InputType.TYPE_CLASS_TEXT;
@@ -329,7 +272,7 @@ public class TunablePreferenceGenerator {
             }
         });
 
-        String description = annotation.description();
+        String description = info.description;
         editText.setSummaryProvider(preference -> {
             String value = editText.getText();
             String display = value != null ? value : formatDefault(defaultValue, fieldType);
@@ -344,21 +287,20 @@ public class TunablePreferenceGenerator {
      * Creates a ListPreference (dropdown/dialog list) when the annotation provides entries and entryValues.
      * Supports long press to reset to default.
      */
-    private static void addListPreference(Context context, PreferenceGroup category, String prefKey, TunableFieldInfo info) {
-        Tunable annotation = info.annotation;
+    private static void addListPreference(Context context, PreferenceGroup category, String prefKey, Setting info) {
         TunableListPreference listPref = new TunableListPreference(context);
         listPref.setKey(prefKey);
-        listPref.setTitle(annotation.title());
-        listPref.setDialogTitle(annotation.title());
+        listPref.setTitle(info.title);
+        listPref.setDialogTitle(info.title);
 
-        listPref.setEntries(annotation.entries());
-        listPref.setEntryValues(annotation.entryValues());
+        listPref.setEntries(info.entries);
+        listPref.setEntryValues(info.entryValues);
 
         // Resolve default from annotation defaultValue: numeric match first, then index
         String defaultValue = null;
-        float def = annotation.defaultValue();
+        float def = (float) info.defaultValue;
         if (def != -999999f) {
-            for (String val : annotation.entryValues()) {
+            for (String val : info.entryValues) {
                 try {
                     if (Float.parseFloat(val) == def) {
                         defaultValue = val;
@@ -367,11 +309,11 @@ public class TunablePreferenceGenerator {
                 } catch (NumberFormatException ignored) {
                 }
             }
-            if (defaultValue == null && def >= 0 && def < annotation.entryValues().length) {
-                defaultValue = annotation.entryValues()[(int) def];
+            if (defaultValue == null && def >= 0 && def < info.entryValues.length) {
+                defaultValue = info.entryValues[(int) def];
             }
         }
-        if (defaultValue == null) defaultValue = annotation.entryValues()[0];
+        if (defaultValue == null) defaultValue = info.entryValues[0];
         listPref.setDefaultValue(defaultValue);
         listPref.setSummaryProvider(ListPreference.SimpleSummaryProvider.getInstance());
 
@@ -379,34 +321,10 @@ public class TunablePreferenceGenerator {
         Log.d(TAG, "Added list preference: " + prefKey + " with default: " + defaultValue);
     }
 
-    private static String formatDefault(float defaultValue, Class<?> fieldType) {
-        if (fieldType == float.class || fieldType == Float.class
-                || fieldType == double.class || fieldType == Double.class) {
+    private static String formatDefault(float defaultValue, Type fieldType) {
+        if (fieldType == Type.DECIMAL) {
             return String.valueOf(defaultValue);
         }
         return String.valueOf((int) defaultValue);
     }
-
-    private static float getFieldDefaultValue(TunableFieldInfo info) {
-        // Check if default value is specified in annotation
-        float annotationDefault = info.annotation.defaultValue();
-        if (annotationDefault != -999999f) {
-            //Log.d(TAG, "Using annotation default for " + info.fieldName + ": " + annotationDefault);
-            return annotationDefault;
-        }
-        
-        // Try to read from static field analysis (fallback)
-        Log.w(TAG, "No default value in annotation for " + info.fieldName + ", using min value: " + info.annotation.min());
-        return info.annotation.min(); // Fallback to min value
-    }
-    
-    private static class TunableFieldInfo {
-        String className;
-        Class<?> classType;
-        String fieldName;
-        Class<?> fieldType;
-        Tunable annotation;
-        int order;
-    }
 }
-

@@ -17,6 +17,9 @@ import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunableActio
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -40,6 +43,18 @@ public class TunableActionTest {
         public void invalidInstanceMethod() {}
     }
 
+    @Test public void adaptiveNoiseResetIsRegisteredAsAConfirmedMergeAction() throws Exception {
+        assertTrue(Arrays.asList(TunableRegistry.TUNABLE_CLASSES).contains(DynamicNoiseStore.class));
+        Method reset = DynamicNoiseStore.class.getDeclaredMethod("resetAdaptiveNoiseModel");
+        assertTrue(Modifier.isStatic(reset.getModifiers()));
+        assertTrue(Modifier.isPublic(reset.getModifiers()));
+        assertEquals(void.class, reset.getReturnType());
+        TunableAction action = reset.getAnnotation(TunableAction.class);
+        assertNotNull(action);
+        assertEquals("Merge", action.category());
+        assertFalse(action.confirmation().isEmpty());
+    }
+
     @Test public void generatedActionIsExplicitNonPersistentAndRunsOffMainThread() throws Exception {
         Actions.calls = 0;
         Actions.ranOnMain = true;
@@ -59,8 +74,10 @@ public class TunableActionTest {
             assertNull(screen.findPreference("pref_tunable_action_actions_invalidinstancemethod"));
             assertEquals(0, Actions.calls);
             // Generating again must not duplicate or execute an action.
+            int categories = screen.getPreferenceCount();
             TunablePreferenceGenerator.generatePreferences(context, screen);
-            assertEquals(1, screen.getPreferenceCount());
+            assertEquals(categories, screen.getPreferenceCount());
+            assertSame(button, screen.findPreference("pref_tunable_action_actions_run"));
             assertEquals(0, Actions.calls);
             assertTrue(button.getOnPreferenceClickListener().onPreferenceClick(button));
         });

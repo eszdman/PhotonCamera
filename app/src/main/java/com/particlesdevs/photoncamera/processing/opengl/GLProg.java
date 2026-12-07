@@ -38,13 +38,6 @@ public class GLProg implements AutoCloseable {
         }
     }
     private final Map<String, ComputeAsset> computeAssets = new HashMap<>();
-    // Counts actual compiler calls across render contexts for the release replay benchmark.
-    private static final java.util.concurrent.atomic.AtomicInteger shaderCompilations =
-            new java.util.concurrent.atomic.AtomicInteger();
-    public static int shaderCompilationCount() {
-        return shaderCompilations.get();
-    }
-
     private int vertexShader;
     private final GLSquareModel mSquare = new GLSquareModel();
     public int mCurrentProgramActive;
@@ -341,7 +334,6 @@ public class GLProg implements AutoCloseable {
             // Pass in the shader source.
             glShaderSource(shaderHandle, shaderSource);
             // Compile the shader.
-            shaderCompilations.incrementAndGet();
             glCompileShader(shaderHandle);
             // Get the compilation status.
             final int[] compileStatus = new int[1];

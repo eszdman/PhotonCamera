@@ -12,7 +12,7 @@ struct PackedReference {
 };
 
 struct BurstState {
-    ComputeContext& context;
+    gpu::ComputeContext& context;
     const BurstOptions& options;
     std::vector<BurstFrame>& frames;
     bool useHalide;
@@ -25,15 +25,13 @@ struct BurstState {
     }
 };
 
-using BurstGraph = KomputePipeline<BurstState>;
-BurstGraph buildBurstPipeline(const Esd4dTunables&);
+using BurstGraph = gpu::KomputePipeline<BurstState>;
+using BurstNode = gpu::KomputeNode<BurstState>;
 
-class NormalizeFrames final : public KomputeNode<BurstState> {
-    void run(BurstState&) override;
-};
-class PackReference final : public KomputeNode<BurstState> {
-    void run(BurstState&) override;
-};
+namespace node {
+#include "BurstNodeCatalog.inc"
+}
+
 void refreshRepairedReference(PackedReference&, const Sensor&, const Geometry&, const BurstFrame&,
                              const std::vector<std::size_t>& repairedSites);
 

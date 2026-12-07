@@ -20,7 +20,6 @@ import androidx.annotation.StringRes;
 import androidx.core.content.ContextCompat;
 import androidx.core.os.HandlerCompat;
 
-import com.particlesdevs.photoncamera.BuildConfig;
 import com.particlesdevs.photoncamera.crash.CrashReports;
 import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.capture.CaptureController;
@@ -31,16 +30,12 @@ import com.particlesdevs.photoncamera.debugclient.Debugger;
 import com.particlesdevs.photoncamera.pro.SensorSpecifics;
 import com.particlesdevs.photoncamera.pro.Specific;
 import com.particlesdevs.photoncamera.pro.SupportedDevice;
-import com.particlesdevs.photoncamera.processing.ml.FlowNetNcnnProcessor;
-import com.particlesdevs.photoncamera.processing.ml.KernelNetNcnnProcessor;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.processing.render.PreviewParameters;
 import com.particlesdevs.photoncamera.settings.MigrationManager;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.settings.SettingsManager;
-import com.particlesdevs.photoncamera.settings.TunableInjector;
 import com.particlesdevs.photoncamera.settings.TunableSettingsManager;
-import com.particlesdevs.photoncamera.settings.merge.ESD4D;
 import com.particlesdevs.photoncamera.ui.SplashActivity;
 import com.particlesdevs.photoncamera.util.AssetLoader;
 import com.particlesdevs.photoncamera.util.Log;
@@ -242,18 +237,15 @@ public class PhotonCamera extends Application {
 
     /** Called from processing workers before the first native post render. */
     public static boolean awaitVulkanPipelines() {
-        return BuildConfig.BUILD_ESD4D && sPhotonCamera.vulkanPipelinesReady.join();
+        return sPhotonCamera.vulkanPipelinesReady.join();
     }
 
     private boolean burstKernelPrepared; // Accessed on executorService.
 
     public void warmBurstKernelNet(int width, int height, int cfa) {
-        if (!BuildConfig.BUILD_ESD4D || cfa < 0 || cfa > 3) return;
+        if (cfa < 0 || cfa > 3) return;
         executorService.execute(() -> {
             if (burstKernelPrepared) return;
-            ESD4D tuning = new ESD4D();
-            TunableInjector.inject(tuning);
-            if (!tuning.supportsKomputeMerge()) return;
             try {
                 System.loadLibrary("ncnnMl");
                 long start = System.nanoTime();
@@ -271,25 +263,21 @@ public class PhotonCamera extends Application {
     private void initModules() {
 
         SimpleStorageHelper.init(this);
-        if (BuildConfig.BUILD_ESD4D) {
-            executorService.execute(() -> {
-                boolean ready = false;
-                try {
-                    System.loadLibrary("ncnnMl");
-                    long start = System.nanoTime();
-                    int prepared = prepareVulkanPipelines(getCacheDir().getAbsolutePath());
-                    Log.d("PhotonCamera", "Prepared " + prepared + " Vulkan merge/post pipelines in "
-                            + (System.nanoTime() - start) / 1_000_000 + " ms");
-                    ready = true;
-                } catch (RuntimeException | LinkageError e) {
-                    android.util.Log.w("PhotonCamera", "Vulkan pipeline warm-up unavailable", e);
-                } finally {
-                    vulkanPipelinesReady.complete(ready);
-                }
-            });
-        }
-
-        KernelNetNcnnProcessor.start(this);
+        executorService.execute(() -> {
+            boolean ready = false;
+            try {
+                System.loadLibrary("ncnnMl");
+                long start = System.nanoTime();
+                int prepared = prepareVulkanPipelines(getCacheDir().getAbsolutePath());
+                Log.d("PhotonCamera", "Prepared " + prepared + " Vulkan merge/post pipelines in "
+                        + (System.nanoTime() - start) / 1_000_000 + " ms");
+                ready = true;
+            } catch (RuntimeException | LinkageError e) {
+                android.util.Log.w("PhotonCamera", "Vulkan pipeline warm-up unavailable", e);
+            } finally {
+                vulkanPipelinesReady.complete(ready);
+            }
+        });
 
         SensorManager sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -307,12 +295,6 @@ public class PhotonCamera extends Application {
         PreferenceKeys.initialise(mSettingsManager);
 
         mSettings = new Settings();
-
-        ESD4D mergeTuning = new ESD4D();
-        TunableInjector.inject(mergeTuning);
-        if (!mergeTuning.gyroOnly && "flownet".equals(mergeTuning.alignerSelect)) {
-            FlowNetNcnnProcessor.start(this);
-        }
 
         //mParameters = new Parameters();
         mPreviewParameters = new PreviewParameters();

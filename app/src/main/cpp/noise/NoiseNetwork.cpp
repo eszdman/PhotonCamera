@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 #ifdef PHOTON_EMBED_NOISE_MODEL
-#include "../esd4d/EmbeddedModelReader.hpp"
+#include "../framework/EmbeddedModelReader.hpp"
 #include <string>
 CMRC_DECLARE(esdmodel);
 #endif

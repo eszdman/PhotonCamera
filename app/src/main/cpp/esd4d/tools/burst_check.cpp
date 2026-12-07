@@ -5,12 +5,10 @@
 #include "halfConvert.h"
 #include "packedRaw.hpp"
 #include "Alignment.hpp"
-#include "Burst.hpp"
+#include "BurstPipeline.hpp"
 #include "Tunables.hpp"
-#include "framework/esd4d/ComputeContext.hpp"
-#include "HotPixels.hpp"
+#include "framework/kompute/ComputeContext.hpp"
 #include "KernelMap.hpp"
-#include "Noise.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -151,11 +149,14 @@ void testMergeReplay() {
         for (int i = 0; i < options.sensor.width * options.sensor.height; ++i)
             frame.pixels.push_back(f32ToF16((32.f + (i + 3 * n) % 64) / (256.f * frame.layerMultiplier)));
     }
-    auto context = std::make_shared<ComputeContext>();
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
     const auto base = packBayer(options.sensor, frames[0].pixels, frames[0].format, 1);
     for (bool coverage : {false, true}) {
         options.tunables.mergeType = coverage ? MergeType::cfaCoverage : MergeType::current;
         auto capture = processBurst(options, frames, context);
+        require(capture.appliedNoise.s == options.sensorNoise.s && capture.appliedNoise.o == options.sensorNoise.o &&
+                    !capture.measuredNoise && capture.noiseConfidence == 0,
+                "Disabled estimator did not retain the supplied model");
         RobustMerge replay(context, capture.geometry, base, capture.kernelMap, true, false, coverage);
         for (auto index : {2, 1, 3}) { // The shortest exposure merges first.
             const auto& frame = frames[index];
@@ -264,7 +265,7 @@ void testKernelNet() {
     const auto geometry = geometryFor({2 * w, 2 * h, 0, {}, 1023});
     require(warmKernelMap(geometry), "First KernelNet warmup was skipped");
     require(!warmKernelMap(geometry), "KernelNet warmup ran twice");
-    ComputeContext ctx;
+    photon::gpu::ComputeContext ctx;
     auto map = inferKernelMap(ctx, luma, w, h, .0125f);
     struct Expected {
         int x, y;
@@ -420,18 +421,25 @@ void testNoiseCalibration() {
                 frame.pixels.push_back(f32ToF16(std::clamp(noisy, 0.f, 1.f)));
             }
     }
-    const auto geometry = geometryFor(opts.sensor);
-    auto guide = kernelLuma(geometry, packBayer(opts.sensor, frames[0].pixels, frames[0].format, 1));
+    photon::gpu::ComputeContext context;
+    BurstState state{context, opts, frames, false};
+    state.result.geometry = geometryFor(opts.sensor);
+    const auto& geometry = state.result.geometry;
+    auto& guide = state.reference.guide;
+    guide = kernelLuma(geometry, packBayer(opts.sensor, frames[0].pixels, frames[0].format, 1));
+    BurstGraph graph;
+    graph.add(node::EstimateNoise);
+    const auto& result = state.result;
     bool committed = false;
     opts.calibration.commit = [&](NoiseModel model, float confidence) {
         require(confidence >= .8f, "Low confidence measurement reached memory");
         committed = true;
         return std::optional<NoiseModel>{model};
     };
-    auto result = calibrateNoise(opts, geometry, guide, 1);
-    require(result.measured && result.confidence > 0 && committed == (result.confidence >= .8f),
+    graph.runAll(state);
+    require(result.measuredNoise && result.noiseConfidence > 0 && committed == (result.noiseConfidence >= .8f),
             "Image estimate did not follow confidence policy");
-    const double predicted = result.applied.s * .15 + result.applied.o;
+    const double predicted = result.appliedNoise.s * .15 + result.appliedNoise.o;
     const double expected = opts.sensorNoise.s * .15 + opts.sensorNoise.o;
     require(std::abs(std::sqrt(predicted / expected) - 1) < .25, "Incorrect guide noise sigma");
     // A dim scene can span multiple shadow levels with no midtone tiles.
@@ -444,22 +452,19 @@ void testNoiseCalibration() {
             guide[y * kernelLumaWidth(geometry) + x] = std::sqrt(std::max(0.f, mean + normal(rng) * deviation));
         }
     committed = false;
-    auto dim = calibrateNoise(opts, geometry, guide, 1);
-    require(dim.measured && dim.confidence > 0 && committed == (dim.confidence >= .8f),
+    graph.runAll(state);
+    require(result.measuredNoise && result.noiseConfidence > 0 && committed == (result.noiseConfidence >= .8f),
             "Smooth shadow levels did not produce a scored image estimate");
     opts.calibration.prior = NoiseModel{.00023, .000008};
     std::fill(guide.begin(), guide.end(), 0.f);
     committed = false;
-    auto prior = calibrateNoise(opts, geometry, guide, 1);
-    require(!committed && !prior.measured && prior.confidence == 0 && prior.applied.s == .00023,
+    graph.runAll(state);
+    require(!committed && !result.measuredNoise && result.noiseConfidence == 0 && result.appliedNoise.s == .00023,
             "Black frame altered or discarded the stored model");
     opts.calibration.prior.reset();
-    auto empty = calibrateNoise(opts, geometry, guide, 1);
-    require(!committed && !empty.measured && empty.applied.s == opts.sensorNoise.s &&
-            empty.applied.o == opts.sensorNoise.o, "Empty memory lost the black-frame fallback");
-    opts.tunables.enableAdaptiveNoise = false;
-    require(calibrateNoise(opts, geometry, guide, 1).applied.s == opts.sensorNoise.s,
-            "Disabled estimator did not retain the supplied model");
+    graph.runAll(state);
+    require(!committed && !result.measuredNoise && result.appliedNoise.s == opts.sensorNoise.s &&
+            result.appliedNoise.o == opts.sensorNoise.o, "Empty memory lost the black-frame fallback");
 }
 
 void testWarp() {

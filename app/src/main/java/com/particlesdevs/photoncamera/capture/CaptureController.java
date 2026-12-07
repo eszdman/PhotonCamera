@@ -3918,11 +3918,9 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             Image img = rawImages.get(i);
             int rowStride = img.getPlanes()[0].getRowStride();
             int pixelStride = img.getPlanes()[0].getPixelStride();
-            int width = (img.getFormat() == ImageFormat.RAW10)
-                    ? img.getWidth()
-                    : (pixelStride > 0 ? rowStride / pixelStride : img.getWidth());
+            int width = img.getWidth();
             int height = img.getHeight();
-            int bufCapacity = img.getPlanes()[0].getBuffer().capacity();
+            int bufCapacity = Math.multiplyExact(rowStride, height);
             int offset = 0;
 
             // Digital zoom crop (crops both JPEG and RAW/DNG on the ZSL path).

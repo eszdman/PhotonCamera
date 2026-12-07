@@ -172,7 +172,7 @@ public final class KernelNetNcnnProcessor {
      * (s1, s2, rho, 1) per texel, row-major, width*height*4 halves, values in
      * s1/s2 in [0, 2], rho in [-1, 1].
      */
-    public static class Result implements KernelNetResult {
+    public static class Result {
         private final ByteBuffer params;   // direct, native order, OUT_CHANNELS*outH*outW halves
         public final int width;            // half-res
         public final int height;           // half-res
@@ -181,16 +181,6 @@ public final class KernelNetNcnnProcessor {
             this.params = params;
             this.width = width;
             this.height = height;
-        }
-
-        @Override
-        public int width() {
-            return width;
-        }
-
-        @Override
-        public int height() {
-            return height;
         }
 
         public ByteBuffer params() {

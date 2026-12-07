@@ -6,6 +6,7 @@ import android.hardware.camera2.CaptureResult;
 import android.media.Image;
 import android.media.ImageReader;
 
+import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.capture.CaptureController;
@@ -39,9 +40,10 @@ public class SaverImplementation {
         int capacity = image.getPlanes()[0].getBuffer().capacity();
         int rowStride = image.getPlanes()[0].getRowStride();
         int pixelStride = image.getPlanes()[0].getPixelStride();
-        if(image.getFormat() == 0x25){
+        if (image.getFormat() == ImageFormat.RAW10 || image.getFormat() == ImageFormat.RAW_SENSOR) {
             width = image.getWidth();
             height = image.getHeight();
+            capacity = Math.multiplyExact(rowStride, height);
         } else {
             width = rowStride / pixelStride;
             height = image.getHeight();

@@ -3,11 +3,11 @@
 //
 
 #include "KernelMap.hpp"
+#include "Shader.hpp"
 #include "KernelTile.hpp"
 #include "halfConvert.h"
 #include "Bayer.hpp"
-#include "framework/esd4d/ComputeContext.hpp"
-#include "framework/esd4d/PassParameters.hpp"
+#include "framework/kompute/ComputeContext.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cmrc/cmrc.hpp>
@@ -18,6 +18,10 @@ CMRC_DECLARE(esdmodel);
 
 namespace photon::esd4d {
 namespace {
+struct Layer {
+    int width, height, inputs, outputs, step, radius, weights, biases;
+};
+
 struct Model {
     std::array<Layer, 6> layers{};
     std::vector<float> values;
@@ -66,16 +70,16 @@ struct Model {
 };
 } // namespace
 
-PackedQuads inferKernelMap(ComputeContext& ctx, const std::vector<float>& luma, int w, int h,
+PackedQuads inferKernelMap(gpu::ComputeContext& ctx, const std::vector<float>& luma, int w, int h,
                            float sigma) {
     if (w <= 0 || h <= 0 || std::uint64_t(w) * h != luma.size() || !std::isfinite(sigma) || sigma < 0)
         throw std::invalid_argument("Invalid KernelNet brightness or sigma");
     static const Model model;
     auto& gpu = ctx.device();
-    auto shape = imageWorkgroup(gpu, "kernel_conv", KernelTile::full / 2);
-    const auto first = shape.shader("kernel_conv_first");
-    const auto hidden = shape.shader("kernel_conv_hidden");
-    const auto last = shape.shader("kernel_conv");
+    auto shape = ShaderLibrary::workgroup(gpu, "kernel_conv", KernelTile::full / 2);
+    const auto first = ShaderLibrary::load("kernel_conv_first", shape);
+    const auto hidden = ShaderLibrary::load("kernel_conv_hidden", shape);
+    const auto last = ShaderLibrary::load("kernel_conv", shape);
     auto weights = gpu.tensor(model.values);
     using Objects = std::vector<std::shared_ptr<kp::Memory>>;
     gpu.sequence()->eval<kp::OpSyncDevice>(Objects{weights});

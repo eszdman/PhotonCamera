@@ -15,6 +15,8 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
                          reference = std::move(frames_.front().pixels), slots = std::move(slots)]() mutable {
         std::size_t i = 0;
         try {
+            noise.s *= options.alignmentNoiseScale;
+            noise.o *= options.alignmentNoiseScale;
             const auto start = CaptureTimings::Clock::now();
             PreciseAlignment matcher(options, reference, noise);
             std::vector<std::uint16_t>().swap(reference);
@@ -66,7 +68,7 @@ std::optional<MatchedFrame> BurstAlignment::awaitNextFrame() {
     else if (worker_.valid()) warp = fields_[nextPosition_].get();
 #endif
     ++nextPosition_;
-    return MatchedFrame{std::move(frame), std::move(warp)};
+    return MatchedFrame{index, std::move(frame), std::move(warp)};
 }
 
 } // namespace photon::esd4d

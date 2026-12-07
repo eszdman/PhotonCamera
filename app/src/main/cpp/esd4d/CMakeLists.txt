@@ -42,7 +42,7 @@ cmrc_add_resource_library(esd4d_model NAMESPACE esdmodel WHENCE "${model_dir}"
     "${model_dir}/kernelnet_v3_params.ncnn.bin" ${noise_assets} ${refine_assets})
 find_program(ESD4D_PYTHON NAMES python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(tuning_dir "${CMAKE_CURRENT_SOURCE_DIR}/../framework/tuning")
-set(tunables_header "${CMAKE_CURRENT_SOURCE_DIR}/tuning/Esd4dTunables.hpp")
+set(tunables_header "${CMAKE_CURRENT_SOURCE_DIR}/Tunables.hpp")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(ESD4D_CLANG "${CMAKE_CXX_COMPILER}")
 else()
@@ -52,35 +52,36 @@ include("${tuning_dir}/NodeDeclaration.cmake")
 file(GLOB node_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/nodes/*.cpp")
 list(APPEND node_sources "${CMAKE_CURRENT_SOURCE_DIR}/ESD4D.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${node_sources}
-    "nodes/BurstNode.hpp" "../framework/kompute/KomputeNode.hpp"
-    "${tunables_header}" "tuning/HalideMergeSampling.hpp" "${tuning_dir}/Annotations.hpp" "${tuning_dir}/generate.py")
+    "${tunables_header}" "${tuning_dir}/Annotations.hpp" "${tuning_dir}/generate.py")
 set(node_declarations "")
-set(tunable_nodes "")
+set(node_factories "")
+set(pipeline_sources "")
 foreach(node IN LISTS node_sources)
-    photon_node_declaration("${node}" declaration)
-    if(declaration)
-        string(APPEND node_declarations "${declaration}\n")
-        list(APPEND tunable_nodes "${node}")
+    photon_node_declaration("${node}" BurstGraph declaration factory)
+    string(APPEND node_declarations "${declaration}\n")
+    string(APPEND node_factories "${factory}")
+    if(declaration OR factory)
+        list(APPEND pipeline_sources "${node}")
     endif()
 endforeach()
-file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/Esd4dNodes.hpp" CONTENT "${node_declarations}")
+set(generated_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(GENERATE OUTPUT "${generated_dir}/BurstNodeCatalog.inc" CONTENT "${node_factories}")
+file(CONFIGURE OUTPUT "${generated_dir}/Esd4dNodes.hpp" CONTENT "${node_declarations}" @ONLY)
 execute_process(COMMAND "${ESD4D_PYTHON}" "${tuning_dir}/generate.py" "${tunables_header}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/Esd4dBindings.inc" --clang "${ESD4D_CLANG}"
+    "${generated_dir}/Esd4dBindings.inc" -I "${generated_dir}"
+    --metadata "${generated_dir}/Esd4dMetadata.inc" --clang "${ESD4D_CLANG}"
     COMMAND_ERROR_IS_FATAL ANY)
+add_subdirectory(../framework/kompute "${CMAKE_CURRENT_BINARY_DIR}/framework/kompute")
 add_library(photon_esd4d STATIC
-    ../framework/esd4d/ComputeContext.cpp
-    ../framework/esd4d/PipelineCache.cpp
-    ../framework/esd4d/Shader.cpp
-    ../framework/esd4d/MergeQueue.cpp
-    Burst.cpp
+    ../shaders/PreparePipelines.cpp
+    Shader.cpp
+    MergeQueue.cpp
     nodes/BurstAlignment.cpp
     Merge.cpp
     nodes/Bayer.cpp
     nodes/KernelMapNcnn.cpp
-    nodes/NormalizeFrames.cpp
     ../noise/NoiseNetwork.cpp
-    nodes/PackReference.cpp
-    ${tunable_nodes})
+    ${pipeline_sources})
 if(noise_assets)
     set_property(SOURCE ../noise/NoiseNetwork.cpp APPEND PROPERTY COMPILE_DEFINITIONS PHOTON_EMBED_NOISE_MODEL)
 endif()
@@ -92,7 +93,7 @@ if(ANDROID)
 endif()
 add_dependencies(photon_esd4d esd_shader_interface)
 target_compile_features(photon_esd4d PUBLIC cxx_std_17)
-target_link_libraries(photon_esd4d PRIVATE kompute::kompute esd4d_shaders esd4d_model esd4d_ncnn)
+target_link_libraries(photon_esd4d PRIVATE photon_gpu esd4d_shaders esd4d_model esd4d_ncnn)
 target_include_directories(photon_esd4d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 include(cmake/HalideAlignment.cmake)
 include(cmake/FlowNet.cmake)
@@ -106,12 +107,7 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 >")
     add_test(NAME post_shader_contracts COMMAND "${ESD4D_PYTHON}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../postpipeline/tools/check_bindings.py" "${CMAKE_CXX_COMPILER}" "${post_includes}")
-    find_package(Java QUIET COMPONENTS Development)
-    set(tuning_test "${ESD4D_PYTHON}" "${tuning_dir}/test_bindings.py" "${ESD4D_CLANG}")
-    if(Java_Development_FOUND AND NOT CMAKE_CROSSCOMPILING)
-        list(APPEND tuning_test "${Java_JAVAC_EXECUTABLE}" "${Java_JAVA_EXECUTABLE}")
-    endif()
-    add_test(NAME tunable_field_discovery COMMAND ${tuning_test})
+    add_test(NAME tunable_field_discovery COMMAND "${ESD4D_PYTHON}" "${tuning_dir}/test_bindings.py" "${ESD4D_CLANG}")
     add_executable(esd4d_burst tools/burst_replay.cpp)
     target_link_libraries(esd4d_burst PRIVATE photon_esd4d)
     add_executable(esd4d_replay tools/replay.cpp)
