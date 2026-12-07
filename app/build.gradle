@@ -63,7 +63,7 @@ android {
             //noinspection ChromeOsAbiSupport
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
-        versionName '0.97'
+        versionName '0.98'
         versionProps['VERSION_NAME'] = versionName
         proguardFiles
     }
