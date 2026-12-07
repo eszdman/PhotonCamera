@@ -21,7 +21,6 @@ def expand(path, root, dependencies, parents=()):
     return DIRECTIVE.sub(include, path.read_text())
 
 
-def write_depfile(path, target, sources):
-    def escape(value):
-        return str(value).replace('$','$$').replace('#','\\#').replace(' ','\\ ')
-    path.write_text(f"{escape(target)}: " + ' '.join(escape(s) for s in sorted(sources)) + '\n')
+def write_if_changed(path, content):
+    if not path.exists() or path.read_text() != content:
+        path.write_text(content)

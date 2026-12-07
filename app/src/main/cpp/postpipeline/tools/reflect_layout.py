@@ -19,7 +19,7 @@ if block == "Tile":
     host_type = "photon::post::Tile"
 else:
     host_type = f"photon::post::shaders::{shader}::Parameters"
-lines = ['#include <cstddef>']
+lines = [f'#include "{Path(header).name}"', '#include <cstddef>']
 for index, member in members.items():
     lines.append(f'static_assert(offsetof({host_type}, {member}) == {offsets[index]}, "{shader}.{member} ABI");')
 bindings = sorted(int(b) for b in re.findall(r'OpDecorate %\w+ Binding (\d+)', assembly))
@@ -36,5 +36,4 @@ sampled_vars = {var for var, ptr in re.findall(r'(%\w+) = OpVariable (%\w+) Unif
 sampled_mask = sum(1 << int(slot) for var, slot in re.findall(r'OpDecorate (%\w+) Binding (\d+)', assembly)
                    if var in sampled_vars)
 lines.append(f'static_assert(photon::post::shaders::{shader}::sampledMask == {sampled_mask}, "{shader} samplers");')
-with Path(header).open('a') as out:
-    out.write('\n'+'\n'.join(lines)+'\n')
+Path(header + '.abi').write_text('\n'.join(lines) + '\n')

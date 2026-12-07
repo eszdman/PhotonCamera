@@ -3,6 +3,7 @@ import argparse
 import math
 import struct
 from pathlib import Path
+from shader_includes import write_if_changed
 
 # (name, input groups, output groups, kernel width). The export pads channels to four.
 LAYERS = (
@@ -91,4 +92,4 @@ if __name__ == "__main__":
     shader_dir = args.shader_dir.resolve()
     lines = (mixture_shader(layers, shader_dir) if args.layer == "mixture"
              else spatial_shader(args.layer, layers, shader_dir))
-    args.output.write_text("\n".join(lines) + "\n")
+    write_if_changed(args.output, "\n".join(lines) + "\n")

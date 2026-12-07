@@ -58,11 +58,34 @@ add_custom_command(OUTPUT "${out}/PostSettingsLayout.inc"
         "${CMAKE_CURRENT_SOURCE_DIR}/../framework/kompute/ComputeContext.hpp" VERBATIM)
 add_custom_target(post_settings_layout DEPENDS "${out}/PostSettingsLayout.inc")
 add_dependencies(photon_esd4d post_settings_layout)
-function(build_post_shader shader_type block)
-    cmake_parse_arguments(PASS "" "" "GENERATE;DEPENDS" ${ARGN})
-    add_custom_command(OUTPUT "${comp}" "${header}.layout"
-        COMMAND "${ESD4D_PYTHON}" -B ${PASS_GENERATE}
-        DEPFILE "${spv}.d" DEPENDS "${includes}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/half_texels.py" "${reflect}" "${source}" ${PASS_DEPENDS} VERBATIM)
+# The IDE imports C++ declarations during configure. Remember each shader's imports
+# so editing one node or shader doesn't preprocess the entire shader library.
+function(configure_post_shader script)
+    set(manifest "${header}.inputs")
+    string(SHA256 signature "${script};${ARGN}")
+    set(tools "${script}" "${includes}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/half_texels.py" "${POST_GLSLC}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${tools} "${header}" "${comp}")
+    if(EXISTS "${manifest}")
+        file(STRINGS "${manifest}" inputs)
+        list(POP_FRONT inputs previous_signature)
+        foreach(input IN LISTS tools inputs)
+            if("${input}" IS_NEWER_THAN "${manifest}")
+                unset(previous_signature)
+                break()
+            endif()
+        endforeach()
+    endif()
+    if(NOT signature STREQUAL previous_signature OR NOT EXISTS "${header}" OR NOT EXISTS "${comp}")
+        execute_process(COMMAND "${ESD4D_PYTHON}" -B "${script}" ${ARGN}
+            OUTPUT_VARIABLE inputs OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+        list(JOIN inputs "\n" paths)
+        file(WRITE "${manifest}" "${signature}\n${paths}\n")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
+endfunction()
+
+function(build_post_shader shader_type block script)
+    configure_post_shader("${script}" ${ARGN})
     foreach(variant packed fp16 image)
         set(module "${spv}")
         set(defines)
@@ -91,11 +114,9 @@ function(build_post_shader shader_type block)
             COMMAND "${CMAKE_COMMAND}" -E rename "${module}.tmp" "${module}"
             DEPENDS "${comp}" VERBATIM)
     endforeach()
-    add_custom_command(OUTPUT "${header}"
-        COMMAND "${CMAKE_COMMAND}" -E copy "${header}.layout" "${header}.tmp"
-        COMMAND "${ESD4D_PYTHON}" "${reflect}" "${POST_SPIRV_DIS}" "${spv}" "${header}.tmp" "${shader_type}" "${block}"
-        COMMAND "${CMAKE_COMMAND}" -E rename "${header}.tmp" "${header}"
-        DEPENDS "${spv}" "${header}.layout" "${reflect}" VERBATIM)
+    add_custom_command(OUTPUT "${header}.abi"
+        COMMAND "${ESD4D_PYTHON}" "${reflect}" "${POST_SPIRV_DIS}" "${spv}" "${header}" "${shader_type}" "${block}"
+        DEPENDS "${spv}" "${header}" "${reflect}" VERBATIM)
 endfunction()
 
 foreach(pass gradcd bound hvwt nyq2 area green nyqref rbpm pmrbint gcorr chroma final)
@@ -104,8 +125,7 @@ foreach(pass gradcd bound hvwt nyq2 area green nyqref rbpm pmrbint gcorr chroma 
     set(header "${out}/amaze_${pass}.hpp")
     set(spv "${out}/amaze_${pass}.spv")
     build_post_shader("${pass}" Tile
-        GENERATE "${generator}" "${source}" "${shared_shaders}" "${interface}" "${comp}" "${header}.layout" "${spv}.d" "${comp}"
-        DEPENDS "${generator}" "${interface}" "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/half_storage.glsl")
+        "${generator}" "${source}" "${shared_shaders}" "${interface}" "${comp}" "${header}")
     list(APPEND post_shader_types "${pass}")
     list(APPEND binaries "${spv}" "${spv}.fp16" "${spv}.image")
     list(APPEND headers "${header}")
@@ -116,9 +136,8 @@ function(post_fragment name source)
     set(spv "${out}/${name}.spv")
     set(script "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_fragment.py")
     build_post_shader("${name}" Parameters
-        GENERATE "${script}" "${source}" "${shared_shaders}" "${comp}" "${header}.layout" "${spv}.d" "${comp}"
-            "${name}" "${POST_GLSLC}" ${ARGN}
-        DEPENDS "${script}")
+        "${script}" "${source}" "${shared_shaders}" "${comp}" "${header}"
+            "${name}" "${POST_GLSLC}" ${ARGN})
     set(post_shader_types ${post_shader_types} "${name}" PARENT_SCOPE)
     set(binaries ${binaries} "${spv}" "${spv}.fp16" "${spv}.image" PARENT_SCOPE)
     set(headers ${headers} "${header}" PARENT_SCOPE)
@@ -142,10 +161,10 @@ set(mixture_generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_kernel_mixture.
 set(mixture_weights "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/models/kernel_mixture_v3.bin")
 foreach(layer spatial0 spatial1 spatial2 mixture)
     set(generated_shader "${out}/net_${layer}.glsl")
-    add_custom_command(OUTPUT "${generated_shader}"
-        COMMAND "${ESD4D_PYTHON}" "${mixture_generator}" "${layer}" "${mixture_weights}"
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mixture_weights}" "${mixture_generator}")
+    execute_process(COMMAND "${ESD4D_PYTHON}" -B "${mixture_generator}" "${layer}" "${mixture_weights}"
                 "${network_shaders}" "${generated_shader}"
-        DEPENDS "${mixture_weights}" "${mixture_generator}" VERBATIM)
+        COMMAND_ERROR_IS_FATAL ANY)
     set(sampling)
     if(layer STREQUAL "mixture")
         set(sampling --linear-sampler B --linear-sampler C --linear-sampler D --linear-sampler Logits)
@@ -249,9 +268,16 @@ foreach(type IN LISTS post_shader_types)
 endforeach()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/PostShaderCatalog.hpp.in"
     "${out}/PostShaderCatalog.hpp" @ONLY)
-add_custom_target(post_shader_layouts DEPENDS ${headers})
+list(TRANSFORM headers APPEND ".abi" OUTPUT_VARIABLE abi_checks)
+add_custom_command(OUTPUT "${out}/PostShaderAbi.cpp"
+    COMMAND "${CMAKE_COMMAND}" -E cat ${abi_checks} > "${out}/PostShaderAbi.cpp.tmp"
+    COMMAND "${CMAKE_COMMAND}" -E rename "${out}/PostShaderAbi.cpp.tmp" "${out}/PostShaderAbi.cpp"
+    DEPENDS ${abi_checks} VERBATIM)
+add_custom_target(post_shader_layouts DEPENDS "${out}/PostShaderAbi.cpp")
 add_dependencies(photon_esd4d post_shader_layouts)
 cmrc_add_resource_library(post_shaders NAMESPACE post WHENCE "${out}" ${binaries})
+target_sources(post_shaders PRIVATE ${headers})
+target_include_directories(post_shaders INTERFACE "${out}")
 option(PHOTON_POST_FORCE_BUFFERS "Use buffer-backed FP16 post planes even when sampled/storage images are supported" OFF)
 if(PHOTON_POST_FORCE_BUFFERS)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/PostPass.cpp" TARGET_DIRECTORY photon_esd4d
@@ -260,9 +286,9 @@ endif()
 target_sources(photon_esd4d PRIVATE ${native_node_sources}
     PostRenderer.cpp PostSettings.cpp
     PostPass.cpp PostState.cpp
-    ${headers})
-target_include_directories(photon_esd4d PUBLIC "${out}" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(photon_esd4d PRIVATE post_shaders)
+    "${out}/PostShaderAbi.cpp")
+target_include_directories(photon_esd4d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_link_libraries(photon_esd4d PUBLIC post_shaders)
 add_executable(post_replay EXCLUDE_FROM_ALL tools/replay.cpp)
 target_link_libraries(post_replay PRIVATE photon_esd4d)
 add_executable(post_check EXCLUDE_FROM_ALL tools/check.cpp)

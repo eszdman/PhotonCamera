@@ -22,6 +22,14 @@ FetchContent_Declare(kompute
     URL https://codeload.github.com/KomputeProject/kompute/tar.gz/267e019ec419ae57f634b341983b60972924b58f)
 FetchContent_Declare(cmrc URL https://codeload.github.com/vector-of-bool/cmrc/tar.gz/9a80e17c75fca503a55a38ea011dcfaf2a830cc9)
 FetchContent_MakeAvailable(kompute cmrc)
+# Kompute.hpp includes these precompiled shader headers even in configure-only IDE imports.
+if(NOT KOMPUTE_OPT_BUILD_SHADERS)
+    get_target_property(kp_shader_source kp_shader SOURCE_DIR)
+    get_target_property(kp_shader_binary kp_shader BINARY_DIR)
+    foreach(shader ShaderOpMult ShaderLogisticRegression)
+        configure_file("${kp_shader_source}/${shader}.hpp.in" "${kp_shader_binary}/${shader}.hpp" COPYONLY)
+    endforeach()
+endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH_NAMES=half-images,timestamp-device"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake" WORKING_DIRECTORY "${kompute_SOURCE_DIR}"
     COMMAND_ERROR_IS_FATAL ANY)

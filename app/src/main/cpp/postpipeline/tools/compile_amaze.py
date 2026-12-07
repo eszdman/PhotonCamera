@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from half_texels import binding_list, half_texel
-from shader_includes import expand, write_depfile
+from shader_includes import expand, write_if_changed
 UNIFORMS = {"u_size": "ivec2", "u_insize": "ivec2", "u_off": "ivec2", "u_outsize": "ivec2",
             "u_outoff": "ivec2", "u_inner": "ivec2", "u_fc": "ivec4", "u_clip": "float"}
 SAMPLER = re.compile(r'^uniform sampler2D (\w+);', re.M)
@@ -18,12 +18,11 @@ IMAGE = re.compile(r'^layout\(binding\s*=\s*\d+,\s*(r32f|rgba16f)\) writeonly un
 UNIFORM = re.compile(r'^uniform (\w+) (\w+);', re.M)
 
 
-def compile_pass(source, root, interface, glsl, header, depfile, spv):
-    dependencies = {interface, interface.with_name('half_storage.glsl')}
+def compile_pass(source, root, interface, glsl, header):
+    dependencies = {interface.resolve(), interface.resolve().with_name('half_storage.glsl')}
     body = expand(source, root, dependencies)
     scalar_inputs = set(re.findall(r'^uniform sampler2D (\w+);[^\n]*@post-r32f', body, re.M))
     paired = set(re.findall(r'^// @post-rg16f (\w+)$', body, re.M))
-    write_depfile(depfile, spv, dependencies)
     body = re.sub(r'//[^\n]*|/\*.*?\*/', '', body, flags=re.S)
     inputs = SAMPLER.findall(body)
     outputs = IMAGE.findall(body)
@@ -89,13 +88,14 @@ def compile_pass(source, root, interface, glsl, header, depfile, spv):
         cpp.append(f'    static constexpr ImageBinding<{name}, {i}, Format::{fmt}, {str(output).lower()}> {key}{{}};')
     cpp.append(binding_list(texels))
     cpp += ['};', '} // namespace photon::post::shaders']
-    glsl.write_text('\n'.join([*declarations, '#define texelFetch(resource, coords, level) read_ ## resource(coords)',
+    write_if_changed(glsl, '\n'.join([*declarations, '#define texelFetch(resource, coords, level) read_ ## resource(coords)',
                                 '#define imageStore(resource, coords, value) write_ ## resource(coords, value)', body]))
-    header.write_text('\n'.join(cpp) + '\n')
+    write_if_changed(header, '\n'.join(cpp) + '\n')
+    print(";".join(str(path) for path in sorted(dependencies)))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for argument in ['source', 'root', 'interface', 'glsl', 'header', 'depfile', 'spv']:
+    for argument in ['source', 'root', 'interface', 'glsl', 'header']:
         parser.add_argument(argument, type=Path)
     compile_pass(**vars(parser.parse_args()))

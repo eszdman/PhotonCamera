@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 from half_texels import FORMATS, binding_list, half_texel
-from shader_includes import expand, write_depfile
+from shader_includes import expand, write_if_changed
 
 TYPES = {
     "mat3": ("std::array<std::array<float, 4>, 3>", 16), "ivec4": ("std::array<int32_t,4>",16),
@@ -210,14 +210,14 @@ def generate(args):
         gl += [body, f'void main() {{ ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = sizes[{n-1}];',
                'if(any(greaterThanEqual(p,s))) return;', f'runFragment(); vec4 v = {as_rgba};',
                write + ' }']
-    args.comp.write_text('\n'.join(gl)+'\n')
-    args.header.write_text('\n'.join(cpp+['};', '} // namespace photon::post::shaders'])+'\n')
-    write_depfile(args.depfile, args.spv, dependencies)
+    write_if_changed(args.comp, '\n'.join(gl)+'\n')
+    write_if_changed(args.header, '\n'.join(cpp+['};', '} // namespace photon::post::shaders'])+'\n')
+    print(";".join(str(path) for path in sorted(dependencies)))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ('source','root','comp','header','depfile','spv'):
+    for key in ('source','root','comp','header'):
         parser.add_argument(key, type=Path)
     parser.add_argument('name')
     parser.add_argument('compiler')
