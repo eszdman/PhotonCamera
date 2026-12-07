@@ -14,23 +14,20 @@ import java.nio.file.Path;
 public final class UltraHdrHeicEncoder {
 
     private static final String TAG = "UltraHdrHeicEncoder";
-    /** QTI still HEIC encoder input padding grid. */
-    private static final int HEIC_GRID = 512;
     /** Platform release with the HEIC Ultra HDR/tmap gain-map stack. */
     private static final int MIN_API_10BIT_GAINMAP = 36;
 
     private UltraHdrHeicEncoder() {}
 
     /**
-     * True when an exact-size Main10 base can carry a visible HEIF gain map.
-     * The QTI encoder pads non-grid frames and adds a clap; some Android HEIF
-     * readers then report Ultra HDR but never apply the boost. Keep 10-bit
-     * only for grid-exact sizes on API 36+.
+     * True when a Main10 base can be used for Ultra HDR on this platform.
+     * The QTI buffer encoder pads to its 512 grid; the HEIF mux rewrites the
+     * grid descriptor and ispe to the requested display extent, so arbitrary
+     * sizes keep a visible gain map. Keep the API gate for the platform HEIC
+     * tmap reader stack.
      */
     static boolean tenBitBaseKeepsGainMap(int width, int height, int api) {
-        return width > 0 && height > 0
-                && width % HEIC_GRID == 0 && height % HEIC_GRID == 0
-                && api >= MIN_API_10BIT_GAINMAP;
+        return width > 0 && height > 0 && api >= MIN_API_10BIT_GAINMAP;
     }
 
     static boolean tenBitBaseKeepsGainMap(int width, int height) {
