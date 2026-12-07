@@ -48,7 +48,7 @@ template <class Shader> void ModernInitial::render(PostState& s) {
     auto out = s.nextRgb();
     p.intermediateToSRGB = shaderMatrix(tone.intermediateToSRGB);
     auto dispatch = [&](auto... profile) {
-        auto program = s.passes.useProgram<Shader>();
+        FramePasses::Program<Shader> program({s.passes});
         program.setVars(p);
         program
             .bindInputs(Shader::InputBuffer(s.rgb), Shader::GainMap(s.gainMap), profile...,

@@ -107,7 +107,10 @@ class FramePasses {
             passes.dispatch(vars, inputs..., Shader::Output(output));
         }
     };
-    template <class Shader> auto useProgram() { return gpu::ShaderProgram<Shader, Recorder>(Recorder{*this}); }
+    template <class Shader> using Program = gpu::ShaderProgram<Shader, Recorder>;
+    template <class Shader> Program<Shader> useProgram() {
+        return Program<Shader>({*this});
+    }
 
     struct GridRecorder {
         FramePasses& passes;
@@ -119,8 +122,9 @@ class FramePasses {
             std::apply([&](const auto&... bound) { passes.compute(extent, vars, inputs..., bound...); }, outputs);
         }
     };
-    template <class Shader> auto useProgram(Size extent) {
-        return gpu::ShaderProgram<Shader, GridRecorder>(GridRecorder{*this, extent});
+    template <class Shader> using GridProgram = gpu::ShaderProgram<Shader, GridRecorder>;
+    template <class Shader> GridProgram<Shader> useProgram(Size extent) {
+        return GridProgram<Shader>({*this, extent});
     }
 
     template <class First, class... Rest>
@@ -195,7 +199,7 @@ class TilePasses {
             std::apply([&](const auto&... bound) { passes.dispatch(extent, inputs..., bound...); }, outputs);
         }
     };
-    template <class Shader> auto useProgram(Size extent) {
+    template <class Shader> gpu::ShaderProgram<Shader, GridRecorder> useProgram(Size extent) {
         return gpu::ShaderProgram<Shader, GridRecorder>(GridRecorder{*this, extent});
     }
 

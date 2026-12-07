@@ -141,7 +141,7 @@ auto ESD3D2::denoiseProgram(PostState& state, float noiseScale) const {
     const double kernel = 1.0 + std::sqrt(ratio) * noiseToKernelSize;
     const int size = kernel >= maxSize ? maxSize : std::min(minSize + int(kernel) - int(kernel) % 2, maxSize);
 
-    auto program = state.passes.useProgram<Shader>();
+    FramePasses::Program<Shader> program({state.passes});
     program.setVar(Shader::NOISES, noiseS);
     program.setVar(Shader::NOISEO, noiseO);
     program.setVar(Shader::KERNELSIZE, float(kernel));
@@ -162,7 +162,8 @@ void ESD3D2::process(PostState& state) const {
         auto filtered = state.rgba(low.size);
         auto grad = gradient<ColorShader>(state, low);
 
-        auto program = denoiseProgram<ColorShader>(state, scale == 1 ? 1.f : scaling * .75f);
+        FramePasses::Program<ColorShader> program =
+            denoiseProgram<ColorShader>(state, scale == 1 ? 1.f : scaling * .75f);
         program.setVar(ColorShader::MOIRE, 0.f);
         program.bindInputs(ColorShader::InputBuffer(low), ColorShader::GradBuffer(grad)).writeTo(filtered);
         input = upsampleColor(state, filtered, input, scale);
@@ -170,7 +171,7 @@ void ESD3D2::process(PostState& state) const {
 
     auto output = state.nextRgb();
     auto grad = gradient<FullShader>(state, input);
-    auto program = denoiseProgram<FullShader>(state, 1.f);
+    FramePasses::Program<FullShader> program = denoiseProgram<FullShader>(state, 1.f);
     program.setVar(FullShader::MOIRE, moire);
     program.bindInputs(FullShader::InputBuffer(input), FullShader::GradBuffer(grad)).writeTo(output);
     state.rgb = output;

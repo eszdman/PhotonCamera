@@ -175,7 +175,7 @@ void renderBands(PostState& s, const Gaussian& g, const settings::DeconvolutionS
         typename Init::Parameters init;
         init.originY = origin;
         init.validSize = valid;
-        auto initProgram = s.passes.useProgram<Init>(grid);
+        FramePasses::GridProgram<Init> initProgram({s.passes, grid});
         initProgram.setVars(init);
         initProgram.bindInputs(Init::InputBuffer(s.rgb)).writeTo(Init::OutputBuffer(b.original));
         Rgba estimate;
@@ -194,12 +194,12 @@ void renderBands(PostState& s, const Gaussian& g, const settings::DeconvolutionS
             mask.contrastRatio = t.contrastRatio;
             mask.noiseModel = {s.settings.noiseS, s.settings.noiseO};
             mask.clipLevel = s.rawClipLevel;
-            auto maskProgram = s.passes.useProgram<Mask>(maskGrid);
+            FramePasses::GridProgram<Mask> maskProgram({s.passes, maskGrid});
             maskProgram.setVars(mask);
             maskProgram.bindInputs(Mask::InputBuffer(s.rgb)).writeTo(Mask::OutputBuffer(b.original));
             typename Smooth::Parameters smooth;
             smooth.validSize = maskSize;
-            auto smoothProgram = s.passes.useProgram<Smooth>(maskGrid);
+            FramePasses::GridProgram<Smooth> smoothProgram({s.passes, maskGrid});
             smoothProgram.setVars(smooth);
             smoothProgram.bindInputs(Smooth::MaskBuffer(b.original)).writeTo(Smooth::OutputBuffer(b.ratio));
         }
@@ -212,7 +212,7 @@ void renderBands(PostState& s, const Gaussian& g, const settings::DeconvolutionS
         finish.amount = strength;
         finish.useMask = maskNeeded;
         finish.clipLevel = s.rawClipLevel;
-        auto finishProgram = s.passes.useProgram<Finish>({width, rows});
+        FramePasses::GridProgram<Finish> finishProgram({s.passes, {width, rows}});
         finishProgram.setVars(finish);
         finishProgram
             .bindInputs(Finish::InputBuffer(s.rgb), Finish::EstimateBuffer(estimate), Finish::MaskBuffer(b.ratio),

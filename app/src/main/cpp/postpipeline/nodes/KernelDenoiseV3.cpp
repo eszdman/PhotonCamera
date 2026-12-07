@@ -99,20 +99,18 @@ void KernelDenoiseV3::run(PostState &s) const {
     for (int i = count - 1; i >= 0; --i) {
         const auto &level = levels[i];
         auto restored = i == 0 ? output : s.rgba(level.band.size);
-        auto configure = [&](auto pass, auto tag) {
-            using Shader = decltype(tag);
-            pass.setVar(Shader::NoiseModel, noise);
-            pass.setVar(Shader::SensorGain, gains);
-            pass.setVar(Shader::Strength, varianceScale[i] * (i < 2 ? 1.f : broad));
-            pass.setVar(Shader::WeakPrior, weakPrior[i]);
-            pass.setVar(Shader::LocalBandSupport, revised && i < 2 ? 1.f : 0.f);
-            pass.setVar(Shader::DetailStrength, i < 2 ? std::clamp(wienerStrength, 0.f, 1.f) : 1.f);
-            const float step = float(1 << i) * .25f;
-            pass.setVar(Shader::ContextScale, {step / grid.x, step / grid.y});
-            return pass.bindInputs(Shader::Bands(level.band), Shader::Base(base), Shader::Low(level.low),
-                                   Shader::Context(context));
-        };
-        configure(s.passes.useProgram<kernel_pyramid_restore>(), kernel_pyramid_restore{}).writeTo(restored);
+        using Shader = kernel_pyramid_restore;
+        auto pass = s.passes.useProgram<Shader>();
+        pass.setVar(Shader::NoiseModel, noise);
+        pass.setVar(Shader::SensorGain, gains);
+        pass.setVar(Shader::Strength, varianceScale[i] * (i < 2 ? 1.f : broad));
+        pass.setVar(Shader::WeakPrior, weakPrior[i]);
+        pass.setVar(Shader::LocalBandSupport, revised && i < 2 ? 1.f : 0.f);
+        pass.setVar(Shader::DetailStrength, i < 2 ? std::clamp(wienerStrength, 0.f, 1.f) : 1.f);
+        const float step = float(1 << i) * .25f;
+        pass.setVar(Shader::ContextScale, {step / grid.x, step / grid.y});
+        pass.bindInputs(Shader::Bands(level.band), Shader::Base(base), Shader::Low(level.low), Shader::Context(context))
+            .writeTo(restored);
         base = restored;
     }
     s.rgb = base;

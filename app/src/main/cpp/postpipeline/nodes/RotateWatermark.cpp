@@ -20,7 +20,7 @@ class RotateWatermark final : public DisplayNode {
 };
 
 template <class Pass> void rotate(PostState& s, const DisplaySettings& display, Rgba watermark, Sdr out) {
-    auto program = s.passes.useProgram<Pass>();
+    FramePasses::Program<Pass> program({s.passes});
     program.setVar(Pass::cropSize, s.image);
     program.setVar(Pass::rawSize, s.image);
     program.setVar(Pass::rotate, (4 - display.rotationDegrees / 90) % 4);

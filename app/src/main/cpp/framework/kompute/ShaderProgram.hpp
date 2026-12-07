@@ -34,10 +34,11 @@ class ShaderProgram {
     void setVars(const typename Shader::Parameters& values) { vars_ = values; }
     template <class T> void setVar(T Shader::Parameters::*field, T value) { vars_.*field = value; }
 
-    template <class... Inputs> [[nodiscard]] auto bindInputs(Inputs... inputs) const {
+    template <class... Inputs>
+    [[nodiscard]] BoundProgram<Shader, Recorder, Inputs...> bindInputs(Inputs... inputs) const {
         static_assert((std::is_same_v<Shader, typename Inputs::Port::Owner> && ...),
                       "Input belongs to another shader");
-        return BoundProgram<Shader, Recorder, Inputs...>(recorder_, vars_, std::move(inputs)...);
+        return {recorder_, vars_, std::move(inputs)...};
     }
   private:
     Recorder recorder_;

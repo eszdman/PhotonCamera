@@ -134,7 +134,7 @@ template <class Shader> void Initial::render(PostState& s) {
     auto profiles = std::tuple_cat(hsvInput(), lutInput());
     std::apply(
         [&](auto... profile) {
-            auto program = s.passes.useProgram<Shader>();
+            FramePasses::Program<Shader> program({s.passes});
             program.setVars(p);
             program
                 .bindInputs(Shader::InputBuffer(s.rgb), Shader::ExposureCurve(s.exposureCurve),

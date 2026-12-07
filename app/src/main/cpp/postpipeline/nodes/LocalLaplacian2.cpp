@@ -76,14 +76,14 @@ SampledR16f remapLut(PostState& s, const settings::LocalLaplacian2& t) {
 
 template <class Pass, Format F> Scalar down(PostState& s, Plane<F> input) {
     auto out = s.scalar({(input.size.x + 1) / 2, (input.size.y + 1) / 2});
-    auto program = s.passes.useProgram<Pass>();
+    FramePasses::Program<Pass> program({s.passes});
     program.setVar(Pass::inputSize, input.size);
     program.bindInputs(Pass::InputBuffer(input)).writeTo(out);
     return out;
 }
 template <class Pass, Format F>
 void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, const SampledR16f& lut, Plane<F> out) {
-    auto program = s.passes.useProgram<Pass>();
+    FramePasses::Program<Pass> program({s.passes});
     program.setVar(Pass::coarseSize, coarse.size);
     program
         .bindInputs(Pass::FineBuffer(fine), Pass::CoarseBuffer(coarse), Pass::ReconstructedBuffer(previous),

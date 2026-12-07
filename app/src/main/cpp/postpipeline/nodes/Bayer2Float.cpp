@@ -71,7 +71,7 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
         if (wp[c] <= 0) wp[c] = 1;
         m.u_clipthr[c] = clip * wp[c];
     }
-    auto maskProgram = s.passes.useProgram<Mask>(grid);
+    FramePasses::GridProgram<Mask> maskProgram({s.passes, grid});
     maskProgram.setVars(m);
     maskProgram.bindInputs(Mask::u_raw(input)).writeTo(Mask::MaskOut(mask), Mask::ClipCount({count, {1, 1}}));
     s.download({count});
@@ -92,7 +92,7 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
     p.u_clip = clip;
     p.CfaPattern = raw.cfaPattern;
     if constexpr (F != Format::rgba16f) p.QuadBayer = s.settings.demosaicing == Demosaicing::quad;
-    auto accumProgram = s.passes.useProgram<Accum>({64, s.image.y});
+    FramePasses::GridProgram<Accum> accumProgram({s.passes, {64, s.image.y}});
     accumProgram.setVars(p);
     accumProgram.bindInputs(Accum::u_raw(input), Accum::Mask(dilated))
         .writeTo(Accum::RowSums({rows, {6, s.image.y}}));
@@ -148,7 +148,7 @@ void Bayer2Float::run(PostState& s) {
                     if (wp > 0 && wp < 1) s.rawClipLevel = std::max(s.rawClipLevel, 1.f / wp);
             }
             auto calibrated = s.scalar(s.image);
-            auto program = s.passes.useProgram<Convert>();
+            FramePasses::Program<Convert> program({s.passes});
             program.setVars(params);
             program.bindInputs(Convert::InputBuffer(input), Convert::GainMap(map)).writeTo(calibrated);
             s.cfa = calibrated;
