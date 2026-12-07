@@ -23,7 +23,7 @@ final class SurfaceInputRenderer {
                     + "out vec2 vTex;\n"
                     + "void main() {\n"
                     + "  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
-                    // Sources are top-down (bitmap row 0 is the image top), so
+                    // Native RGBA rows start at the top of the image, so
                     // t=0 must sample at the viewport top.
                     + "  vTex = vec2(p.x, 1.0 - p.y);\n"
                     + "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"

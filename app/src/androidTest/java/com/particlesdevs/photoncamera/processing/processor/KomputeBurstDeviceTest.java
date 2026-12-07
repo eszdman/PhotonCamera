@@ -4,6 +4,19 @@
 
 package com.particlesdevs.photoncamera.processing.processor;
 
+import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
+import com.particlesdevs.photoncamera.processing.encoder.HeicSupport;
+import com.particlesdevs.photoncamera.processing.encoder.StillEncoder;
+import com.particlesdevs.photoncamera.api.ParseExif;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Build;
+import android.os.Environment;
+import androidx.exifinterface.media.ExifInterface;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import android.content.SharedPreferences;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -26,19 +39,19 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class KomputeBurstDeviceTest {
-    @Test public void mergePackedAndUnpackedFramesForPostPipeline() {
+    @Test public void mergePackedAndUnpackedFramesForPostPipeline() throws IOException {
         checkBurst("halide", false);
     }
 
-    @Test public void mergeFlowNetFramesForPostPipeline() {
+    @Test public void mergeFlowNetFramesForPostPipeline() throws IOException {
         checkBurst("flownet", false);
     }
 
-    @Test public void mergeWithoutLocalAlignment() {
+    @Test public void mergeWithoutLocalAlignment() throws IOException {
         checkBurst("off", false);
     }
 
-    @Test public void gyroOnlyOverridesFlowNet() {
+    @Test public void gyroOnlyOverridesFlowNet() throws IOException {
         checkBurst("flownet", true);
     }
 
@@ -64,7 +77,7 @@ public class KomputeBurstDeviceTest {
         }
     }
 
-    private void checkBurst(String aligner, boolean gyroOnly) {
+    private void checkBurst(String aligner, boolean gyroOnly) throws IOException {
         final int width = 320, height = 192;
         Parameters p = new Parameters();
         p.rawSize = new Point(width, height);
@@ -92,6 +105,7 @@ public class KomputeBurstDeviceTest {
         String refineKey = "pref_tunable_esd4d_refinenet";
         boolean hadRefine = prefs.contains(refineKey);
         int savedRefine = prefs.getInt(refineKey, 0);
+        boolean originalHdr = PhotonCamera.getSettings().ultraHdr;
         boolean originalNr = PhotonCamera.getSettings().hdrxNR;
         try {
             prefs.edit().putString(alignerKey, aligner).putInt(gyroKey, gyroOnly ? 1 : 0)
@@ -132,10 +146,17 @@ public class KomputeBurstDeviceTest {
             p.noiseModeler.computeStackingNoiseModel(frames.size());
             prefs.edit().putString(key, "kernel_v3").commit();
             PhotonCamera.getSettings().hdrxNR = true;
-            PostPipeline.Result rendered = pipeline.runCapture(result.bayer, p, null);
-            assertTrue(rendered.base.getWidth() > 0 && rendered.base.getHeight() > 0);
-            rendered.base.recycle();
-            if (rendered.gainMap != null) rendered.gainMap.recycle();
+            boolean hdr = aligner.equals("halide");
+            PhotonCamera.getSettings().ultraHdr = hdr;
+            try (NativeFrame frame = new NativeFrame()) {
+                pipeline.runCapture(result.bayer, p, frame);
+                assertTrue(frame.width() > 0 && frame.height() > 0);
+                assertEquals(hdr, frame.hasGainMap());
+                if (hdr || aligner.equals("off")) {
+                    checkStill(frame, false);
+                    if (HeicSupport.isHeicEncodeSupported()) checkStill(frame, true);
+                }
+            }
         } finally {
             SharedPreferences.Editor restore = prefs.edit().putString(key, saved).putString(alignerKey, savedAligner);
             if (hadGyro) restore.putInt(gyroKey, savedGyro);
@@ -144,12 +165,45 @@ public class KomputeBurstDeviceTest {
             else restore.remove(refineKey);
             restore.commit();
             PhotonCamera.getSettings().hdrxNR = originalNr;
+            PhotonCamera.getSettings().ultraHdr = originalHdr;
             for (ImageFrame f : frames) if (f.buffer != null) f.close();
             if (result != null) {
                 Allocator.free(result.bayer);
                 result.releaseKernels();
             }
             pipeline.close();
+        }
+    }
+
+    private void checkStill(NativeFrame frame, boolean heic) throws IOException {
+        Path parent = Build.VERSION.SDK_INT >= 30
+                ? Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).toPath()
+                : PhotonCamera.getAppContext().getExternalFilesDir(null).toPath();
+        Path dir = Files.createTempDirectory(parent, "photon-test-");
+        Path dest = dir.resolve(heic ? "capture.heic" : "capture.jpg");
+        try {
+            ParseExif.ExifData exif = new ParseExif.ExifData();
+            exif.IMAGE_DESCRIPTION = "Native output test";
+            StillEncoder.Result result = StillEncoder.encodeStill(dest, frame, exif, heic);
+            assertTrue(result.saved);
+            boolean savedAsHeic = heic && dest.equals(result.file);
+            if (!savedAsHeic) assertEquals(dir.resolve("capture.jpg"), result.file);
+            assertEquals(exif.IMAGE_DESCRIPTION, new ExifInterface(result.file.toFile())
+                    .getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION));
+            Bitmap decoded = BitmapFactory.decodeFile(result.file.toString());
+            assertNotNull(decoded);
+            try {
+                assertEquals(frame.width(), decoded.getWidth());
+                assertEquals(frame.height(), decoded.getHeight());
+                if (!heic && Build.VERSION.SDK_INT >= 34)
+                    assertEquals(frame.hasGainMap(), decoded.hasGainmap());
+            } finally {
+                decoded.recycle();
+            }
+        } finally {
+            Files.deleteIfExists(dest);
+            Files.deleteIfExists(dir.resolve("capture.jpg"));
+            Files.delete(dir);
         }
     }
 }

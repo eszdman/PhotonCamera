@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.processing.opengl;
 
-import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.opengl.GLES30;
 import android.opengl.GLUtils;
@@ -506,12 +505,6 @@ public class GLTexture implements AutoCloseable {
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
     }
 
-    public Bitmap toBitmap(){
-        ByteBuffer buffer = textureBuffer(mFormat);
-        Bitmap bmp = Bitmap.createBitmap(mSize.x, mSize.y, Bitmap.Config.ARGB_8888);
-        bmp.copyPixelsFromBuffer(buffer);
-        return bmp;
-    }
     public int getByteCount(){
         return mSize.x * mSize.y * mFormat.mFormat.mSize * mFormat.mChannels;
     }

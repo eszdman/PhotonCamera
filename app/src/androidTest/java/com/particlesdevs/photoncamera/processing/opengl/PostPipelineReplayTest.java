@@ -4,7 +4,7 @@
 
 package com.particlesdevs.photoncamera.processing.opengl;
 
-import android.graphics.Bitmap;
+import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.os.Bundle;
@@ -123,29 +123,18 @@ public class PostPipelineReplayTest {
             timing.putString("post_prepare_wait_ms",
                     Double.toString((SystemClock.elapsedRealtimeNanos() - waitStart) / 1_000_000.0));
             long start = SystemClock.elapsedRealtimeNanos();
-            PostPipeline.Result rendered = pipeline.runCapture(input, p, null);
-            Bitmap bitmap = rendered.base;
-            Bitmap gain = rendered.gainMap;
-            assertEquals(settings.ultraHdr, gain != null);
-            long elapsed = SystemClock.elapsedRealtimeNanos() - start;
-            timing.putString("post_total_ms", Double.toString(elapsed / 1_000_000.0));
-            timing.putString("post_wall_stages_ms", p.postStages.trim());
-            if (!p.postGpuStages.isEmpty()) timing.putString("post_gpu_stages_ms", p.postGpuStages.trim());
-            if (reportTiming) InstrumentationRegistry.getInstrumentation().sendStatus(2, timing);
-            try {
+            try (NativeFrame frame = new NativeFrame()) {
+                pipeline.runCapture(input, p, frame);
+                assertEquals(settings.ultraHdr, frame.hasGainMap());
+                long elapsed = SystemClock.elapsedRealtimeNanos() - start;
+                timing.putString("post_total_ms", Double.toString(elapsed / 1_000_000.0));
+                timing.putString("post_wall_stages_ms", p.postStages.trim());
+                if (!p.postGpuStages.isEmpty()) timing.putString("post_gpu_stages_ms", p.postGpuStages.trim());
+                if (reportTiming) InstrumentationRegistry.getInstrumentation().sendStatus(2, timing);
                 if (!args.containsKey("postTimingOnly")) {
-                    ByteBuffer rgba = ByteBuffer.allocate(bitmap.getByteCount());
-                    bitmap.copyPixelsToBuffer(rgba);
-                    Files.write(new File(root, "post-native.rgba8").toPath(), rgba.array());
-                    if (gain != null) {
-                        rgba.clear();
-                        gain.copyPixelsToBuffer(rgba);
-                        Files.write(new File(root, "post-native-gain.rgba8").toPath(), rgba.array());
-                    }
+                    frame.writeRgba(new File(root, "post-native.rgba8").toPath(), false);
+                    if (frame.hasGainMap()) frame.writeRgba(new File(root, "post-native-gain.rgba8").toPath(), true);
                 }
-            } finally {
-                if (gain != null) gain.recycle();
-                bitmap.recycle();
             }
         } finally {
             android.content.SharedPreferences.Editor restore = prefs.edit().putString(key, saved);

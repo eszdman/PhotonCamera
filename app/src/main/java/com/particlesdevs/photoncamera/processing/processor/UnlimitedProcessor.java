@@ -1,6 +1,6 @@
 package com.particlesdevs.photoncamera.processing.processor;
 
-import com.particlesdevs.photoncamera.processing.encoder.NativeJpeg;
+import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import android.graphics.Point;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
@@ -101,12 +101,12 @@ public class UnlimitedProcessor extends ProcessorBase {
     }
 
     private void processUnlimited() {
-        try (NativeJpeg jpeg = new NativeJpeg()) {
-            processUnlimited(jpeg);
+        try (NativeFrame frame = new NativeFrame()) {
+            processUnlimited(frame);
         }
     }
 
-    private void processUnlimited(NativeJpeg jpeg) {
+    private void processUnlimited(NativeFrame frame) {
         callback.onStarted();
         processingEventsListener.onProcessingStarted("Unlimited");
         Allocator.resetPeakMemory();
@@ -142,11 +142,10 @@ public class UnlimitedProcessor extends ProcessorBase {
             Allocator.free(unlimitedBuffer);
         }
         long renderStartNs;
-        PostPipeline.Result rendered;
         try (PostPipeline pipeline = new PostPipeline()) {
             PhotonCamera.awaitVulkanPipelines();
             renderStartNs = SystemClock.elapsedRealtimeNanos();
-            rendered = pipeline.runCapture(unlimitedF16, parameters, useHeic ? null : jpeg);
+            pipeline.runCapture(unlimitedF16, parameters, frame);
         } finally {
             Allocator.free(unlimitedF16);
         }
@@ -163,7 +162,7 @@ public class UnlimitedProcessor extends ProcessorBase {
         }
         imageFile = Paths.get(imageFile.toAbsolutePath() + (useHeic ? ".heic" : ".jpg"));
         StillEncoder.Result still = StillEncoder.encodeStill(
-                imageFile, rendered.base, rendered.gainMap, exifData, useHeic, jpeg);
+                imageFile, frame, exifData, useHeic);
         boolean imageSaved = still.saved;
         imageFile = still.file;
 

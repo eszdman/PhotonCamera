@@ -1,5 +1,4 @@
 -keep class com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline { public *; }
--keep class com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline$Result { public <fields>; }
 -keep class com.particlesdevs.photoncamera.processing.render.Parameters { public <init>(); public <fields>; }
 -keep class com.particlesdevs.photoncamera.processing.render.SpecificSettingSensor { public <init>(); }
 -keep class com.particlesdevs.photoncamera.processing.render.NoiseModeler { public <init>(...); public <fields>; }

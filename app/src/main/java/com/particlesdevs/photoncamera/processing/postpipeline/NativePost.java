@@ -1,12 +1,10 @@
 package com.particlesdevs.photoncamera.processing.postpipeline;
 
-import com.particlesdevs.photoncamera.processing.encoder.NativeJpeg;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import androidx.annotation.Keep;
 
 import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
 import com.particlesdevs.photoncamera.processing.render.ColorCorrectionTransform;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
@@ -15,10 +13,9 @@ import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPr
 import com.particlesdevs.photoncamera.util.FileManager;
 
 import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Map;
 
@@ -114,34 +111,21 @@ final class NativePost {
         preferences = prefs.toArray(new String[0]);
     }
 
-    private static Bitmap bitmap(int width, int height) {
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-    }
-
-    Bitmap[] run(ByteBuffer raw, ShortBuffer kernels, float gainScale, NativeJpeg jpeg) {
+    void run(ByteBuffer raw, ShortBuffer kernels, NativeFrame frame) {
         long start = android.os.SystemClock.elapsedRealtimeNanos();
-        Bitmap watermark = null, lut = null;
-        try {
-            if (PreferenceKeys.isShowWatermarkOn()) {
-                File custom = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
-                if (custom.exists()) watermark = BitmapFactory.decodeFile(custom.getAbsolutePath());
-                else try (InputStream stream = PhotonCamera.getAssetLoader().getInputStream("watermark/photoncamera_watermark.png")) {
-                    watermark = BitmapFactory.decodeStream(stream);
-                }
-            }
-            File file = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
-            if (file != null) lut = BitmapFactory.decodeFile(file.getAbsolutePath());
-            // On Android the guide-noise network loads from the APK asset manager.
-            if (kernels == null) ImageNoiseEstimator.ensureLoaded();
-            prepareAssetsNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
-            return render(raw, kernels, watermark, lut, gainScale, jpeg);
-        } catch (IOException e) {
-            throw new IllegalStateException("Could not read capture watermark", e);
-        } finally {
-            if (watermark != null) watermark.recycle();
-            if (lut != null) lut.recycle();
-        }
+        File watermark = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
+        File lut = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
+        if (kernels == null) ImageNoiseEstimator.ensureLoaded();
+        prepareAssetsNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
+        render(raw, kernels, PhotonCamera.getAppContext().getAssets(),
+                PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
+                lut == null ? null : pathBytes(lut), frame);
     }
 
-    private native Bitmap[] render(ByteBuffer raw, ShortBuffer kernels, Bitmap watermark, Bitmap lut, float gainScale, NativeJpeg jpeg);
+    private static byte[] pathBytes(File file) {
+        return file.getAbsolutePath().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private native void render(ByteBuffer raw, ShortBuffer kernels, android.content.res.AssetManager assets,
+                               byte[] watermark, byte[] lut, NativeFrame frame);
 }

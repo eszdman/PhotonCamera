@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.processing;
 
-import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.graphics.Point;
 import android.hardware.camera2.CameraCharacteristics;
@@ -126,21 +125,6 @@ public class ImageSaver {
     }
 
     public static class Util {
-        public static boolean saveBitmapAsJPG(Path fileToSave, Bitmap img, int jpgQuality, ParseExif.ExifData exifData) {
-            try {
-                try (OutputStream out = Files.newOutputStream(fileToSave)) {
-                    if (!img.compress(Bitmap.CompressFormat.JPEG, jpgQuality, out)) return false;
-                }
-                int width = img.getWidth(), height = img.getHeight();
-                img.recycle();
-                writeJpegExif(fileToSave, width, height, jpgQuality, exifData);
-                return true;
-            } catch (IOException e) {
-                e.printStackTrace();
-                return false;
-            }
-        }
-
         public static void writeJpegExif(Path file, int width, int height, int quality,
                                          ParseExif.ExifData exif) throws IOException {
             if (exif == null) return;
@@ -150,43 +134,6 @@ public class ImageSaver {
             if (!exif.timingRdf.isEmpty())
                 inter.setAttribute(ExifInterface.TAG_XMP, ProcessingXmp.packet(exif.timingRdf));
             inter.saveAttributes();
-        }
-
-        /*public static boolean saveBitmapAsAVIF(Path fileToSave, Bitmap img, int jpgQuality, ParseExif.ExifData exifData) {
-            exifData.COMPRESSION = String.valueOf(jpgQuality);
-            try {
-                OutputStream outputStream = Files.newOutputStream(fileToSave);
-                //img.compress(Bitmap.CompressFormat.JPEG, jpgQuality, outputStream);
-                HeifCoder coder = new HeifCoder();
-                var buffer = coder.encodeAvif(img, jpgQuality, PreciseMode.LOSSY, AvifSpeed.EIGHT);
-                outputStream.write(buffer);
-                outputStream.flush();
-                outputStream.close();
-                img.recycle();
-                //ExifInterface inter = ParseExif.setAllAttributes(fileToSave.toFile(), exifData);
-                //inter.saveAttributes();
-                return true;
-            } catch (IOException e) {
-                //e.printStackTrace();
-                Log.d(TAG,"AVIF save error:"+Log.getStackTraceString(e));
-                return false;
-            }
-        }*/
-
-        public static boolean saveBitmapAsPNG(Path fileToSave, Bitmap img, int pngQuality, ParseExif.ExifData exifData) {
-            try {
-                OutputStream outputStream = Files.newOutputStream(fileToSave);
-                img.compress(Bitmap.CompressFormat.PNG, pngQuality, outputStream);
-                outputStream.flush();
-                outputStream.close();
-                img.recycle();
-                ExifInterface inter = ParseExif.setAllAttributes(fileToSave.toFile(), exifData);
-                inter.saveAttributes();
-                return true;
-            } catch (IOException e) {
-                e.printStackTrace();
-                return false;
-            }
         }
 
         public static boolean saveStackedRaw(Path dngFilePath,

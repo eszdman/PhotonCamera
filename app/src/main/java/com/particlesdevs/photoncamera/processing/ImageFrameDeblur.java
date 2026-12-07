@@ -55,8 +55,6 @@ public class ImageFrameDeblur {
         }
 
         Log.d("ImageFrameDeblur","posxy:"+in.posx+","+in.posy);
-            Bitmap kernels = Utilities.drawKernels(in.BlurKernels,kernelSize,kernelCount);
-            Utilities.saveBitmap(kernels,"kernels");
 
          */
         double xf, yf, zf;

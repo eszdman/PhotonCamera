@@ -9,7 +9,7 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Assembles a spec-compliant Ultra HDR (JPEG/R, ISO 21496-1) file from an SDR
- * baseline JPEG and a gain-map JPEG, both produced in Java:
+ * baseline JPEG and a gain-map JPEG, encoded from native RGBA pixels:
  *
  * <ul>
  *   <li>APP1 XMP GContainer packet (primary image) referencing the GainMap</li>
@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
  * measuring it from the primary SOI instead points the decoder at the wrong
  * bytes and makes the file unparseable (the gain map appears as raw garbage).
  */
+@androidx.annotation.Keep
 public final class UltraHdrContainer {
 
     private static final byte[] MPF_IDENTIFIER = {'M', 'P', 'F', 0};
@@ -47,15 +48,6 @@ public final class UltraHdrContainer {
 
     static byte[] encode(byte[] sdrJpeg, byte[] gainMapJpeg, float gainMapMin, float gainMapMax,
                          float hdrCapacityMax, String timingRdf) {
-        // Gain-map image XMP must be assembled first so the primary GContainer can
-        // reference the gain-map image's full (XMP-inclusive) length.
-        final byte[] gainMapXmp = buildGainMapXmp(gainMapMin, gainMapMax, hdrCapacityMax);
-        final byte[] gainMapApp1 = ProcessingXmp.app1(gainMapXmp);
-        final byte[] gainMapJpegXmp = prependApp1(gainMapJpeg, gainMapApp1);
-
-        final byte[] primaryXmp = buildPrimaryXmp(gainMapJpegXmp.length, timingRdf);
-        final byte[] xmpApp1 = ProcessingXmp.app1(primaryXmp);
-
         // Locate insertion point: right before the first non APPn/COM marker.
         int insertPos = 2; // skip SOI
         while (insertPos + 4 <= sdrJpeg.length) {
@@ -69,27 +61,28 @@ public final class UltraHdrContainer {
             }
         }
 
-        // Layout: [sdrJpeg 0..insertPos][xmpApp1][mpfApp2][sdrJpeg insertPos..end][gainMapJpegXmp]
-        final int mpfApp2Len = 90; // FF E2 + length(2) + MPF payload(86)
-        // The gain-map SOI sits right after the primary image (which ends at its EOI).
-        final int gainMapSoidAbs = xmpApp1.length + mpfApp2Len + sdrJpeg.length; // absolute gain-map SOI
-        // MPF base = position right after the 'MPF\0' signature (FFE2_start + 8).
-        final int mpfBaseAbs = insertPos + xmpApp1.length + 8;
-        // MPF primary size must be the primary image size (up to the gain-map SOI), not the whole file.
-        final int primaryLen = gainMapSoidAbs;
-        // MPF gain-map offset is relative to the MPF base (per CIPA DC-007 / libultrahdr), not absolute.
-        final int gainMapOffset = gainMapSoidAbs - mpfBaseAbs;
-        final int gainMapLen = gainMapJpegXmp.length;
-
-        final byte[] mpfApp2 = buildMpf(primaryLen, gainMapLen, gainMapOffset);
-
-        final ByteArrayOutputStream out = new ByteArrayOutputStream(primaryLen + gainMapLen);
+        byte[][] markers = markers(sdrJpeg.length, insertPos, gainMapJpeg.length, gainMapMin,
+                gainMapMax, hdrCapacityMax, timingRdf);
+        byte[] xmpApp1 = markers[0], mpfApp2 = markers[1], gainMapJpegXmp = prependApp1(gainMapJpeg, markers[2]);
+        final ByteArrayOutputStream out = new ByteArrayOutputStream(
+                sdrJpeg.length + xmpApp1.length + mpfApp2.length + gainMapJpegXmp.length);
         out.write(sdrJpeg, 0, insertPos);
         out.write(xmpApp1, 0, xmpApp1.length);
         out.write(mpfApp2, 0, mpfApp2.length);
         out.write(sdrJpeg, insertPos, sdrJpeg.length - insertPos);
         out.write(gainMapJpegXmp, 0, gainMapJpegXmp.length);
         return out.toByteArray();
+    }
+
+    // The native writer requests just the markers. Both compressed images stay in C++.
+    static byte[][] markers(int baseBytes, int insertPos, int gainBytes, float min, float max,
+                            float capacity, String timingRdf) {
+        byte[] gain = ProcessingXmp.app1(buildGainMapXmp(min, max, capacity));
+        int secondaryLength = Math.addExact(gainBytes, gain.length);
+        byte[] primary = ProcessingXmp.app1(buildPrimaryXmp(secondaryLength, timingRdf));
+        int primaryLength = Math.addExact(baseBytes, primary.length + 90);
+        int mpfBase = insertPos + primary.length + 8;
+        return new byte[][]{primary, buildMpf(primaryLength, secondaryLength, primaryLength - mpfBase), gain};
     }
 
     // ------------------------------------------------------------------------
@@ -134,8 +127,8 @@ public final class UltraHdrContainer {
                 + "    hdrgm:GainMapMin=\"" + fmt(gMin) + "\"\n"
                 + "    hdrgm:GainMapMax=\"" + fmt(gMax) + "\"\n"
                 + "    hdrgm:Gamma=\"1\"\n"
-                + "    hdrgm:OffsetSDR=\"" + fmt(GainMapComputer.DECODE_OFFSET) + "\"\n"
-                + "    hdrgm:OffsetHDR=\"" + fmt(GainMapComputer.DECODE_OFFSET) + "\"\n"
+                + "    hdrgm:OffsetSDR=\"" + fmt((1f / 64f)) + "\"\n"
+                + "    hdrgm:OffsetHDR=\"" + fmt((1f / 64f)) + "\"\n"
                 + "    hdrgm:HDRCapacityMin=\"0\"\n"
                 + "    hdrgm:HDRCapacityMax=\"" + fmt(hdrCap) + "\"\n"
                 + "    hdrgm:BaseRenditionIsHDR=\"False\"/>\n"

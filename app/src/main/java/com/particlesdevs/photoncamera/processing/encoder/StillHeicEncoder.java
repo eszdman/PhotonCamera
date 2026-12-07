@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
-import android.graphics.Bitmap;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -33,7 +32,7 @@ import java.util.List;
  * the muxer); no video-encoder or tiled-video fallback is attempted. A device
  * whose still encoder cannot encode the frame saves JPEG instead.
  *
- * <p>Sources: an ARGB_8888/software bitmap converted to YUV420 by
+ * <p>The mapped RGBA8 readback is converted to YUV420 by
  * {@link Allocator#rgbaToYuv420Tile} for buffer candidates, or rendered into
  * an EGL window surface by {@link SurfaceInputRenderer}.
  *
@@ -70,13 +69,13 @@ public final class StillHeicEncoder {
     /**
      * Encodes one full-size 8-bit HEIC item.
      *
-     * @param sdr         source (required); never recycled here
+     * @param sdr         borrowed native RGBA8 pixels
      * @param exifPayload raw {@code Exif\0\0 + TIFF} payload for the injected
      *                   Exif item, or null (pixi/colr are still written)
      * @param attachExif true for SDR items; false when a merge adds the Exif
      * @throws UnsupportedOperationException when no candidate could encode
      */
-    public static void encodeToFile(Path dest, Bitmap sdr, int width, int height,
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             byte[] exifPayload, boolean attachExif) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             throw new UnsupportedOperationException("HEIC encode needs API 28+");
@@ -84,8 +83,8 @@ public final class StillHeicEncoder {
         if (width <= 0 || height <= 0) {
             throw new IllegalArgumentException("Bad size " + width + "x" + height);
         }
-        if (sdr == null || sdr.isRecycled()) {
-            throw new IllegalArgumentException("Null/recycled SDR bitmap");
+        if (sdr == null || !sdr.isDirect() || sdr.capacity() != (long) width * height * 4) {
+            throw new IllegalArgumentException("Invalid native RGBA buffer");
         }
 
         List<HeicSupport.HeicCandidate> candidates = HeicSupport.candidates();
@@ -102,7 +101,7 @@ public final class StillHeicEncoder {
             }
             boolean muxed = false;
             try {
-                encodeWithCandidate(dest, sdr, width, height, candidate, exifPayload,
+                encode8Bit(dest, sdr, width, height, candidate, exifPayload,
                         attachExif);
                 muxed = true;
                 // Structural acceptance: the muxed container must declare the
@@ -133,19 +132,11 @@ public final class StillHeicEncoder {
                 "All HEIC candidates failed for " + width + "x" + height, last);
     }
 
-    private static void encodeWithCandidate(Path dest, Bitmap sdr, int width, int height,
-            HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif)
-            throws Exception {
-        try (BitmapPixels pixels = BitmapPixels.open(sdr)) {
-            encode8Bit(dest, pixels, width, height, c, exifPayload, attachExif);
-        }
-    }
-
     /**
      * 8-bit sequence: the extended key set, a minimal set, and finally bitrate
      * mode, because OEM encoders differ in which parts they reject.
      */
-    private static void encode8Bit(Path dest, BitmapPixels pixels, int width, int height,
+    private static void encode8Bit(Path dest, ByteBuffer pixels, int width, int height,
             HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif)
             throws Exception {
         Exception firstFailure = null;
@@ -223,7 +214,7 @@ public final class StillHeicEncoder {
         }
     }
 
-    private static void encodeAttempt(Path dest, BitmapPixels pixels, int width, int height,
+    private static void encodeAttempt(Path dest, ByteBuffer pixels, int width, int height,
             HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif,
             int keys, boolean allowCq) throws Exception {
         if (c.colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) {
@@ -375,11 +366,11 @@ public final class StillHeicEncoder {
     }
 
     /**
-     * Encodes through an EGL input surface with the bitmap's pixels (the
+     * Uploads the native RGBA pixels to an EGL input surface (the
      * encoder does the YCbCr conversion). Surface passthrough is the only
      * accepted input for some hardware encoders.
      */
-    private static void encodeSurfaceAttempt(Path dest, BitmapPixels pixels,
+    private static void encodeSurfaceAttempt(Path dest, ByteBuffer pixels,
             int width, int height, HeicSupport.HeicCandidate c,
             byte[] exifPayload, boolean attachExif, int keys, boolean allowCq)
             throws Exception {
@@ -407,7 +398,7 @@ public final class StillHeicEncoder {
             state.muxer = muxer;
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             long ptsNs = PRESENTATION_TIME_US * 1000L;
-            renderer.renderRgba(pixels.rgba, width, height, ptsNs);
+            renderer.renderRgba(pixels.duplicate(), width, height, ptsNs);
             renderer.release();
             renderer = null;
             codec.signalEndOfInputStream();
@@ -471,9 +462,9 @@ public final class StillHeicEncoder {
     }
 
     /** Fills and queues the single full-size YUV420 frame, EOS. */
-    private static void queueFrame(MediaCodec codec, BitmapPixels pixels, int width,
+    private static void queueFrame(MediaCodec codec, ByteBuffer pixels, int width,
             int height, int inIndex) throws Exception {
-        fillYuv420(codec, pixels.rgba, width, height, inIndex,
+        fillYuv420(codec, pixels.duplicate(), width, height, inIndex,
                 MediaCodec.BUFFER_FLAG_END_OF_STREAM);
     }
 
@@ -596,18 +587,22 @@ public final class StillHeicEncoder {
      */
     private static void injectMetadata(Path dest, byte[] exifPayload,
             int width, int height) {
+        Path tagged = null;
         try {
+            tagged = Files.createTempFile(dest.toAbsolutePath().getParent(), ".heic-exif-", ".heic");
             byte[] muxed = Files.readAllBytes(dest);
-            byte[] tagged = UltraHdrHeicContainer.injectExif(muxed, exifPayload);
+            NativeFrame.writeHeic(tagged, UltraHdrHeicContainer.withExifParts(muxed, exifPayload));
             int[] size = UltraHdrHeicContainer.primarySize(tagged);
             if (size[0] != width || size[1] != height) {
                 throw new IllegalStateException("Metadata-injected HEIC dimensions "
                         + size[0] + "x" + size[1] + " != " + width + "x" + height);
             }
-            Files.write(dest, tagged);
+            StillEncoder.publish(tagged, dest);
         } catch (Exception e) {
             Log.e(TAG, "HEIC metadata injection failed, keeping the image: "
                     + Log.getStackTraceString(e));
+        } finally {
+            if (tagged != null) tagged.toFile().delete();
         }
     }
 
@@ -639,69 +634,4 @@ public final class StillHeicEncoder {
         return sw.toString();
     }
 
-    /**
-     * Tightly packed RGBA8888 view of a bitmap. Prefers a zero-copy lock via
-     * {@link Allocator#wrapBitmap}; falls back to a software copy plus
-     * {@code copyPixelsToBuffer} for hardware or padded bitmaps.
-     */
-    private static final class BitmapPixels implements AutoCloseable {
-        final ByteBuffer rgba;
-        private final Bitmap locked;
-        private final ByteBuffer owned;
-        private final Bitmap softwareCopy;
-
-        private BitmapPixels(ByteBuffer rgba, Bitmap locked, ByteBuffer owned,
-                Bitmap softwareCopy) {
-            this.rgba = rgba;
-            this.locked = locked;
-            this.owned = owned;
-            this.softwareCopy = softwareCopy;
-        }
-
-        static BitmapPixels open(Bitmap bitmap) {
-            long need = (long) bitmap.getWidth() * bitmap.getHeight() * 4;
-            ByteBuffer wrapped = Allocator.wrapBitmap(bitmap);
-            if (wrapped != null && wrapped.capacity() >= need) {
-                wrapped.position(0);
-                return new BitmapPixels(wrapped, bitmap, null, null);
-            }
-            Bitmap soft = bitmap;
-            Bitmap copy = null;
-            if (bitmap.getConfig() == null) {
-                // Hardware bitmap: materialize a software copy first.
-                copy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
-                soft = copy;
-            }
-            if (soft == null) {
-                throw new UnsupportedOperationException("Cannot read bitmap pixels");
-            }
-            ByteBuffer owned = Allocator.allocate(
-                    (int) ((long) soft.getWidth() * soft.getHeight() * 4));
-            if (owned == null) {
-                if (copy != null) {
-                    copy.recycle();
-                }
-                throw new UnsupportedOperationException("No pixel buffer");
-            }
-            soft.copyPixelsToBuffer(owned);
-            owned.position(0);
-            return new BitmapPixels(owned, null, owned, copy);
-        }
-
-        @Override
-        public void close() {
-            if (locked != null) {
-                try {
-                    Allocator.unlockBitmap(locked);
-                } catch (Exception ignored) {
-                }
-            }
-            if (owned != null) {
-                Allocator.free(owned);
-            }
-            if (softwareCopy != null) {
-                softwareCopy.recycle();
-            }
-        }
-    }
 }

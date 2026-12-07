@@ -1,90 +1,19 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
-import android.graphics.Bitmap;
-
-import androidx.exifinterface.media.ExifInterface;
-
 import com.particlesdevs.photoncamera.api.ParseExif;
-import com.particlesdevs.photoncamera.util.Log;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.nio.file.Files;
 import java.util.Arrays;
 
-/**
- * Bridges {@link ParseExif.ExifData} to HEIF.
- *
- * <p>{@code ExifInterface.saveAttributes()} only writes JPEG/PNG/WebP, so for
- * HEIC the EXIF payload must be supplied separately through the manual HEIF
- * mux. This helper
- * reuses the existing JPEG EXIF path: compress a tiny proxy JPEG, stamp it
- * with {@link ParseExif#setAllAttributes}, then slice the EXIF APP1 payload
- * back out.
- */
+/** EXIF payloads for HEIF metadata items. */
 public final class ExifBlob {
 
     private static final byte[] EXIF_HEADER = {'E', 'x', 'i', 'f', 0, 0};
 
-    private static volatile byte[] sProxyJpeg;
-
     private ExifBlob() {}
 
-    /**
-     * The 8x8 gray proxy JPEG is constant content: compress once per process
-     * instead of paying a Bitmap alloc + codec init on every HEIC shot.
-     */
-    private static byte[] proxyJpeg() {
-        byte[] cached = sProxyJpeg;
-        if (cached == null) {
-            synchronized (ExifBlob.class) {
-                cached = sProxyJpeg;
-                if (cached == null) {
-                    Bitmap proxy = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
-                    proxy.eraseColor(0xFF808080);
-                    ByteArrayOutputStream os = new ByteArrayOutputStream();
-                    // noinspection deprecation — Bitmap.compress path is fine for a proxy.
-                    proxy.compress(Bitmap.CompressFormat.JPEG, 90, os);
-                    proxy.recycle();
-                    cached = os.toByteArray();
-                    sProxyJpeg = cached;
-                }
-            }
-        }
-        return cached;
-    }
-
-    /**
-     * @return raw EXIF payload ({@code Exif\0\0 + TIFF}) for the manual HEIF
-     * Exif item (which requires the header), or null.
-     */
     public static byte[] fromExifData(ParseExif.ExifData exif) {
-        if (exif == null) {
-            return null;
-        }
-        try {
-            byte[] jpeg = proxyJpeg();
-            File tmp = File.createTempFile("heic_exif_", ".jpg");
-            try {
-                Files.write(tmp.toPath(), jpeg);
-                ExifInterface inter = ParseExif.setAllAttributes(tmp, exif);
-                if (inter != null) {
-                    inter.saveAttributes();
-                }
-                byte[] stamped = Files.readAllBytes(tmp.toPath());
-                byte[] payload = extractExifPayload(stamped);
-                if (payload == null) {
-                    Log.e("ExifBlob", "no EXIF APP1 found after stamping");
-                }
-                return payload;
-            } finally {
-                // noinspection ResultOfMethodCallIgnored
-                tmp.delete();
-            }
-        } catch (Exception e) {
-            Log.e("ExifBlob", "fromExifData failed, no EXIF will be written", e);
-            return null;
-        }
+        byte[] segment = ParseExif.buildApp1Segment(exif, false);
+        return segment == null ? null : Arrays.copyOfRange(segment, 4, segment.length);
     }
 
     /**

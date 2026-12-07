@@ -9,6 +9,7 @@ import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Point;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.net.Uri;
@@ -22,11 +23,13 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.particlesdevs.photoncamera.processing.opengl.GLFormat;
 import com.particlesdevs.photoncamera.processing.opengl.GLImage;
 import com.particlesdevs.photoncamera.processing.opengl.GLTexture;
 import com.particlesdevs.photoncamera.processing.opengl.scripts.GLHistogram;
 
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -124,7 +127,12 @@ public class Histogram extends View {
     private HistogramModel computeModel(Bitmap source) {
         if (glHistogram == null) glHistogram = new GLHistogram(HISTOGRAM_SIZE);
         glHistogram.Ac = false;
-        GLImage glImage = new GLImage(source);
+        ByteBuffer pixels = ByteBuffer.allocateDirect(source.getByteCount());
+        source.copyPixelsToBuffer(pixels);
+        pixels.rewind();
+        Point size = new Point(source.getWidth(), source.getHeight());
+        GLFormat format = new GLFormat(GLFormat.DataType.SIMPLE_8, source.getByteCount() / (size.x * size.y));
+        GLImage glImage = new GLImage(size, format, pixels);
         try {
             GLTexture texture = new GLTexture(glImage);
             try {
@@ -170,8 +178,8 @@ public class Histogram extends View {
     @Nullable
     private Bitmap decodeSource(ContentResolver resolver, Uri uri, int maxSize) {
         // BitmapFactory first: inPreferredConfig ARGB_8888 is the pixel format
-        // the GL pipeline requires (GLImage derives SIMPLE_8 x 4 from the byte
-        // count, and the shader samples the texture normalized to 0..1). This is
+        // the GL pipeline requires (the histogram uploads 4 normalized bytes per
+        // pixel). This is
         // also what the previous (Glide) decode produced, so the bars match it.
         Bitmap decoded = decodeWithBitmapFactory(resolver, uri, maxSize);
         if (decoded != null) return decoded;

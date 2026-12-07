@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.api;
 
-import android.graphics.Bitmap;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.os.Build;
@@ -10,7 +9,6 @@ import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -152,9 +150,7 @@ public class ParseExif {
         inter.setAttribute(TAG_EXIF_VERSION, data.EXIF_VERSION);
         inter.setAttribute(TAG_IMAGE_DESCRIPTION, description);
         if (data.WHITE_BALANCE != null) inter.setAttribute(TAG_WHITE_BALANCE, data.WHITE_BALANCE);
-        // Rendered still dimensions (set by encoders from the Bitmap; readers
-        // such as gallery details rely on these, notably for HEIC where
-        // structural dimension fallback is unavailable).
+        // Gallery details reads the rendered dimensions from EXIF, including for HEIC.
         if (data.IMAGE_WIDTH != null) {
             inter.setAttribute(TAG_IMAGE_WIDTH, data.IMAGE_WIDTH);
             inter.setAttribute(TAG_PIXEL_X_DIMENSION, data.IMAGE_WIDTH);
@@ -166,6 +162,10 @@ public class ParseExif {
         return inter;
     }
 
+    // 1x1 grayscale JPEG. Only the resulting metadata segment is retained.
+    private static final byte[] EXIF_TEMPLATE = java.util.Base64.getDecoder().decode(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z");
+
     /**
      * Builds a standalone EXIF APP1 segment (marker+length+payload) carrying
      * exactly the tags {@link #setAllAttributes} writes, by stamping a tiny
@@ -174,19 +174,18 @@ public class ParseExif {
      * path as fallback).
      */
     public static byte[] buildApp1Segment(ExifData data) {
+        return buildApp1Segment(data, true);
+    }
+
+    public static byte[] buildApp1Segment(ExifData data, boolean jpeg) {
         if (data == null) {
             return null;
         }
         File tmp = null;
         try {
-            Bitmap stub = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
-            stub.eraseColor(0xFF808080);
-            ByteArrayOutputStream os = new ByteArrayOutputStream();
-            stub.compress(Bitmap.CompressFormat.JPEG, 90, os);
-            stub.recycle();
             tmp = File.createTempFile("exif_app1_", ".jpg");
-            Files.write(tmp.toPath(), os.toByteArray());
-            ExifInterface inter = setJpegAttributes(tmp, data);
+            Files.write(tmp.toPath(), EXIF_TEMPLATE);
+            ExifInterface inter = jpeg ? setJpegAttributes(tmp, data) : setAllAttributes(tmp, data);
             if (inter != null) {
                 inter.saveAttributes();
             }

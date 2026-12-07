@@ -1,7 +1,6 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
@@ -9,14 +8,13 @@ import android.widget.Toast;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
-import com.particlesdevs.photoncamera.processing.ImageSaver;
-import com.particlesdevs.photoncamera.processing.ultrahdr.GainMapComputer;
-import com.particlesdevs.photoncamera.processing.ultrahdr.UltraHdrEncoder;
 import com.particlesdevs.photoncamera.util.Log;
 
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 
 /**
  * Single dispatch point for the rendered still (both HDRX and Unlimited
@@ -53,26 +51,6 @@ public final class StillEncoder {
         }
     }
 
-    /**
-     * Releases gain-map bitmaps once encoded (compute output and source may
-     * alias when normalized in place; guarded). Never touches sdr: callers
-     * keep it for SDR fallback until their own recycle.
-     */
-    private static void recycleGain(GainMapComputer.Result res, Bitmap gain) {
-        try {
-            if (res != null && res.gainMap != null && !res.gainMap.isRecycled()) {
-                res.gainMap.recycle();
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            if (gain != null && !gain.isRecycled()) {
-                gain.recycle();
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
     public static final class Result {
         public final boolean saved;
         public final Path file;
@@ -83,159 +61,67 @@ public final class StillEncoder {
         }
     }
 
-    /**
-     * @param dest   full path including the correct extension ({@code .jpg} /
-     *               {@code .heic}); ownership of {@code sdr} passes to this
-     *               method (recycled by the underlying encoder).
-     * @param gain   gain map returned by the native render, may be null.
-     */
-    public static Result encodeStill(Path dest, Bitmap sdr, Bitmap gain,
-            ParseExif.ExifData exif, boolean useHeic) {
+    public static Result encodeStill(Path dest, NativeFrame frame, ParseExif.ExifData exif, boolean heic) {
+        Path output = dest;
+        Path temp = null;
         try {
-            return encodeStillInternal(dest, sdr, gain, exif, useHeic);
-        } catch (Throwable t) {
-            // Never lose the shot: an Error-level failure (missing JNI, OOM,
-            // codec abort) that escaped the layered fallbacks gets one last
-            // JPEG try.
-            Log.e(TAG, "Still encode failed hard, JPEG last resort: " + describe(t));
-            if (useHeic) {
-                notifyHeicFallback();
+            temp = Files.createTempFile(dest.toAbsolutePath().getParent(), ".photon-", heic ? ".heic" : ".jpg");
+            if (heic) {
+                try {
+                    saveHeic(temp, frame, exif);
+                } catch (Exception | OutOfMemoryError failure) {
+                    Log.w(TAG, "HEIC failed, saving JPEG: " + failure);
+                    String name = dest.getFileName().toString();
+                    int dot = name.lastIndexOf('.');
+                    output = dest.resolveSibling((dot > 0 ? name.substring(0, dot) : name) + ".jpg");
+                    frame.saveJpeg(temp, exif, false);
+                }
+            } else {
+                saveJpeg(temp, frame, exif);
             }
-            try {
-                return encodeJpegSibling(dest, sdr, gain, exif);
-            } catch (Throwable t2) {
-                Log.e(TAG, "JPEG last resort failed: " + describe(t2));
-                return new Result(false, dest);
-            }
-        }
-    }
-
-    public static Result encodeStill(Path dest, Bitmap sdr, Bitmap gain,
-                                     ParseExif.ExifData exif, boolean useHeic, NativeJpeg jpeg) {
-        if (!jpeg.isReady()) return encodeStill(dest, sdr, gain, exif, useHeic);
-        try {
-            jpeg.save(dest, exif);
-            return new Result(true, dest);
+            publish(temp, output);
+            if (heic && !output.equals(dest)) notifyHeicFallback();
+            return new Result(true, output);
         } catch (Exception | OutOfMemoryError failure) {
-            Log.e(TAG, "Native JPEG save failed, retrying from the same pixels: " + failure);
-            try {
-                return encodeStill(dest, jpeg.fallbackBitmap(), null, exif, false);
-            } catch (RuntimeException | OutOfMemoryError fallbackFailure) {
-                Log.e(TAG, "JPEG fallback failed: " + fallbackFailure);
-                return new Result(false, dest);
-            }
+            Log.e(TAG, "Failed to save " + output, failure);
+            return new Result(false, output);
         } finally {
-            jpeg.close();
+            if (temp != null) {
+                try { Files.deleteIfExists(temp); }
+                catch (IOException e) { Log.w(TAG, "Cannot remove " + temp, e); }
+            }
         }
     }
 
-    private static String describe(Throwable t) {
-        java.io.StringWriter sw = new java.io.StringWriter();
-        t.printStackTrace(new java.io.PrintWriter(sw));
-        return sw.toString();
+    private static void saveHeic(Path dest, NativeFrame frame, ParseExif.ExifData exif) throws Exception {
+        if (frame.hasGainMap() && HeicSupport.isUltraHdrHeicSupported()) {
+            try {
+                frame.saveHeic(dest, exif, true);
+                return;
+            } catch (Exception | OutOfMemoryError failure) {
+                Log.w(TAG, "Ultra HDR HEIC failed, saving SDR HEIC: " + failure);
+            }
+        }
+        frame.saveHeic(dest, exif, false);
     }
 
-    private static Result encodeStillInternal(Path dest, Bitmap sdr, Bitmap gain,
-            ParseExif.ExifData exif, boolean useHeic) {
-        boolean wantUhdr = PhotonCamera.getSettings().ultraHdr && gain != null;
-        if (!useHeic) {
-            return new Result(encodeJpeg(dest, sdr, wantUhdr ? gain : null, exif), dest);
-        }
-        if (!HeicSupport.isHeicEncodeSupported()) {
-            Log.e(TAG, "HEIC requested but unsupported; falling back to JPEG sibling");
-            notifyHeicFallback();
-            return encodeJpegSibling(dest, sdr, gain, exif);
-        }
-        GainMapComputer.Result res = null;
-        if (wantUhdr) {
+    private static void saveJpeg(Path dest, NativeFrame frame, ParseExif.ExifData exif) throws IOException {
+        if (frame.hasGainMap()) {
             try {
-                res = GainMapComputer.compute(gain, GainMapComputer.SCALE);
-            } catch (Exception e) {
-                Log.e(TAG, "GainMapComputer failed, SDR HEIC fallback", e);
-                res = null;
+                frame.saveJpeg(dest, exif, true);
+                return;
+            } catch (Exception | OutOfMemoryError failure) {
+                Log.w(TAG, "Ultra HDR JPEG failed, saving SDR JPEG: " + failure);
             }
         }
-        if (res != null && HeicSupport.isUltraHdrHeicSupported()) {
-            try {
-                UltraHdrHeicEncoder.encodeToFile(dest, sdr, res, exif);
-                return new Result(true, dest);
-            } catch (Throwable e) {
-                Log.e(TAG, "HEIC Ultra HDR encode failed, SDR HEIC fallback", e);
-                recycleQuietly(res.gainMap);
-            }
-        } else if (res != null) {
-            Log.d(TAG, "Ultra HDR gain map available but HEIC gain maps need API 34+; SDR HEIC");
-        }
-        if (exif != null) {
-            exif.IMAGE_WIDTH = String.valueOf(sdr.getWidth());
-            exif.IMAGE_LENGTH = String.valueOf(sdr.getHeight());
-        }
+        frame.saveJpeg(dest, exif, false);
+    }
+
+    static void publish(Path temp, Path output) throws IOException {
         try {
-            StillHeicEncoder.encodeToFile(dest, sdr,
-                    sdr.getWidth(), sdr.getHeight(),
-                    ExifBlob.fromExifData(exif), true);
-            recycleQuietly(sdr);
-            recycleGain(res, gain);
-            Log.d(TAG, "SDR HEIC written: " + dest);
-            return new Result(true, dest);
-        } catch (Throwable e) {
-            Log.e(TAG, "HEIC encode failed, JPEG fallback: " + describe(e));
-            try {
-                Files.deleteIfExists(dest);
-            } catch (Exception ignored) {
-            }
+            Files.move(temp, output, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temp, output, StandardCopyOption.REPLACE_EXISTING);
         }
-        recycleGain(res, gain);
-        notifyHeicFallback();
-        return encodeJpegSibling(dest, sdr, gain, exif);
-    }
-
-    private static void recycleQuietly(Bitmap bitmap) {
-        try {
-            if (bitmap != null && !bitmap.isRecycled()) {
-                bitmap.recycle();
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static boolean encodeJpeg(Path dest, Bitmap sdr, Bitmap gain,
-            ParseExif.ExifData exif) {
-        if (sdr == null || sdr.isRecycled()) {
-            Log.e(TAG, "encodeJpeg with null/recycled bitmap; nothing saved");
-            return false;
-        }
-        if (gain != null) {
-            GainMapComputer.Result res = null;
-            try {
-                res = GainMapComputer.compute(
-                        gain, GainMapComputer.SCALE);
-                byte[] uhdr = UltraHdrEncoder.encode(sdr, res, exif);
-                Files.write(dest, uhdr);
-                sdr.recycle();
-                recycleGain(res, gain);
-                return true;
-            } catch (Exception e) {
-                Log.e(TAG, "Ultra HDR encode failed, falling back to SDR JPEG", e);
-                recycleGain(res, gain);
-            }
-        }
-        return ImageSaver.Util.saveBitmapAsJPG(dest, sdr, ImageSaver.JPG_QUALITY, exif);
-    }
-
-    private static Result encodeJpegSibling(Path heicDest, Bitmap sdr,
-            Bitmap gain, ParseExif.ExifData exif) {
-        // Sibling encodes SDR only; the gain bitmap is dead here.
-        recycleGain(null, gain);
-        if (sdr == null || sdr.isRecycled()) {
-            Log.e(TAG, "encodeJpegSibling with null/recycled bitmap; nothing saved");
-            return new Result(false, heicDest);
-        }
-        String abs = heicDest.toAbsolutePath().toString();
-        Path jpgDest = abs.toLowerCase().endsWith(".heic")
-                ? Paths.get(abs.substring(0, abs.length() - 5) + ".jpg")
-                : heicDest;
-        boolean ok = encodeJpeg(jpgDest, sdr, null, exif);
-        return new Result(ok, jpgDest);
     }
 }

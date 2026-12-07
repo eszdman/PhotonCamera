@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.processing.opengl;
 
-import android.graphics.Bitmap;
 import android.graphics.Point;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;

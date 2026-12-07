@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.processing.opengl;
 
-import android.graphics.Bitmap;
 
 import static android.opengl.GLES20.GL_CLAMP_TO_EDGE;
 import static android.opengl.GLES20.GL_LINEAR;
@@ -98,21 +97,6 @@ public class GLFormat {
         mFormat = format;
         mChannels = 1;
     }
-    public Bitmap.Config getBufferedImageConfig() {
-        switch (mFormat) {
-            case NONE:
-                break;
-            case FLOAT_16:
-            case FLOAT_32:
-            case UNSIGNED_16:
-            case UNSIGNED_8:
-            case SIGNED_8:
-            case SIMPLE_8:
-                return Bitmap.Config.ARGB_8888;
-        }
-        return Bitmap.Config.ARGB_8888;
-    }
-
     public GLFormat(DataType format, int channels) {
         mFormat = format;
         mChannels = channels;

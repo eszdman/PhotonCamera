@@ -1,71 +1,43 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
-import android.graphics.Bitmap;
 import android.os.Build;
 
 import com.particlesdevs.photoncamera.api.ParseExif;
-import com.particlesdevs.photoncamera.processing.ultrahdr.GainMapComputer;
 import com.particlesdevs.photoncamera.util.Log;
 
 import java.io.File;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-/**
- * Ultra HDR HEIC encode (API 34+ only).
- *
- * <p>Takes the same {@link GainMapComputer.Result} as the JPEG path, encodes
- * the SDR base and the gain map with {@link StillHeicEncoder} into temp files
- * (both 8-bit), then muxes them with {@link UltraHdrHeicContainer} (manual
- * BMFF, no native dependency). The gain map is full-size and encoded at the
- * same depth as the base, so its declared {@code pixi} matches the stream.
- * Any failure throws so callers fall back to SDR HEIC — a mux bug can never
- * lose a shot.
- */
+/** Encodes the native base and normalized gain planes with the device HEIC codec. */
 public final class UltraHdrHeicEncoder {
 
     private static final String TAG = "UltraHdrHeicEncoder";
 
     private UltraHdrHeicEncoder() {}
 
-    /**
-     * Encodes and writes {@code dest} (must end in {@code .heic}).
-     * Both bitmaps are recycled <b>only on success</b> — on failure they are
-     * left alive so {@link StillEncoder} fallbacks can still use them.
-     */
-    public static void encodeToFile(Path dest, Bitmap sdr,
-            GainMapComputer.Result gain, ParseExif.ExifData exif) throws Exception {
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             throw new UnsupportedOperationException("HEIC Ultra HDR needs API 34+");
         }
         if (!HeicSupport.isUltraHdrHeicSupported()) {
             throw new UnsupportedOperationException("HEIC Ultra HDR not supported on this device");
         }
-        if (sdr == null || sdr.isRecycled() || gain == null || gain.gainMap == null) {
-            throw new IllegalArgumentException("Null/recycled SDR or gain map");
-        }
-        if (exif != null) {
-            exif.IMAGE_WIDTH = String.valueOf(sdr.getWidth());
-            exif.IMAGE_LENGTH = String.valueOf(sdr.getHeight());
-        }
         File baseTmp = File.createTempFile("uhdr_heic_base_", ".heic");
-        File gainTmp = File.createTempFile("uhdr_heic_gain_", ".heic");
-        boolean success = false;
+        File gainTmp = null;
         try {
+            gainTmp = File.createTempFile("uhdr_heic_gain_", ".heic");
             // Base: Exif is injected by the merge.
             StillHeicEncoder.encodeToFile(baseTmp.toPath(), sdr,
-                    sdr.getWidth(), sdr.getHeight(), null, false);
+                    width, height, null, false);
 
             // Gain: full size, same depth as the base, so the declared tmap
             // pixi matches the stream.
-            StillHeicEncoder.encodeToFile(gainTmp.toPath(), gain.gainMap,
-                    gain.gainMap.getWidth(), gain.gainMap.getHeight(), null, false);
+            StillHeicEncoder.encodeToFile(gainTmp.toPath(), gain,
+                    gainWidth, gainHeight, null, false);
 
-            // Gain pixels are on disk now and only its metadata (captured
-            // above as ints) is needed downstream: release the ~244 MB
-            // (64 MP) before the read/merge/verify peak. sdr deliberately
-            // stays alive: the SDR fallback needs it.
-            recycleQuietly(gain.gainMap);
             byte[] baseBytes = Files.readAllBytes(baseTmp.toPath());
             byte[] gainBytes = Files.readAllBytes(gainTmp.toPath());
             Log.d(TAG, "HEIC mux inputs: base=" + (baseBytes.length / 1024)
@@ -73,13 +45,13 @@ public final class UltraHdrHeicEncoder {
             UltraHdrHeicContainer.Inputs in = new UltraHdrHeicContainer.Inputs();
             in.baseHeic = baseBytes;
             in.gainHeic = gainBytes;
-            in.baseW = sdr.getWidth();
-            in.baseH = sdr.getHeight();
-            in.gainW = gain.gainW;
-            in.gainH = gain.gainH;
-            in.gainMapMin = gain.gainMapMin;
-            in.gainMapMax = gain.gainMapMax;
-            in.hdrCapacityMax = gain.hdrCapacityMax;
+            in.baseW = width;
+            in.baseH = height;
+            in.gainW = gainWidth;
+            in.gainH = gainHeight;
+            in.gainMapMin = 0f;
+            in.gainMapMax = max;
+            in.hdrCapacityMax = max;
             in.exifPayload = ExifBlob.fromExifData(exif);
             if (in.exifPayload != null) {
                 Log.d(TAG, "HEIC EXIF blob: " + in.exifPayload.length + " bytes"
@@ -87,52 +59,20 @@ public final class UltraHdrHeicEncoder {
             } else {
                 Log.e(TAG, "EXIF blob null, HEIC will carry no EXIF");
             }
-            byte[] merged = UltraHdrHeicContainer.merge(in);
-            // Inputs served their purpose: release before the write/verify
-            // window so base+gain+merged aren't all heap-resident at once.
-            in.baseHeic = null;
-            in.gainHeic = null;
-            baseBytes = null;
-            gainBytes = null;
-            Log.d(TAG, "HEIC mux output: merged=" + (merged.length / 1024) + "KB");
-            // Structural verify before writing: parses the boxes we just
-            // assembled (layout + primary ispe) without ImageDecoder, whose
-            // abort path could still decode the whole image.
-            int[] primary = UltraHdrHeicContainer.primarySize(merged);
-            if (primary[0] != sdr.getWidth() || primary[1] != sdr.getHeight()) {
+            NativeFrame.writeHeic(dest, UltraHdrHeicContainer.mergeParts(in));
+            int[] primary = UltraHdrHeicContainer.primarySize(dest);
+            if (primary[0] != width || primary[1] != height) {
                 throw new IllegalStateException("merged HEIC dimensions "
                         + primary[0] + "x" + primary[1]
-                        + " != expected " + sdr.getWidth() + "x" + sdr.getHeight());
+                        + " != expected " + width + "x" + height);
             }
-            try {
-                Files.write(dest, merged);
-            } catch (Exception writeFailed) {
-                try {
-                    Files.deleteIfExists(dest);
-                } catch (Exception ignored) {
-                }
-                throw writeFailed;
-            }
-            success = true;
         } finally {
             // noinspection ResultOfMethodCallIgnored
             baseTmp.delete();
             // noinspection ResultOfMethodCallIgnored
-            gainTmp.delete();
-            if (success) {
-                recycleQuietly(sdr);
-                recycleQuietly(gain.gainMap);
-            }
+            if (gainTmp != null) gainTmp.delete();
         }
         Log.d(TAG, "HEIC Ultra HDR written: " + dest);
     }
 
-    private static void recycleQuietly(Bitmap bitmap) {
-        try {
-            if (bitmap != null && !bitmap.isRecycled()) {
-                bitmap.recycle();
-            }
-        } catch (Exception ignored) {
-        }
-    }
 }

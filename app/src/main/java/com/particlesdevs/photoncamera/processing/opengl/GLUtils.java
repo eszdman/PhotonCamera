@@ -2,11 +2,7 @@ package com.particlesdevs.photoncamera.processing.opengl;
 
 import android.graphics.Point;
 import com.particlesdevs.photoncamera.util.Log;
-import com.particlesdevs.photoncamera.processing.ImagePath;
 import com.particlesdevs.photoncamera.util.Utilities;
-import java.io.File;
-import java.io.IOException;
-import java.nio.ByteBuffer;
 
 import static android.opengl.GLES20.GL_CLAMP_TO_EDGE;
 import static android.opengl.GLES20.GL_LINEAR;
@@ -14,7 +10,6 @@ import static android.opengl.GLES20.GL_MIRRORED_REPEAT;
 
 public class GLUtils {
     private final GLProg glProg;
-    private GLCoreBlockProcessing glProcessing;
 
     public GLUtils(GLProg glProg) {
         this.glProg = glProg;
@@ -22,7 +17,6 @@ public class GLUtils {
 
     public GLUtils(GLCoreBlockProcessing blockProcessing) {
         glProg = blockProcessing.mProgram;
-        glProcessing = blockProcessing;
     }
     public GLTexture blurfast(GLTexture in, double size){
         glProg.useProgram(
@@ -966,56 +960,5 @@ public class GLUtils {
             }
         }
         return pyramid;
-    }    
-
-    public GLImage GenerateGLImage(Point size){
-        return GenerateGLImage(size,4);
-    }
-    public GLImage GenerateGLImage(Point size, int channels){
-
-        GLFormat bitmapF = new GLFormat(GLFormat.DataType.UNSIGNED_8, channels);
-        GLImage preview = new GLImage(new Point((int)(((double)size.x*channels)/4), size.y), bitmapF,glProcessing.drawBlocksToOutput(size, bitmapF));
-        return preview;
-    }
-    public GLImage SaveProgResult(Point size){
-        return SaveProgResult(size, "");
-    }
-    public GLImage SaveProgResult(Point size, String namesuffix){
-        return SaveProgResult(size, namesuffix, 4,".png");
-    }
-    public GLImage SaveProgResult(Point size, String namesuffix, int channels,String ext){
-        GLImage preview = GenerateGLImage(size,channels);
-        if(!namesuffix.equals("")) {
-            File debug = new File(ImagePath.newImageFilePath().toString().replace(".jpg","") + namesuffix + ext);
-            //FileOutputStream fOut = null;
-            try {
-                debug.createNewFile();
-                //fOut = new FileOutputStream(debug);
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
-            preview.save(debug);
-        }
-        return preview;
-    }
-    public GLImage Result(Point size, String namesuffix, ByteBuffer in){
-        return Result(size, namesuffix, 4,".png",in);
-    }
-    public GLImage Result(Point size, String namesuffix, int channels,String ext,ByteBuffer in){
-        GLFormat bitmapF = new GLFormat(GLFormat.DataType.UNSIGNED_8, channels);
-        GLImage preview = new GLImage(new Point((int)(((double)size.x*channels)/4), size.y),bitmapF,in);
-        if(!namesuffix.equals("")) {
-            File debug = new File(ImagePath.newImageFilePath().toString().replace(".jpg","") + namesuffix + ext);
-            //FileOutputStream fOut = null;
-            try {
-                debug.createNewFile();
-                //fOut = new FileOutputStream(debug);
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
-            preview.save(debug);
-            //preview.compress(GLImage.CompressFormat.PNG, 100, fOut);
-        }
-        return preview;
     }
 }

@@ -1,9 +1,13 @@
 #include "KernelSupportOwner.hpp"
 #include "halfConvert.h"
-#include "NativeJpeg.hpp"
+#include "NativeFrame.hpp"
 #include "postpipeline/PostPipeline.hpp"
 #include <algorithm>
-#include <android/bitmap.h>
+#include <android/asset_manager_jni.h>
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
 #include <android/log.h>
 #include <cstring>
 #include <jni.h>
@@ -139,45 +143,44 @@ PostPipelineSettings captureSettings(const Shot &shot, bool mergedRgb) {
     return p;
 }
 
-class BitmapPixels {
-    JNIEnv *env;
-    jobject bitmap;
-    void *pixels = nullptr;
-
-public:
-    AndroidBitmapInfo info{};
-    BitmapPixels(JNIEnv *e, jobject b) : env(e), bitmap(b) {
-        if (!b || AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
-            info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-            AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS)
-            throw std::runtime_error("Cannot access RGBA8 post bitmap");
+// Android's bitmap decoder supplied premultiplied RGBA to both texture inputs.
+SdrImage readTexture(JNIEnv* env, jobject assets, jbyteArray filename) {
+    if (!filename) return {};
+    std::string path(env->GetArrayLength(filename), '\0');
+    env->GetByteArrayRegion(filename, 0, path.size(), reinterpret_cast<jbyte*>(path.data()));
+    check(env);
+    int w = 0, h = 0;
+    stbi_uc* data;
+    if (path.empty()) {
+        auto manager = AAssetManager_fromJava(env, assets);
+        std::unique_ptr<AAsset, decltype(&AAsset_close)> asset(
+                AAssetManager_open(manager, "watermark/photoncamera_watermark.png", AASSET_MODE_BUFFER), AAsset_close);
+        if (!asset) throw std::runtime_error("Missing watermark asset");
+        auto buffer = static_cast<const stbi_uc*>(AAsset_getBuffer(asset.get()));
+        if (!buffer) throw std::runtime_error("Cannot read watermark asset");
+        data = stbi_load_from_memory(buffer,
+                                     AAsset_getLength(asset.get()), &w, &h, nullptr, 4);
+    } else {
+        data = stbi_load(path.c_str(), &w, &h, nullptr, 4);
     }
-    ~BitmapPixels() { AndroidBitmap_unlockPixels(env, bitmap); }
-    uint8_t *row(int y) { return static_cast<uint8_t *>(pixels) + size_t(y) * info.stride; }
-};
-
-void copyOutput(JNIEnv* env, jobject bitmap, Size size, const uint32_t* pixels) {
-    BitmapPixels out(env, bitmap);
-    if (out.info.width != uint32_t(size.x) || out.info.height != uint32_t(size.y))
-        throw std::runtime_error("Post bitmap dimensions do not match the readback");
-    for (int y = 0; y < size.y; ++y)
-        std::memcpy(out.row(y), pixels + size_t(y) * size.x, size_t(size.x) * 4);
-}
-
-jobject outputBitmap(const Shot &shot, Size size, const uint32_t *pixels) {
-    auto create = shot.env->GetStaticMethodID(shot.type, "bitmap", "(II)Landroid/graphics/Bitmap;");
-    check(shot.env);
-    auto bitmap = shot.env->CallStaticObjectMethod(shot.type, create, size.x, size.y);
-    check(shot.env);
-    copyOutput(shot.env, bitmap, size, pixels);
-    return bitmap;
+    if (!data) return {};
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> owner(data, stbi_image_free);
+    SdrImage image;
+    image.size = {w, h};
+    image.pixels.resize(size_t(w) * h);
+    for (auto& pixel : image.pixels) {
+        const unsigned a = data[3];
+        auto channel = [a](unsigned c) { return (c * a + 127) / 255; };
+        pixel = channel(data[0]) | (channel(data[1]) << 8) | (channel(data[2]) << 16) | (a << 24);
+        data += 4;
+    }
+    return image;
 }
 } // namespace
 
-extern "C" JNIEXPORT jobjectArray JNICALL
+extern "C" JNIEXPORT void JNICALL
 Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
-    JNIEnv *env, jobject self, jobject raw, jobject kernels, jobject watermark, jobject lut, jfloat gainScale,
-    jobject jpeg) {
+    JNIEnv *env, jobject self, jobject raw, jobject kernels, jobject assets, jbyteArray watermark, jbyteArray lut, jobject output) {
     try {
         photon::CaptureTimings wall, gpu;
         Shot shot{env, self, env->GetObjectClass(self)};
@@ -205,46 +208,26 @@ Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
             std::memcpy(p.kernelMap.pixels.data(), data, texels * 8);
         }
         if (watermark) {
-            BitmapPixels src(env, watermark);
-            p.display.watermark.size = {int(src.info.width), int(src.info.height)};
-            auto &out = p.display.watermark.pixels;
-            out.resize(size_t(src.info.width) * src.info.height * 2);
-            for (unsigned y = 0; y < src.info.height; ++y) {
-                const auto *row = src.row(y);
-                for (size_t i = 0; i < size_t(src.info.width) * 2; ++i)
-                    out[size_t(y) * src.info.width * 2 + i] =
-                        f32ToF16(row[2 * i] / 255.f) | (uint32_t(f32ToF16(row[2 * i + 1] / 255.f)) << 16);
+            auto image = readTexture(env, assets, watermark);
+            p.display.watermark.size = image.size;
+            p.display.watermark.pixels.reserve(image.pixels.size() * 2);
+            for (uint32_t pixel : image.pixels) {
+                for (int shift : {0, 16})
+                    p.display.watermark.pixels.push_back(f32ToF16(((pixel >> shift) & 255) / 255.f) |
+                            (uint32_t(f32ToF16(((pixel >> (shift + 8)) & 255) / 255.f)) << 16));
             }
         }
-        if (lut) {
-            BitmapPixels src(env, lut);
-            p.tone.postLut.size = {int(src.info.width), int(src.info.height)};
-            p.tone.postLut.pixels.resize(size_t(src.info.width) * src.info.height);
-            for (unsigned y = 0; y < src.info.height; ++y)
-                std::memcpy(p.tone.postLut.pixels.data() + size_t(y) * src.info.width, src.row(y),
-                            src.info.width * 4);
-        }
+        p.tone.postLut = readTexture(env, assets, lut);
+        constexpr float gainScale = 6.f;
         const auto cache =
             stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
         using photon::gpu::ComputeContext;
         wall.mark("metadataAndAssets");
         auto ctx = std::make_unique<ComputeContext>(cache, ComputeContext::QueuePriority::background);
         wall.mark("createContext");
-        SdrImage gain;
+        SdrImage gain{};
         auto readback = renderPostReadback(*ctx, size, input, bytes / 2, p, shot.flag("hdr") ? &gain : nullptr, gainScale);
         wall.mark("rendererTeardown");
-        auto outputs = env->NewObjectArray(2, env->FindClass("android/graphics/Bitmap"), nullptr);
-        check(env);
-        const bool nativeJpeg = jpeg && photon::android::NativeJpeg::available();
-        if (!nativeJpeg) {
-            env->SetObjectArrayElement(outputs, 0, outputBitmap(shot, readback.size, readback.pixels.get()));
-            check(env);
-            if (!gain.pixels.empty()) {
-                env->SetObjectArrayElement(outputs, 1, outputBitmap(shot, gain.size, gain.pixels.data()));
-                check(env);
-            }
-            wall.mark("copyBitmaps");
-        }
         auto saveTiming = [&](const char* field, const photon::CaptureTimings& timing) {
             auto id = shot.field(field, "Ljava/lang/String;");
             auto value = env->NewStringUTF(timing.summary().c_str());
@@ -256,31 +239,16 @@ Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
         saveTiming("gpuStages", gpu);
         __android_log_print(ANDROID_LOG_INFO, "PostPipeline", "C++ Vulkan rendered %dx%d, Ultra HDR=%d",
                             readback.size.x, readback.size.y, !gain.pixels.empty());
-        if (nativeJpeg) {
-            auto frame = std::make_unique<photon::android::NativeJpeg>(
-                    std::move(ctx), std::move(readback), std::move(gain), gainScale);
-            auto adopt = env->GetMethodID(env->GetObjectClass(jpeg), "adopt", "(JIIZ)V");
-            check(env);
-            env->CallVoidMethod(jpeg, adopt, reinterpret_cast<jlong>(frame.get()),
-                                frame->base.size.x, frame->base.size.y, jboolean(!frame->gain.pixels.empty()));
-            check(env);
-            frame.release(); // Closed by the capture processor, including exceptional exits.
-        }
-        return outputs;
+        auto frame = std::make_unique<photon::android::NativeFrame>(
+                std::move(ctx), std::move(readback), std::move(gain), gainScale);
+        auto adopt = env->GetMethodID(env->GetObjectClass(output), "adopt", "(JIIII)V");
+        check(env);
+        env->CallVoidMethod(output, adopt, reinterpret_cast<jlong>(frame.get()), frame->base.size.x,
+                            frame->base.size.y, frame->gain.size.x, frame->gain.size.y);
+        check(env);
+        frame.release();
     } catch (const std::exception &e) {
         if (!env->ExceptionCheck())
             env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
-        return nullptr;
-    }
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_particlesdevs_photoncamera_processing_encoder_NativeJpeg_copyBase(JNIEnv* env, jclass, jlong handle,
-                                                                          jobject bitmap) {
-    try {
-        const auto& base = reinterpret_cast<photon::android::NativeJpeg*>(handle)->base;
-        copyOutput(env, bitmap, base.size, base.pixels.get());
-    } catch (const std::exception& e) {
-        if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
     }
 }

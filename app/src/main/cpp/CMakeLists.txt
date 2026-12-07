@@ -231,10 +231,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
         dl
 )
 
-target_link_libraries(allocator PRIVATE
-        log
-        jnigraphics
-)
+target_link_libraries(allocator PRIVATE log)
 
 target_link_libraries(flacRecorder PRIVATE
         log
@@ -319,11 +316,12 @@ add_subdirectory(esd4d)
 add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)
 target_compile_features(image_noise_jni PRIVATE cxx_std_17)
 add_library(esd4d_jni OBJECT android/tunableMetadata.cpp android/esd4dStartup.cpp android/postCapture.cpp
-        android/NativeJpeg.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp)
+        android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp)
 set_property(SOURCE android/UnlimitedRaw.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 if(TARGET burstreplay)
     target_compile_definitions(esd4d_jni PRIVATE PHOTON_BURST_REPLAY)
     target_include_directories(esd4d_jni PRIVATE ../../androidTest/cpp)
 endif()
+target_include_directories(esd4d_jni PRIVATE "${tinydng_v3_SOURCE_DIR}" "${tinydng_v3_SOURCE_DIR}/examples/common")
 target_link_libraries(esd4d_jni PUBLIC photon_esd4d)
 target_link_libraries(ncnnMl PRIVATE image_noise_jni esd4d_jni allocator jnigraphics dl)

@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.processing.opengl;
 
-import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.opengl.GLES30;
 import android.opengl.GLUtils;
@@ -179,78 +178,6 @@ public class GLCoreBlockProcessing extends GLContext implements AutoCloseable {
         if (mOut != null) mOut.byteBuffer = mOutBuffer;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
-
-    /**
-     * Streams the rendered tiles directly into {@code sink}'s pixel memory
-     * (a software ARGB_8888 bitmap wrapped via {@link Allocator#wrapBitmap}),
-     * skipping every intermediate full-frame buffer. The per-tile program
-     * replay (viewport + yOffset) is identical to {@link #drawBlocksToOutput()}.
-     */
-    public void drawBlocksToOutput(Bitmap sink) {
-        ByteBuffer wrapped = Allocator.wrapBitmap(sink);
-        if (wrapped == null) {
-            throw new IllegalStateException("Failed to lock bitmap pixels for direct output");
-        }
-        try {
-            glBindFramebuffer(GL_FRAMEBUFFER, bindFB[0]);
-            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1);
-            GLProg program = super.mProgram;
-            GLBlockDivider divider = new GLBlockDivider(mOutHeight, mTileSize);
-            int[] row = new int[2];
-            while (divider.nextBlock(row)) {
-                int y = row[0];
-                int height = row[1];
-                glViewport(0, 0, mOutWidth, height);
-                checkEglError("glViewport");
-                program.setVar("yOffset", y);
-                program.draw();
-                checkEglError("program");
-                wrapped.position(y * mOutWidth * 4);
-                wrapped.limit((y + height) * mOutWidth * 4);
-                glReadPixels(0, 0, mOutWidth, height, mglFormat.getGLFormatExternal(), mglFormat.getGLType(), wrapped);
-                checkEglError("glReadPixels");
-            }
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        } finally {
-            Allocator.unlockBitmap(sink);
-        }
-    }
-
-
-    /**
-     * T4b fused-sink draw: renders ONE output band with the currently-bound
-     * program (the caller binds it and sets every sampler/uniform first,
-     * INCLUDING yOffset) and reads it into {@code dst} at band offset,
-     * mirroring one iteration of {@link #drawBlocksToOutput(Bitmap)} exactly
-     * (framebuffer, alignment, viewport, draw, readPixels). Deliberately does
-     * NOT set yOffset itself: fused bands sample tile-sized inputs whose
-     * origin differs from the output origin, so the caller owns that uniform
-     * (setting output rows here blacked every band past the first). The
-     * shared sink loops are untouched. Throws (fail-fast to the caller's
-     * legacy fallback) if the band leaves the frame.
-     */
-    public void streamBand(int y, int rows, java.nio.ByteBuffer dst, int dstStrideBytes) {
-        if (y < 0 || rows <= 0 || y + rows > mOutHeight) {
-            throw new IllegalStateException("sink band [" + y + "," + (y + rows)
-                    + ") outside height " + mOutHeight);
-        }
-        if (rows > renderHeight) {
-            throw new IllegalStateException("sink band rows " + rows
-                    + " exceed renderbuffer height " + renderHeight);
-        }
-        glBindFramebuffer(GL_FRAMEBUFFER, bindFB[0]);
-        GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1);
-        glViewport(0, 0, mOutWidth, rows);
-        checkEglError("glViewport");
-        super.mProgram.draw();
-        checkEglError("program");
-        dst.position(y * dstStrideBytes);
-        dst.limit((y + rows) * dstStrideBytes);
-        glReadPixels(0, 0, mOutWidth, rows, mglFormat.getGLFormatExternal(),
-                mglFormat.getGLType(), dst);
-        checkEglError("glReadPixels");
-    }
-
 
     public ByteBuffer drawBlocksToOutput(Point size, GLFormat glFormat) {
         return drawBlocksToOutput(size,glFormat, GLDrawParams.Allocate.Heap);

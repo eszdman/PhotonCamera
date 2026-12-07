@@ -1,7 +1,5 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
-import com.particlesdevs.photoncamera.util.Log;
-
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -61,22 +59,21 @@ public final class UltraHdrHeicContainer {
     }
 
     public static byte[] merge(Inputs in) {
+        return IsoBmff.concat(mergeParts(in));
+    }
+
+    static List<byte[]> mergeParts(Inputs in) {
         if (in == null || in.baseHeic == null || in.gainHeic == null) {
             throw new IllegalArgumentException("Null HEIC input");
         }
-        List<IsoBmff.Box> baseTop = IsoBmff.parse(in.baseHeic);
-        List<IsoBmff.Box> gainTop = IsoBmff.parse(in.gainHeic);
-        IsoBmff.Box baseFtyp = findRequired(baseTop, "ftyp");
-        IsoBmff.Box baseMeta = findRequired(baseTop, "meta");
-        findRequired(baseTop, "mdat");
-        IsoBmff.Box gainMeta = findRequired(gainTop, "meta");
-        findRequired(gainTop, "mdat");
-
+        if (IsoBmff.boxDataRange(in.baseHeic, "mdat") == null || IsoBmff.boxDataRange(in.gainHeic, "mdat") == null)
+            throw new IllegalArgumentException("Missing HEIC media data");
+        byte[] baseFtyp = boxPayload(in.baseHeic, "ftyp");
         Meta base;
         Meta gain;
         try {
-            base = Meta.parse(baseMeta.payload);
-            gain = Meta.parse(gainMeta.payload);
+            base = Meta.parse(boxPayload(in.baseHeic, "meta"));
+            gain = Meta.parse(boxPayload(in.gainHeic, "meta"));
         } catch (Exception e) {
             throw new IllegalArgumentException("Unparseable HEIF meta: " + e.getMessage()
                     + " base=" + describeHeic(in.baseHeic)
@@ -356,48 +353,20 @@ public final class UltraHdrHeicContainer {
         metaParts.add(metaHeader);
         metaParts.addAll(metaChildren);
         byte[] metaBox = IsoBmff.buildBox("meta", metaParts);
-        byte[] mdatBox = IsoBmff.buildBox("mdat", mdatParts);
-        logExifSelfCheck(extents, exifId, primaryId, mdatBox, mdatDataStart);
-
-        byte[] merged = new byte[(int) (ftypSize + metaBox.length + mdatBox.length)];
-        System.arraycopy(ftypBox, 0, merged, 0, ftypBox.length);
-        System.arraycopy(metaBox, 0, merged, ftypBox.length, metaBox.length);
-        System.arraycopy(mdatBox, 0, merged, ftypBox.length + metaBox.length, mdatBox.length);
-        return merged;
+        return fileParts(ftypBox, metaBox, mdatParts);
     }
 
-    /**
-     * One-line self-description of the merged Exif item (id, iloc extent,
-     * head bytes, cdsc target) for device-log forensics. Verifies the same
-     * invariants as the unit audit against real bytes.
-     */
-    static void logExifSelfCheck(List<Extent> extents, int exifId, int primaryId,
-            byte[] mdatBox, long mdatDataStart) {
-        try {
-            StringBuilder sb = new StringBuilder("exifself exifId=").append(exifId);
-            for (Extent e : extents) {
-                if (e.itemId != exifId) {
-                    continue;
-                }
-                sb.append(" ext@").append(e.offset).append('+').append(e.length);
-                // mdatBox[8..] is the payload starting at mdatDataStart.
-                long at = e.offset - mdatDataStart + 8;
-                if (at >= 8 && at + 16 <= mdatBox.length) {
-                    sb.append(" head=");
-                    for (int i = 0; i < 16; i++) {
-                        byte v = mdatBox[(int) at + i];
-                        sb.append(Character.forDigit((v >> 4) & 0xF, 16));
-                        sb.append(Character.forDigit(v & 0xF, 16));
-                    }
-                } else {
-                    sb.append(" head=OOB");
-                }
-                sb.append(" cdsc->").append(primaryId);
-            }
-            Log.d("ExifSelf", sb.toString());
-        } catch (Exception e) {
-            Log.e("ExifSelf", "self-check failed: " + e.getMessage());
-        }
+    private static List<byte[]> fileParts(byte[] ftyp, byte[] meta, List<byte[]> payloads) {
+        int size = 8;
+        for (byte[] payload : payloads) size = Math.addExact(size, payload.length);
+        byte[] header = ByteBuffer.allocate(8).putInt(size)
+                .put("mdat".getBytes(StandardCharsets.US_ASCII)).array();
+        List<byte[]> parts = new ArrayList<>(3 + payloads.size());
+        parts.add(ftyp);
+        parts.add(meta);
+        parts.add(header);
+        parts.addAll(payloads);
+        return parts;
     }
 
     // ------------------------------------------------------------------
@@ -528,6 +497,10 @@ public final class UltraHdrHeicContainer {
      * @param exifPayload raw {@code Exif\0\0 + TIFF} payload, may be null
      */
     public static byte[] injectExif(byte[] heic, byte[] exifPayload) {
+        return IsoBmff.concat(withExifParts(heic, exifPayload));
+    }
+
+    static List<byte[]> withExifParts(byte[] heic, byte[] exifPayload) {
         if (heic == null) {
             throw new IllegalArgumentException("Null HEIC");
         }
@@ -622,7 +595,6 @@ public final class UltraHdrHeicContainer {
                 + zeroIloc.length + newIinf.length
                 + (newIref != null ? newIref.length : 0) + iprpBox.length;
         long cursor = ftyp.length + metaBoxSize + 8;
-        long mdatDataStart = cursor;
         List<Extent> extents = new ArrayList<>();
         for (int id : order) {
             byte[] payload = kept.get(id);
@@ -647,16 +619,7 @@ public final class UltraHdrHeicContainer {
         }
         metaParts.add(iprpBox);
         byte[] meta = IsoBmff.buildBox("meta", metaParts);
-        byte[] mdat = IsoBmff.buildBox("mdat", mdatParts);
-        if (exifItem != null) {
-            logExifSelfCheck(extents, exifId, primaryId, mdat, mdatDataStart);
-        }
-
-        byte[] out = new byte[ftyp.length + meta.length + mdat.length];
-        System.arraycopy(ftyp, 0, out, 0, ftyp.length);
-        System.arraycopy(meta, 0, out, ftyp.length, meta.length);
-        System.arraycopy(mdat, 0, out, ftyp.length + meta.length, mdat.length);
-        return out;
+        return fileParts(ftyp, meta, mdatParts);
     }
 
     private static byte[] sliceRange(byte[] data, int offset, int length) {
@@ -928,14 +891,13 @@ public final class UltraHdrHeicContainer {
      * from the base file's brands; no-op when already present). Readers gate
      * tmap handling on this brand.
      */
-    static byte[] withTmapBrand(IsoBmff.Box baseFtyp) {
-        byte[] p = baseFtyp.payload;
+    private static byte[] withTmapBrand(byte[] p) {
         if (p.length < 8 || ((p.length - 8) % 4) != 0) {
             throw new IllegalArgumentException("malformed ftyp");
         }
         for (int i = 8; i + 4 <= p.length; i += 4) {
             if (p[i] == 't' && p[i + 1] == 'm' && p[i + 2] == 'a' && p[i + 3] == 'p') {
-                return IsoBmff.buildBox(baseFtyp.type, p);
+                return IsoBmff.buildBox("ftyp", p);
             }
         }
         byte[] out = new byte[p.length + 4];
@@ -944,7 +906,7 @@ public final class UltraHdrHeicContainer {
         out[p.length + 1] = 'm';
         out[p.length + 2] = 'a';
         out[p.length + 3] = 'p';
-        return IsoBmff.buildBox(baseFtyp.type, out);
+        return IsoBmff.buildBox("ftyp", out);
     }
 
     static byte[] buildSingleRef(String refType, int fromId, int[] toIds, int version) {
@@ -1830,12 +1792,9 @@ public final class UltraHdrHeicContainer {
         return n;
     }
 
-    private static IsoBmff.Box findRequired(List<IsoBmff.Box> boxes, String type) {
-        for (IsoBmff.Box b : boxes) {
-            if (b.type.equals(type)) {
-                return b;
-            }
-        }
-        throw new IllegalArgumentException("Missing box: " + type);
+    private static byte[] boxPayload(byte[] file, String type) {
+        long[] range = IsoBmff.boxDataRange(file, type);
+        if (range == null) throw new IllegalArgumentException("Missing HEIC box " + type);
+        return sliceRange(file, (int) range[0], (int) range[1]);
     }
 }

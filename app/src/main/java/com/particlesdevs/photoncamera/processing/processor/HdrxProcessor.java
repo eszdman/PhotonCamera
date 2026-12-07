@@ -1,6 +1,6 @@
 package com.particlesdevs.photoncamera.processing.processor;
 
-import com.particlesdevs.photoncamera.processing.encoder.NativeJpeg;
+import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import android.graphics.Point;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
@@ -105,12 +105,12 @@ public class HdrxProcessor extends ProcessorBase {
     }
 
     private void ApplyHdrX() {
-        try (NativeJpeg jpeg = new NativeJpeg()) {
-            ApplyHdrX(jpeg);
+        try (NativeFrame frame = new NativeFrame()) {
+            ApplyHdrX(frame);
         }
     }
 
-    private void ApplyHdrX(NativeJpeg jpeg) {
+    private void ApplyHdrX(NativeFrame rendered) {
         callback.onStarted();
         processingEventsListener.onProcessingStarted("HDRX");
         long processingStartMs = SystemClock.elapsedRealtime();
@@ -415,7 +415,6 @@ public class HdrxProcessor extends ProcessorBase {
             Log.e(TAG, "HEIC save mode on unsupported device; JPEG fallback");
             useHeic = false;
         }
-        PostPipeline.Result rendered;
         long postSetupNs, renderNs;
         try (PostPipeline pipeline = new PostPipeline()) {
             if (ImageFormatConfig.savesRaw(saveMode)) {
@@ -458,7 +457,7 @@ public class HdrxProcessor extends ProcessorBase {
 
             long renderCallStartNs = SystemClock.elapsedRealtimeNanos();
             postSetupNs = renderCallStartNs - renderStartNs;
-            rendered = pipeline.runCapture(output, processingParameters, useHeic ? null : jpeg);
+            pipeline.runCapture(output, processingParameters, rendered);
             renderNs = SystemClock.elapsedRealtimeNanos() - renderCallStartNs;
             processingParameters.postProcessingTimeNs = postSetupNs + renderNs;
             Allocator.logStage(TAG, "post-render");
@@ -489,7 +488,7 @@ public class HdrxProcessor extends ProcessorBase {
         imageFile = Paths.get(imageFile.toAbsolutePath()
                 + (useHeic ? ".heic" : ".jpg"));
         StillEncoder.Result still = StillEncoder.encodeStill(
-                imageFile, rendered.base, rendered.gainMap, exifData, useHeic, jpeg);
+                imageFile, rendered, exifData, useHeic);
         boolean imageSaved = still.saved;
         imageFile = still.file;
 
