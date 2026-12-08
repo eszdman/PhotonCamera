@@ -132,6 +132,13 @@ void LocalLaplacian2::run(PostState& s) {
         reconstruct<recon_luma>(s, gaussian[i], gaussian[i + 1], current, lut, out);
         current = out;
     }
+    if (s.fuseLaplacian) {
+        // The finest reconstruction is pointwise over frozen levels, so its
+        // bands can be rendered on demand inside the tiled tail. Keeping s.rgb
+        // as the fine pyramid input avoids the last full-frame RGB allocation.
+        s.laplacian = {s.rgb, gaussian.front(), current, lut, gaussian.front().size, true};
+        return;
+    }
     auto out = s.nextRgb();
     reconstruct<recon_rgb>(s, s.rgb, gaussian.front(), current, lut, out);
     s.rgb = out;

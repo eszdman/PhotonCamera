@@ -26,6 +26,8 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.snackbar.Snackbar;
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.control.Vibration;
 import com.particlesdevs.photoncamera.databinding.FragmentGalleryImageLibraryBinding;
 import com.particlesdevs.photoncamera.databinding.ThumbnailSquareImageViewBinding;
 import com.particlesdevs.photoncamera.gallery.adapters.DragSelectionItemTouchListener;
@@ -43,6 +45,7 @@ import com.particlesdevs.photoncamera.util.SystemBarsHelper;
 import org.apache.commons.io.FileUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -58,6 +61,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     private List<GalleryItem> galleryItems;
     private GalleryViewModel viewModel;
     private RecyclerView linearRecyclerView;
+    private Vibration vibration;
 
 
     @Nullable
@@ -83,6 +87,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
+        vibration = PhotonCamera.getVibration();
         // Keep the grid and FABs above the transparent navigation bar.
         SystemBarsHelper.padBottomForNavBar(view);
         // M3E spring press-scale for the action FABs.
@@ -119,7 +124,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
             private void select(RecyclerView.ViewHolder holder, int position) {
                 ImageGridAdapter.GridItemViewHolder gridHolder = ((ImageGridAdapter.GridItemViewHolder) holder);
                 ThumbnailSquareImageViewBinding binding = (ThumbnailSquareImageViewBinding) gridHolder.getBinding();
-                imageGridAdapter.selectGalleryItem(binding.imageCard, galleryItems.get(position));
+                imageGridAdapter.selectGalleryItem(binding.imageCard, galleryItems.get(position), position);
             }
         }));
         observeAllMediaFiles();
@@ -136,6 +141,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
                 @Override
                 public void onItemClicked(int position, View view, GalleryItem galleryFolder) {
                     frag.onImageSelectionStopped();
+                    if (vibration != null) vibration.confirm();
                     viewModel.setCurrentFolderImages(galleryFolder);
                 }
 
@@ -160,9 +166,12 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
 
     private void onUpdatePending(Boolean pending) {
         if (pending) {
-            viewModel.fetchAllMedia();
-            viewModel.setCurrentFolderImages(viewModel.getAllSelectedImageFolder().getValue());
-            viewModel.setUpdatePending(false);
+            // Re-enumerate off the main thread; the current folder follows once
+            // the fresh folder lists have been published.
+            viewModel.fetchAllMedia(() -> {
+                viewModel.setCurrentFolderImages(viewModel.getAllSelectedImageFolder().getValue());
+                viewModel.setUpdatePending(false);
+            });
         }
     }
 
@@ -178,6 +187,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
 
     private void initListeners() {
         fragmentGalleryImageLibraryBinding.numberFab.setOnLongClickListener(v -> {
+            if (vibration != null) vibration.deselect();
             onImageSelectionStopped();
             return true;
         });
@@ -189,10 +199,13 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         fragmentGalleryImageLibraryBinding.settingsFab.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
-                if (fragmentGalleryImageLibraryBinding.scrollingGalleryFolderView.getVisibility() == View.VISIBLE)
+                if (fragmentGalleryImageLibraryBinding.scrollingGalleryFolderView.getVisibility() == View.VISIBLE) {
                     fragmentGalleryImageLibraryBinding.scrollingGalleryFolderView.setVisibility(View.GONE);
-                else
+                    if (vibration != null) vibration.toggle(false);
+                } else {
                     fragmentGalleryImageLibraryBinding.scrollingGalleryFolderView.setVisibility(View.VISIBLE);
+                    if (vibration != null) vibration.toggle(true);
+                }
                 return true;
             }
         });
@@ -201,7 +214,14 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     private void onCompareFabClicked(View view) {
         if (imageGridAdapter.getSelectedItems().stream().anyMatch(item -> item.getFile().isZip())) return;
         List<GalleryItem> selectedItems = imageGridAdapter.getSelectedItems();
+        if (selectedItems.size() == 2
+                && (selectedItems.get(0).isVideo() || selectedItems.get(1).isVideo())) {
+            if (vibration != null) vibration.reject();
+            Toast.makeText(getContext(), "Compare is available for photos only", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (selectedItems.size() == 2) {
+            if (vibration != null) vibration.confirm();
             NavController navController = Navigation.findNavController(view);
             Bundle b = new Bundle(2);
             int image1pos = galleryItems.indexOf(selectedItems.get(0));
@@ -209,6 +229,8 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
             b.putInt(Constants.IMAGE1_KEY, image1pos);
             b.putInt(Constants.IMAGE2_KEY, image2pos);
             navController.navigate(R.id.action_imageLibraryFragment_to_imageCompareFragment, b);
+        } else if (vibration != null) {
+            vibration.reject();
         }
     }
 
@@ -222,11 +244,15 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
                 .setTitle(android.R.string.dialog_alert_title)
                 .setIcon(R.drawable.ic_delete)
                 .setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
-                .setPositiveButton(R.string.yes, (dialog, which) -> GalleryFileOperations.deleteImageFiles(getActivity(), filesToDelete.stream().map(galleryItem -> (ImageFile) galleryItem.getFile()).collect(Collectors.toList()), this::handleImagesDeletedCallback))
+                .setPositiveButton(R.string.yes, (dialog, which) -> {
+                    if (vibration != null) vibration.confirm();
+                    GalleryFileOperations.deleteImageFiles(getActivity(), filesToDelete.stream().map(galleryItem -> (ImageFile) galleryItem.getFile()).collect(Collectors.toList()), this::handleImagesDeletedCallback);
+                })
                 .create());
     }
 
     private void onShareFabClicked(View view) {
+        if (vibration != null) vibration.confirm();
         Intent shareIntent = GalleryShare.createIntent(imageGridAdapter.getSelectedItems().stream()
                 .map(GalleryItem::getFile).collect(Collectors.toList()));
         startActivity(Intent.createChooser(shareIntent, null));
@@ -238,9 +264,11 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         } else {
             closeFABMenu();
         }
+        if (vibration != null) vibration.toggle(isFABOpen);
     }
 
     private void onSettingsFabClicked(View view) {
+        if (vibration != null) vibration.confirm();
         NavController navController = Navigation.findNavController(view);
         navController.navigate(R.id.action_imageLibraryFragment_to_gallerySettingsFragment);
         imageGridAdapter.deselectAll();
@@ -270,6 +298,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
 
     @Override
     public void onItemClicked(int position, View view, GalleryItem galleryItem) {
+        if (vibration != null) vibration.confirm();
         Bundle b = new Bundle();
         b.putInt(Constants.IMAGE_POSITION_KEY, position);
         NavController navController = Navigation.findNavController(view);
@@ -315,14 +344,23 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
 
     public void handleImagesDeletedCallback(boolean isDeleted) {
         if (isDeleted) {
+            if (vibration != null) vibration.confirm();
             List<GalleryItem> filesToDelete = imageGridAdapter.getSelectedItems();
 
             String numOfFiles = String.valueOf(filesToDelete.size());
             String totalFileSize = FileUtils.byteCountToDisplaySize((int) filesToDelete.stream().mapToLong(value -> value.getFile().getSize()).sum());
+            // Remove by position so only the affected cells move; a full
+            // notification here would reload every visible thumbnail.
+            List<Integer> removedPositions = new ArrayList<>(filesToDelete.size());
+            for (GalleryItem item : filesToDelete) {
+                int index = galleryItems.indexOf(item);
+                if (index >= 0) removedPositions.add(index);
+            }
+            removedPositions.sort(Collections.reverseOrder());
             galleryItems.removeAll(filesToDelete);
-            if(!galleryItems.isEmpty()) {
-                imageGridAdapter.setGalleryItemList(galleryItems);
-                imageGridAdapter.notifyItemRangeChanged(0, imageGridAdapter.getItemCount());
+            imageGridAdapter.setGalleryItemList(galleryItems);
+            for (int position : removedPositions) {
+                imageGridAdapter.notifyItemRemoved(position);
             }
             onImageSelectionStopped();
             if(galleryItems.isEmpty()) {
@@ -332,6 +370,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
                     getString(R.string.multiple_deleted_success, numOfFiles, totalFileSize),
                     Snackbar.LENGTH_SHORT).show();
         } else {
+            if (vibration != null) vibration.reject();
             Snackbar.make(getView(),
                     "Deletion Failed!",
                     Snackbar.LENGTH_SHORT).show();

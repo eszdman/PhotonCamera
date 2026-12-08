@@ -21,6 +21,8 @@ uniform sampler2D PostLut;
 //Color mat's
 uniform mat3 sensorToIntermediate; // Color transform from XYZ to a wide-gamut colorspace
 uniform mat3 intermediateToSRGB; // Color transform from wide-gamut colorspace to sRGB
+// Display P3 output uses the exact sRGB OETF; sRGB output keeps the legacy model.
+uniform int OUTPUT_P3;
 uniform vec4 toneMapCoeffs; // Coefficients for a polynomial tonemapping curve
 uniform ivec4 activeSize;
 // Tiled rendering origin (image coords of this tile's row 0) and the full
@@ -112,6 +114,16 @@ return x <= 0.0031308f ? x * 12.92f : 1.055f * pow(x, 0.4166667f) - 0.055f;
 }
 vec3 gammaEncode0(vec3 x) {
 return vec3(gammaEncode0(x.r),gammaEncode0(x.g),gammaEncode0(x.b));
+}
+// IEC 61966-2-1 OETF with the exact 1/2.4 exponent. Used for Display P3,
+// whose transfer function is sRGB's while only the primaries differ.
+float gammaEncodeExact(float x) {
+return x <= 0.0031308f ? x * 12.92f : 1.055f * pow(x, 1.0 / 2.4) - 0.055f;
+}
+vec3 gammaEncodeOut(vec3 x) {
+return OUTPUT_P3 == 1
+        ? vec3(gammaEncodeExact(x.r), gammaEncodeExact(x.g), gammaEncodeExact(x.b))
+        : gammaEncode0(x);
 }
 
 float gammaEncode2(float x) {
@@ -407,7 +419,7 @@ vec3 applyColorSpace(vec3 pRGB, float gainsVal){
     // --- SDR display path (unchanged) ---
     vec3 pRGBsdr = clamp(pRGB*mix(1.0,1.0,LTMMIX), 0.0,1.0);
     pRGBsdr = clamp(reinhard_extended(pRGBsdr*gainsVal,max(1.0,gainsVal)),vec3(0.0),vec3(1.0));
-    pRGBsdr = gammaEncode0(pRGBsdr);
+    pRGBsdr = gammaEncodeOut(pRGBsdr);
     pRGBsdr = tonemap(pRGBsdr, mix(1.0,1.0,LTMMIX));
     pRGBsdr = mix(pRGBsdr*pRGBsdr*pRGBsdr*TONEMAPX3 + pRGBsdr*pRGBsdr*TONEMAPX2 + pRGBsdr*TONEMAPX1, pRGBsdr, min(pRGBsdr*0.8+0.55,1.0));
 

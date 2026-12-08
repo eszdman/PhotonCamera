@@ -13,6 +13,8 @@ uniform float adaptiveWhitePoint;
 //Color mat's
 uniform mat3 sensorToIntermediate; // Camera RGB to a wide-gamut colorspace (white balance baked in)
 uniform mat3 intermediateToSRGB; // Wide-gamut colorspace to sRGB
+// Display P3 output uses the exact sRGB OETF; sRGB output keeps the legacy model.
+uniform int OUTPUT_P3;
 uniform ivec4 activeSize;
 out vec3 Output;
 
@@ -53,6 +55,15 @@ return x <= 0.0031308f ? x * 12.92f : 1.055f * pow(x, 0.4166667f) - 0.055f;
 }
 vec3 gammaEncode0(vec3 x) {
 return vec3(gammaEncode0(x.r),gammaEncode0(x.g),gammaEncode0(x.b));
+}
+// Exact IEC 61966-2-1 OETF for P3 output.
+float gammaEncodeExact(float x) {
+return x <= 0.0031308f ? x * 12.92f : 1.055f * pow(x, 1.0 / 2.4) - 0.055f;
+}
+vec3 gammaEncodeOut(vec3 x) {
+return OUTPUT_P3 == 1
+        ? vec3(gammaEncodeExact(x.r), gammaEncodeExact(x.g), gammaEncodeExact(x.b))
+        : gammaEncode0(x);
 }
 
 vec3 reinhard_extended(vec3 v, float max_white){
@@ -134,7 +145,7 @@ void main() {
     //Highlight rolloff around the gain map white point
     sRGB = clamp(sRGB,0.0,1.0);
     sRGB = clamp(reinhard_extended(sRGB*gainsVal, gainsVal),vec3(0.0),vec3(1.0));
-    sRGB = gammaEncode0(sRGB);
+    sRGB = gammaEncodeOut(sRGB);
 
     //Optional base S-curve on top of the user contrast/shadows control.
     //Default 0: the un-curated chain is verified to match RawTherapee's

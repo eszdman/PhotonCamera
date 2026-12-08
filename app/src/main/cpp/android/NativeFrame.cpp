@@ -147,16 +147,31 @@ size_t app1Size(const uint8_t* data, size_t available, std::string_view identifi
 }
 } // namespace
 
+const uint32_t* NativeFrame::base8() const {
+    if (!base.tenBit) return base.pixels.get();
+    if (base8Cache.size() != size_t(base.size.x) * base.size.y) {
+        base8Cache.resize(size_t(base.size.x) * base.size.y);
+        for (size_t i = 0; i < base8Cache.size(); ++i) {
+            const uint32_t v = base.pixels.get()[i];
+            const uint32_t r = (v & 1023u) * 255u + 511u;
+            const uint32_t g = ((v >> 10) & 1023u) * 255u + 511u;
+            const uint32_t b = ((v >> 20) & 1023u) * 255u + 511u;
+            base8Cache[i] = (r / 1023u) | ((g / 1023u) << 8) | ((b / 1023u) << 16) | 0xff000000u;
+        }
+    }
+    return base8Cache.data();
+}
+
 void NativeFrame::writeBase(int fd, int quality, const std::vector<uint8_t>& app1) const {
     JpegSink sink{{fd}, app1};
     try {
-        encode(base.size, base.pixels.get(), quality, &sink, JpegSink::write);
+        encode(base.size, base8(), quality, &sink, JpegSink::write);
     } catch (const std::runtime_error&) {
         if (sink.error) throw std::system_error(sink.error, std::generic_category(), "Writing JPEG");
         // A platform encoder can fail after emitting a partial image.
         if (!systemEncoder() || lseek(fd, 0, SEEK_SET) < 0 || ftruncate(fd, 0) < 0) throw;
         sink.soiBytes = 0;
-        encodeSoftware(base.size, base.pixels.get(), quality, &sink, JpegSink::write);
+        encodeSoftware(base.size, base8(), quality, &sink, JpegSink::write);
     }
     if (sink.error) throw std::system_error(sink.error, std::generic_category(), "Writing JPEG");
     if (!app1.empty() && sink.soiBytes != 2) throw std::runtime_error("Missing JPEG start marker");
@@ -219,7 +234,7 @@ Java_com_particlesdevs_photoncamera_processing_encoder_NativeFrame_writeHdr(JNIE
     try {
         auto& frame = *reinterpret_cast<NativeFrame*>(handle);
         auto primaryJob = std::async(std::launch::async, [&] {
-            return encodeBytes(frame.base.size, frame.base.pixels.get(), quality);
+            return encodeBytes(frame.base.size, frame.base8(), quality);
         });
         frame.normalizeGain();
         auto gain = encodeBytes(frame.gain.size, frame.gain.pixels.data(), quality);
@@ -276,6 +291,14 @@ Java_com_particlesdevs_photoncamera_processing_encoder_NativeFrame_pixels(JNIEnv
     auto size = gain ? frame.gain.size : frame.base.size;
     return env->NewDirectByteBuffer(const_cast<uint32_t*>(gain ? frame.gain.pixels.data() : frame.base.pixels.get()),
                                     jlong(size.x) * size.y * 4);
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_particlesdevs_photoncamera_processing_encoder_NativeFrame_pixels8(JNIEnv* env, jclass, jlong handle) {
+    auto& frame = *reinterpret_cast<NativeFrame*>(handle);
+    if (frame.base.size.x <= 0 || frame.base.size.y <= 0) return nullptr;
+    return env->NewDirectByteBuffer(const_cast<uint32_t*>(frame.base8()),
+                                    jlong(frame.base.size.x) * frame.base.size.y * 4);
 }
 
 extern "C" JNIEXPORT jfloat JNICALL

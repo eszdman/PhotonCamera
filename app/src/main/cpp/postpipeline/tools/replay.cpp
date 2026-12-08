@@ -3,6 +3,7 @@
 //
 
 #include "PostPipeline.hpp"
+#include "halfConvert.h"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -11,6 +12,23 @@
 
 using namespace photon::post;
 namespace {
+RgbaImage syntheticWatermark() {
+    RgbaImage image{{64, 32}, {}};
+    image.pixels.resize(size_t(image.size.x) * image.size.y * 2);
+    for (int y = 0; y < image.size.y; ++y) {
+        for (int x = 0; x < image.size.x; ++x) {
+            const bool ink = x >= 4 && x < 44 && y >= 4 && y < 20;
+            const float alpha = ink ? 1.f : 0.f;
+            const float r = ink ? .9f : 0.f, g = ink ? .2f : 0.f, b = ink ? .1f : 0.f;
+            image.pixels[2 * (size_t(y) * image.size.x + x)] =
+                    f32ToF16(r) | (uint32_t(f32ToF16(g)) << 16);
+            image.pixels[2 * (size_t(y) * image.size.x + x) + 1] =
+                    f32ToF16(b) | (uint32_t(f32ToF16(alpha)) << 16);
+        }
+    }
+    return image;
+}
+
 template <class T> std::vector<T> readImage(const char* path, size_t count) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() != std::streamoff(count * sizeof(T)))
@@ -26,7 +44,9 @@ int main(int argc, char** argv) try {
     if (argc < 7)
         throw std::invalid_argument(
             "post_replay sdr|gainmap WIDTH HEIGHT TILE merged.f16 out.rgba8 [noiseS noiseO] [--tone "
-            "curve|new|off] [--rotation degrees] [--matrix csv] [--pipeline-cache dir]\n"
+            "curve|new|off] [--rotation degrees] [--matrix csv] [--tail auto|tiled|full] "
+            "[--sharp unsharp|deconvolution|off] [--watermark on|off] [--mirror on|off] "
+            "[--tenbit on|off] [--pipeline-cache dir]\n"
             "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]");
     const std::string mode = argv[1];
     Size size{std::stoi(argv[2]), std::stoi(argv[3])};
@@ -58,6 +78,29 @@ int main(int argc, char** argv) try {
             pipelineCache = value;
         else if (option == "--rotation")
             settings.display.rotationDegrees = std::stoi(value);
+        else if (option == "--tenbit") {
+            if (value == "on") settings.tenBitOutput = true;
+            else if (value == "off") settings.tenBitOutput = false;
+            else throw std::invalid_argument("Expected --tenbit on|off");
+        } else if (option == "--watermark") {
+            if (value == "on") settings.display.watermark = syntheticWatermark();
+            else if (value == "off") settings.display.watermark = {};
+            else throw std::invalid_argument("Expected --watermark on|off");
+        } else if (option == "--mirror") {
+            if (value == "on") settings.display.mirror = true;
+            else if (value == "off") settings.display.mirror = false;
+            else throw std::invalid_argument("Expected --mirror on|off");
+        } else if (option == "--tail") {
+            if (value == "auto") settings.tailMode = 0;
+            else if (value == "tiled") settings.tailMode = 1;
+            else if (value == "full") settings.tailMode = 2;
+            else throw std::invalid_argument("Expected --tail auto|tiled|full");
+        } else if (option == "--sharp") {
+            if (value == "unsharp") settings.graph.sharpeningType = settings::PostPipeline::SharpeningType::unsharp;
+            else if (value == "deconvolution") settings.graph.sharpeningType = settings::PostPipeline::SharpeningType::deconvolution;
+            else if (value == "off") settings.graph.sharpeningType = settings::PostPipeline::SharpeningType::off;
+            else throw std::invalid_argument("Expected --sharp unsharp|deconvolution|off");
+        }
         else if (option == "--matrix") {
             std::istringstream input(value);
             for (auto& element : settings.tone.intermediateToSRGB) {

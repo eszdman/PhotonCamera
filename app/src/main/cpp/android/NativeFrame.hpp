@@ -16,5 +16,10 @@ struct NativeFrame {
         : context(std::move(ctx)), base(std::move(pixels)), gain(std::move(gainMap)), gainScale(scale) {}
     void writeBase(int fd, int quality, const std::vector<uint8_t>& app1) const;
     void normalizeGain();
+    bool tenBit() const { return base.tenBit; }
+    const uint32_t* base8() const;
+
+  private:
+    mutable std::vector<uint32_t> base8Cache;
 };
 } // namespace photon::android

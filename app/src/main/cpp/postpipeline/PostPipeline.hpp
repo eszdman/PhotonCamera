@@ -71,6 +71,8 @@ struct ToneSettings {
     settings::AutoExposureCurve exposure;
     settings::Initial initial;
     settings::ModernInitial modern;
+    // Render and tag the display signal in Display P3 instead of sRGB.
+    bool displayP3 = false;
     // Row-major camera color transforms in the same order as GLProg.setVar.
     std::array<float, 9> sensorToIntermediate{1, 0, 0, 0, 1, 0, 0, 0, 1};
     std::array<float, 9> intermediateToSRGB{1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -92,6 +94,8 @@ struct PostPipelineSettings {
     ToneSettings tone;
     settings::DeconvolutionSharpening sharpening;
     DisplaySettings display;
+    // Request a packed RGBA1010102 display sink instead of RGBA8.
+    bool tenBitOutput = false;
     // Set wideAspect only when the capture controller has not already zoom-cropped the sensor.
     bool wideAspect = false;
     using Preferences = std::unordered_map<std::string, std::string>;
@@ -105,6 +109,9 @@ struct PostPipelineSettings {
     KernelDenoiseV3 kernelDenoise;
     settings::KernelNetPrep kernelNet;
     settings::UpscaleCrop upscale;
+    // Diagnostics for the replay/tail oracles: 0 selects bands only when the
+    // full-frame budget would be exceeded, 1 forces bands, 2 forces full-frame.
+    int tailMode = 0;
 };
 // Supply normalized binary16 samples. mergedRgb takes interleaved R,G,B triples.
 SdrImage renderPostPipeline(gpu::ComputeContext&, Size image, const std::vector<uint16_t>& merged,
@@ -116,6 +123,9 @@ SdrImage renderPostPipeline(gpu::ComputeContext&, Size image, const std::vector<
 struct SdrReadback {
     Size size;
     std::shared_ptr<const uint32_t> pixels;
+    bool tenBit = false;
+    // Keeps a tiled/host readback alive; pixels aliases this storage.
+    std::shared_ptr<std::vector<uint32_t>> host;
 };
 SdrReadback renderPostReadback(gpu::ComputeContext&, Size image, const uint16_t* merged,
                                std::size_t sampleCount, const PostPipelineSettings&, SdrImage* ultraHdrGainMap,

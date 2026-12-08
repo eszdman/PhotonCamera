@@ -99,6 +99,34 @@ public class GalleryFileOperations {
             }
             cursor.close();
         }
+        // Videos may be newer than the latest image; prefer whichever was added last.
+        final Cursor videoCursor = contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                projection, selection, selectionArgs, sortOrder);
+        if (videoCursor != null) {
+            try {
+                int idColumn = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
+                int dateModifiedColumn = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED);
+                int displayNameColumn = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
+                int sizeColumn = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE);
+                int dataColumn = videoCursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA);
+                if (videoCursor.moveToFirst()) {
+                    long id = videoCursor.getLong(idColumn);
+                    Uri contentUri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
+                    String displayName = videoCursor.getString(displayNameColumn);
+                    long dateModified = TimeUnit.SECONDS.toMillis(videoCursor.getLong(dateModifiedColumn));
+                    long size = videoCursor.getLong(sizeColumn);
+                    String absolutePath = videoCursor.getString(dataColumn);
+                    ImageFile videoFile = new ImageFile(id, contentUri, displayName, dateModified, size, absolutePath);
+                    if (imageFile == null || videoFile.getLastModified() > imageFile.getLastModified()) {
+                        imageFile = videoFile;
+                    }
+                }
+            } catch (Exception e) {
+                Log.d("GalleryFileOperations", "Warning: latest video query failed " + Log.getStackTraceString(e));
+            } finally {
+                videoCursor.close();
+            }
+        }
         return imageFile;
     }
 
@@ -133,7 +161,8 @@ public class GalleryFileOperations {
             ContentResolver contentResolver = activity.getContentResolver();
             for (ImageFile file : images) {
                 try {
-                    contentResolver.delete(file.getFileUri(), MediaStore.Images.Media._ID + "= ?", new String[]{String.valueOf(file.getId())});
+                    // Delete by URI directly so both image and video URIs work.
+                    contentResolver.delete(file.getFileUri(), null, null);
                 } catch (SecurityException e) {
                     e.printStackTrace();
                     deletedCallback.deleted(false);
@@ -245,6 +274,45 @@ public class GalleryFileOperations {
                     }
                     folder.imageFiles.add(new ImageFile(id, contentUri, displayName, dateModified, size, absolutePathOfImage));
                 }
+            }
+        }
+        // Videos (MP4 incl. HDR) live in the same folders; merge them in.
+        String[] videoProjection = {MediaStore.MediaColumns.DATA, MediaStore.Video.Media.BUCKET_DISPLAY_NAME, MediaStore.Video.Media.BUCKET_ID, MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DATE_ADDED, MediaStore.Video.Media.SIZE};
+        final Cursor videoCursor = contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                videoProjection, null, null, MediaStore.Video.Media.DATE_TAKEN + " DESC");
+        if (videoCursor != null) {
+            try {
+                int vData = videoCursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA);
+                int vBucketName = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME);
+                int vBucketId = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_ID);
+                int vId = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
+                int vDate = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED);
+                int vName = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
+                int vSize = videoCursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE);
+                while (videoCursor.moveToNext()) {
+                    long id = videoCursor.getLong(vId);
+                    String displayName = videoCursor.getString(vName);
+                    Uri contentUri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
+                    long dateModified = TimeUnit.SECONDS.toMillis(videoCursor.getLong(vDate));
+                    long size = videoCursor.getLong(vSize);
+                    String absolutePath = videoCursor.getString(vData);
+                    long bucketId = videoCursor.getLong(vBucketId);
+                    String bucketName = videoCursor.getString(vBucketName);
+                    if (bucketName == null) continue;
+                    ImagesFolder folder = byName.get(bucketName);
+                    if (folder == null) {
+                        folder = new ImagesFolder();
+                        folder.folderName = bucketName;
+                        folder.folderId = bucketId;
+                        folder.imageFiles = new ArrayList<>();
+                        byName.put(bucketName, folder);
+                    }
+                    folder.imageFiles.add(new ImageFile(id, contentUri, displayName, dateModified, size, absolutePath));
+                }
+            } catch (Exception e) {
+                Log.d("GalleryFileOperations", "Warning: video query failed " + Log.getStackTraceString(e));
+            } finally {
+                videoCursor.close();
             }
         }
         ArrayList<ImagesFolder> folders = new ArrayList<>(byName.values());

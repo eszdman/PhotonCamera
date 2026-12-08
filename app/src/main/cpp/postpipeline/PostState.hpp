@@ -10,6 +10,7 @@ namespace photon { class GpuTimings; }
 namespace photon::post {
 using Scalar = Plane<Format::r16f>;
 using Sdr = Plane<Format::rgba8>;
+using Sdr10 = Plane<Format::rgba10>;
 
 // The longest AMaZE stencil chain reaches at most 30 pixels into the tile
 // border. The gradient pass mirrors whole-image CFA coordinates within this skirt.
@@ -26,6 +27,8 @@ struct PostState {
     Rgba destination;
     Plane<Format::packedR16f> mergedBayer{};
     Rgba alternate{};
+    Sdr display8{};
+    Sdr10 display10{};
     FramePasses passes{gpu, sequence};
 
     std::future<RgbaImage> singleKernelMap;
@@ -45,6 +48,19 @@ struct PostState {
     Rgba gainMap{};
     float sharpenScale = 1.f;
     float adaptiveWhitePoint = 1, rawClipLevel = 1;
+
+    // LocalLaplacian's frozen finest reconstruction. When the display tail is
+    // banded, the node leaves the full-frame output unwritten and exposes the
+    // pointwise inputs here so each tail band can render only its region.
+    struct LaplacianFinest {
+        Rgba fine{};
+        Scalar coarse{};
+        Scalar previous{};
+        SampledR16f lut{};
+        Size coarseSize{};
+        bool ready = false;
+    } laplacian;
+    bool fuseLaplacian = false;
 
     // CPU-facing half data is tightly packed. Optimal-tiled images use a single transfer at the boundary.
     std::shared_ptr<kp::Memory> uploadHalf(const void* data, Size size, unsigned channels) const;

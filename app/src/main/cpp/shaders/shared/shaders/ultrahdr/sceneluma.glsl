@@ -30,10 +30,20 @@ uniform ivec2 uLinGridSize;
 // exactly the old behavior.
 uniform ivec2 uInOrigin;
 uniform ivec2 uInFull;
+// P3 mode applies the same renderer white balance + camera->display matrix
+// as Initial, then measures luminance in the display primaries.
+uniform int OUTPUT_P3;
+uniform mat3 sensorToIntermediate;
+uniform mat3 intermediateToDisplay;
+uniform vec3 neutralPoint;
 
 out vec4 Output;
 
 #define lum709(x) dot(x, vec3(0.2126, 0.7152, 0.0722))
+#define lumP3(x) dot(x, vec3(0.2289746, 0.6917385, 0.0792869))
+vec3 displayLinear(vec3 c) {
+    return intermediateToDisplay * sensorToIntermediate * (max(c, vec3(0.0)) * neutralPoint);
+}
 #import interpolation
 
 float sceneLumaAt(ivec2 xy, ivec2 texSize) {
@@ -80,7 +90,7 @@ float sceneLumaAt(ivec2 xy, ivec2 texSize) {
     vec4 gains = textureBicubicHardware(GainMap, vec2(srcCoord) / vec2(rawSize));
     gains.rgb = vec3(gains.r, (gains.g + gains.b) / 2.0, gains.a);
     float gainsVal = dot(gains.rgb, vec3(1.0 / 3.0));
-    return lum709(max(c, vec3(0.0))) * gainsVal;
+    return (OUTPUT_P3 == 1 ? lumP3(displayLinear(c)) : lum709(max(c, vec3(0.0)))) * gainsVal;
 }
 
 void main() {

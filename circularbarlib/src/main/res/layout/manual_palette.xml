@@ -35,7 +35,7 @@
             android:layout_weight="1"
             android:background="@drawable/manual_option_background">
 
-            <TextView
+            <com.particlesdevs.photoncamera.circularbarlib.ui.views.ManualOptionTextView
                 android:id="@+id/focus_option_tv"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -48,6 +48,10 @@
                 android:textAppearance="@style/ManualOptionText"
                 android:textColor="@color/manual_text_color"
                 android:textSize="15sp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeMaxTextSize="15sp"
+                android:maxLines="1"
                 tools:text="NULL" />
         </FrameLayout>
 
@@ -61,7 +65,7 @@
             android:layout_weight="1"
             android:background="@drawable/manual_option_background">
 
-            <TextView
+            <com.particlesdevs.photoncamera.circularbarlib.ui.views.ManualOptionTextView
                 android:id="@+id/exposure_option_tv"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -74,6 +78,10 @@
                 android:textAppearance="@style/ManualOptionText"
                 android:textColor="@color/manual_text_color"
                 android:textSize="15sp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeMaxTextSize="15sp"
+                android:maxLines="1"
                 tools:text="NULL" />
         </FrameLayout>
 
@@ -88,7 +96,7 @@
             android:layout_weight="1"
             android:background="@drawable/manual_option_background">
 
-            <TextView
+            <com.particlesdevs.photoncamera.circularbarlib.ui.views.ManualOptionTextView
                 android:id="@+id/iso_option_tv"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -101,6 +109,10 @@
                 android:textAppearance="@style/ManualOptionText"
                 android:textColor="@color/manual_text_color"
                 android:textSize="15sp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeMaxTextSize="15sp"
+                android:maxLines="1"
                 tools:text="NULL" />
         </FrameLayout>
 
@@ -115,7 +127,7 @@
             android:layout_weight="1"
             android:background="@drawable/manual_option_background">
 
-            <TextView
+            <com.particlesdevs.photoncamera.circularbarlib.ui.views.ManualOptionTextView
                 android:id="@+id/ev_option_tv"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -128,6 +140,10 @@
                 android:textAppearance="@style/ManualOptionText"
                 android:textColor="@color/manual_text_color"
                 android:textSize="15sp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeMaxTextSize="15sp"
+                android:maxLines="1"
                 tools:text="NULL" />
         </FrameLayout>
 
@@ -141,7 +157,7 @@
             android:layout_weight="1"
             android:background="@drawable/manual_option_background">
 
-            <TextView
+            <com.particlesdevs.photoncamera.circularbarlib.ui.views.ManualOptionTextView
                 android:id="@+id/wb_option_tv"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -154,6 +170,10 @@
                 android:textAppearance="@style/ManualOptionText"
                 android:textColor="@color/manual_text_color"
                 android:textSize="15sp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeMaxTextSize="15sp"
+                android:maxLines="1"
                 tools:text="NULL" />
         </FrameLayout>
     </LinearLayout>

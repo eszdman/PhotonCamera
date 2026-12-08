@@ -73,12 +73,23 @@ public class ExifDialogViewModel extends AndroidViewModel {
      */
     public void updateModel(ContentResolver contentResolver, GalleryItem item,
                             @Nullable Point knownDimensions) {
+        updateModel(contentResolver, item, knownDimensions, null);
+    }
+
+    /**
+     * Variant with a main-thread callback that runs once the model actually
+     * holds this item's data (so callers can sync dependent UI without racing
+     * the background parse).
+     */
+    public void updateModel(ContentResolver contentResolver, GalleryItem item,
+                            @Nullable Point knownDimensions, @Nullable Runnable onApplied) {
         final int generation = ++exifGeneration;
         if (pendingMetadata != null) pendingMetadata.cancel(false);
         if (pendingNeighbors != null) pendingNeighbors.cancel(false);
         GalleryExif cached = cache.get(item);
         if (cached != null) {
             applyExifData(item.getFile(), cached);
+            if (onApplied != null) onApplied.run();
             return;
         }
         pendingMetadata = metadata.submit(() -> {
@@ -86,12 +97,82 @@ public class ExifDialogViewModel extends AndroidViewModel {
             mainHandler.post(() -> {
                 if (generation != exifGeneration) return;
                 applyExifData(item.getFile(), data);
+                if (onApplied != null) onApplied.run();
             });
         });
     }
 
-    private GalleryExif load(ContentResolver resolver, GalleryItem item, @Nullable Point dimensions) {
-        LruCache<GalleryItem, GalleryExif> currentCache = cache;
+    /**
+     * Reads video-specific metadata (duration and frame size) off the main
+     * thread and applies it to the EXIF panel in place of photo EXIF tags.
+     */
+    public void updateVideoModel(GalleryItem item) {
+        updateVideoModel(item, null);
+    }
+
+    public void updateVideoModel(GalleryItem item, @Nullable Runnable onApplied) {
+        final int generation = ++exifGeneration;
+        if (pendingMetadata != null) pendingMetadata.cancel(false);
+        if (pendingNeighbors != null) pendingNeighbors.cancel(false);
+        pendingMetadata = metadata.submit(() -> {
+            String duration = "";
+            String width = null;
+            String height = null;
+            android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(getApplication(), item.getFile().getFileUri());
+                String ms = retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (ms != null) {
+                    long totalSeconds = Long.parseLong(ms) / 1000;
+                    duration = String.format(java.util.Locale.US, "%02d:%02d",
+                            totalSeconds / 60, totalSeconds % 60);
+                }
+                width = retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+                height = retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+            } catch (Exception ignored) {
+            } finally {
+                try {
+                    retriever.release();
+                } catch (Exception ignored) {}
+            }
+            final String videoDuration = duration;
+            final String videoWidth = width;
+            final String videoHeight = height;
+            mainHandler.post(() -> {
+                if (generation != exifGeneration) return;
+                applyVideoData(item.getFile(), videoDuration, videoWidth, videoHeight);
+                if (onApplied != null) onApplied.run();
+            });
+        });
+    }
+
+    /** Runs on the main thread. */
+    private void applyVideoData(MediaFile file, String duration, String width, String height) {
+        exifDialogModel.setTitle(file.getAbsolutePath());
+        exifDialogModel.setRes(width != null && height != null ? height + "x" + width : "");
+        exifDialogModel.setDevice("");
+        exifDialogModel.setDate("");
+        exifDialogModel.setExposure(duration);
+        exifDialogModel.setIso("");
+        exifDialogModel.setFnum("");
+        exifDialogModel.setFocal("");
+        exifDialogModel.setFile_size(FileUtils.byteCountToDisplaySize((int) file.getSize()));
+        String megapixels = "";
+        try {
+            megapixels = String.format(java.util.Locale.US, "%.1f MP",
+                    Double.parseDouble(width) * Double.parseDouble(height) / 1E6);
+        } catch (Exception ignored) {}
+        exifDialogModel.setRes_mp(megapixels);
+        exifDialogModel.setDescription("");
+        exifDialogModel.setMiniText(file.getDisplayName() + "\nVideo"
+                + (duration.isEmpty() ? "" : " | " + duration));
+        exifDialogModel.notifyChange();
+    }
+
+    private GalleryExif load(ContentResolver resolver, GalleryItem item, @Nullable Point dimensions) {        LruCache<GalleryItem, GalleryExif> currentCache = cache;
         GalleryExif data = currentCache.get(item);
         if (data == null) {
             data = GalleryExif.read(resolver, item.getFile().getFileUri(), dimensions);

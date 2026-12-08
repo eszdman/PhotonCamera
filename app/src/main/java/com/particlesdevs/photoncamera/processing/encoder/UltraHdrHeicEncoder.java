@@ -14,11 +14,40 @@ import java.nio.file.Path;
 public final class UltraHdrHeicEncoder {
 
     private static final String TAG = "UltraHdrHeicEncoder";
+    /** Platform release with the HEIC Ultra HDR/tmap gain-map stack. */
+    private static final int MIN_API_10BIT_GAINMAP = 36;
 
     private UltraHdrHeicEncoder() {}
 
+    /**
+     * True when a Main10 base can be used for Ultra HDR on this platform.
+     * The QTI buffer encoder pads to its 512 grid; the HEIF mux rewrites the
+     * grid descriptor and ispe to the requested display extent, so arbitrary
+     * sizes keep a visible gain map. Keep the API gate for the platform HEIC
+     * tmap reader stack.
+     */
+    static boolean tenBitBaseKeepsGainMap(int width, int height, int api) {
+        return width > 0 && height > 0 && api >= MIN_API_10BIT_GAINMAP;
+    }
+
+    static boolean tenBitBaseKeepsGainMap(int width, int height) {
+        return tenBitBaseKeepsGainMap(width, height, Build.VERSION.SDK_INT);
+    }
+
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
             ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif) throws Exception {
+        encodeToFile(dest, sdr, width, height, gain, gainWidth, gainHeight, max, exif, false, false);
+    }
+
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif,
+            boolean displayP3) throws Exception {
+        encodeToFile(dest, sdr, width, height, gain, gainWidth, gainHeight, max, exif, displayP3, false);
+    }
+
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            ByteBuffer gain, int gainWidth, int gainHeight, float max, ParseExif.ExifData exif,
+            boolean displayP3, boolean baseTenBit) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             throw new UnsupportedOperationException("HEIC Ultra HDR needs API 34+");
         }
@@ -31,7 +60,7 @@ public final class UltraHdrHeicEncoder {
             gainTmp = File.createTempFile("uhdr_heic_gain_", ".heic");
             // Base: Exif is injected by the merge.
             StillHeicEncoder.encodeToFile(baseTmp.toPath(), sdr,
-                    width, height, null, false);
+                    width, height, null, false, displayP3, baseTenBit);
 
             // Gain: full size, same depth as the base, so the declared tmap
             // pixi matches the stream.
@@ -52,6 +81,8 @@ public final class UltraHdrHeicEncoder {
             in.gainMapMin = 0f;
             in.gainMapMax = max;
             in.hdrCapacityMax = max;
+            in.displayP3 = displayP3;
+            in.baseTenBit = baseTenBit;
             in.exifPayload = ExifBlob.fromExifData(exif);
             if (in.exifPayload != null) {
                 Log.d(TAG, "HEIC EXIF blob: " + in.exifPayload.length + " bytes"
@@ -60,7 +91,8 @@ public final class UltraHdrHeicEncoder {
                 Log.e(TAG, "EXIF blob null, HEIC will carry no EXIF");
             }
             NativeFrame.writeHeic(dest, UltraHdrHeicContainer.mergeParts(in));
-            int[] primary = UltraHdrHeicContainer.primarySize(dest);
+            int[] primary = UltraHdrHeicContainer.displaySize(
+                    Files.readAllBytes(dest));
             if (primary[0] != width || primary[1] != height) {
                 throw new IllegalStateException("merged HEIC dimensions "
                         + primary[0] + "x" + primary[1]

@@ -62,22 +62,35 @@ public final class StillEncoder {
     }
 
     public static Result encodeStill(Path dest, NativeFrame frame, ParseExif.ExifData exif, boolean heic) {
+        return encodeStill(dest, frame, exif, heic,
+                PhotonCamera.getSettings() != null && PhotonCamera.getSettings().isDisplayP3());
+    }
+
+    public static Result encodeStill(Path dest, NativeFrame frame, ParseExif.ExifData exif,
+            boolean heic, boolean displayP3) {
+        if (displayP3 && exif != null) {
+            // An ICC profile carries the actual color space; EXIF's sRGB tag
+            // would contradict it.
+            exif.COLOR_SPACE = String.valueOf(
+                    androidx.exifinterface.media.ExifInterface.COLOR_SPACE_UNCALIBRATED);
+        }
         Path output = dest;
         Path temp = null;
         try {
             temp = Files.createTempFile(dest.toAbsolutePath().getParent(), ".photon-", heic ? ".heic" : ".jpg");
             if (heic) {
                 try {
-                    saveHeic(temp, frame, exif);
+                    saveHeic(temp, frame, exif, displayP3);
                 } catch (Exception | OutOfMemoryError failure) {
                     Log.w(TAG, "HEIC failed, saving JPEG: " + failure);
                     String name = dest.getFileName().toString();
                     int dot = name.lastIndexOf('.');
                     output = dest.resolveSibling((dot > 0 ? name.substring(0, dot) : name) + ".jpg");
                     frame.saveJpeg(temp, exif, false);
+                    if (displayP3) JpegColorProfile.ensureDisplayP3(temp);
                 }
             } else {
-                saveJpeg(temp, frame, exif);
+                saveJpeg(temp, frame, exif, displayP3);
             }
             publish(temp, output);
             if (heic && !output.equals(dest)) notifyHeicFallback();
@@ -93,28 +106,34 @@ public final class StillEncoder {
         }
     }
 
-    private static void saveHeic(Path dest, NativeFrame frame, ParseExif.ExifData exif) throws Exception {
+    private static void saveHeic(Path dest, NativeFrame frame, ParseExif.ExifData exif,
+            boolean displayP3) throws Exception {
         if (frame.hasGainMap() && HeicSupport.isUltraHdrHeicSupported()) {
             try {
-                frame.saveHeic(dest, exif, true);
+                frame.saveHeic(dest, exif, true, displayP3);
                 return;
             } catch (Exception | OutOfMemoryError failure) {
                 Log.w(TAG, "Ultra HDR HEIC failed, saving SDR HEIC: " + failure);
             }
         }
-        frame.saveHeic(dest, exif, false);
+        // The Ultra HDR attempt may have failed because the Main10 base was
+        // unavailable; the SDR fallback is always an exact 8-bit encode.
+        frame.saveHeic(dest, exif, false, displayP3, false);
     }
 
-    private static void saveJpeg(Path dest, NativeFrame frame, ParseExif.ExifData exif) throws IOException {
+    private static void saveJpeg(Path dest, NativeFrame frame, ParseExif.ExifData exif,
+            boolean displayP3) throws IOException {
         if (frame.hasGainMap()) {
             try {
                 frame.saveJpeg(dest, exif, true);
+                if (displayP3) JpegColorProfile.ensureDisplayP3(dest);
                 return;
             } catch (Exception | OutOfMemoryError failure) {
                 Log.w(TAG, "Ultra HDR JPEG failed, saving SDR JPEG: " + failure);
             }
         }
         frame.saveJpeg(dest, exif, false);
+        if (displayP3) JpegColorProfile.ensureDisplayP3(dest);
     }
 
     static void publish(Path temp, Path output) throws IOException {

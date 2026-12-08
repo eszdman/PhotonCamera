@@ -54,12 +54,23 @@ public final class UltraHdrHeicContainer {
         public float gainMapMin;
         public float gainMapMax;
         public float hdrCapacityMax;
+        /** True when the base and derived HDR rendition are Display P3. */
+        public boolean displayP3;
+        /** True when the base HEVC item is 10-bit Main10. */
+        public boolean baseTenBit;
         /** Raw {@code Exif\0\0 + TIFF} payload, may be null. */
         public byte[] exifPayload;
     }
 
     public static byte[] merge(Inputs in) {
-        return IsoBmff.concat(mergeParts(in));
+        byte[] merged = IsoBmff.concat(mergeParts(in));
+        if (in != null && in.displayP3) {
+            // The container colr is P3, but MediaCodec still writes BT.709
+            // color aspects into the SPS VUI. Keep the bitstream metadata in
+            // sync for readers that prefer VUI over colr.
+            HevcSpsColor.patchDisplayP3(merged);
+        }
+        return merged;
     }
 
     static List<byte[]> mergeParts(Inputs in) {
@@ -205,9 +216,25 @@ public final class UltraHdrHeicContainer {
         mdatParts.add(tmapPayload);
 
         // New ipco = base children + gain referenced props + auxC [+ aux ispe].
+        // Replace any muxer colr with the actual output primaries instead of
+        // appending a second, contradictory profile.
         List<byte[]> ipcoBoxes = new ArrayList<>();
+        int baseColrIndex = -1;
         for (IsoBmff.Box b : baseIpco) {
-            ipcoBoxes.add(IsoBmff.buildBox(b.type, b.payload));
+            if (b.type.equals("colr")) {
+                ipcoBoxes.add(IsoBmff.buildBox("colr", baseColrBody(in.displayP3)));
+                if (baseColrIndex < 0) baseColrIndex = ipcoBoxes.size();
+            } else {
+                ipcoBoxes.add(IsoBmff.buildBox(b.type, b.payload));
+            }
+        }
+        if (in.displayP3) {
+            for (int i = 0; i < gg.propBoxes.size(); i++) {
+                byte[] box = gg.propBoxes.get(i);
+                if (box.length >= 8 && IsoBmff.fourcc(box, 4).equals("colr")) {
+                    gg.propBoxes.set(i, IsoBmff.buildBox("colr", baseColrBody(true)));
+                }
+            }
         }
         ipcoBoxes.addAll(gg.propBoxes);
         ipcoBoxes.add(IsoBmff.buildBox("auxC", auxC));
@@ -215,31 +242,36 @@ public final class UltraHdrHeicContainer {
             ipcoBoxes.add(IsoBmff.buildBox("ispe", auxIspe));
         }
         // tmap properties per the reference recipe: ispe sized to the BASE
-        // photo, 8-bit pixi (matching the encoded stream), and the derived-HDR
-        // nclx colr. Readers check the tmap ispe; the colr describes the
-        // derived rendition (linear-light BT.709, full range — matching our
-        // gain math space).
+        // display, pixi at the encoded base depth, and the derived-HDR nclx
+        // colr. Readers check the tmap ispe; the colr describes the derived
+        // rendition (linear light in the base's primaries).
+        int baseBits = in.baseTenBit ? 10 : 8;
         int propCursor = basePropCount + (ipcoBoxes.size() - baseIpco.size());
         byte[] tmapIspe = buildIspe(in.baseW, in.baseH);
         int tmapIspeIndex = propCursor + 1;
         byte[] tmapPixi = IsoBmff.fullBoxPayload(0, 0,
-                buildPixiBody(8, 8, 8));
+                buildPixiBody(baseBits, baseBits, baseBits));
         int tmapPixiIndex = propCursor + 2;
-        byte[] tmapColr = buildNclxBody(1, 8, 1, true);
+        byte[] tmapColr = tmapColrBody(in.displayP3);
         int tmapColrIndex = propCursor + 3;
         ipcoBoxes.add(IsoBmff.buildBox("ispe", tmapIspe));
         ipcoBoxes.add(IsoBmff.buildBox("pixi", tmapPixi));
         ipcoBoxes.add(IsoBmff.buildBox("colr", tmapColr));
-        // Encoded base item gets its own 8-bit pixi/colr (full-range BT.709
-        // SDR, matching the color aspects set on the encoder).
+        // Encoded base item gets a pixi at the encoded depth. Its colr was
+        // replaced above when the muxer supplied one; otherwise append it.
         List<PropRef> primaryExtras = new ArrayList<>();
         int basePixiIndex = tmapColrIndex + 1;
-        int baseColrIndex = tmapColrIndex + 2;
         ipcoBoxes.add(IsoBmff.buildBox("pixi",
-                IsoBmff.fullBoxPayload(0, 0, buildPixiBody(8, 8, 8))));
-        ipcoBoxes.add(IsoBmff.buildBox("colr", buildNclxBody(1, 1, 1, true)));
+                IsoBmff.fullBoxPayload(0, 0,
+                        buildPixiBody(baseBits, baseBits, baseBits))));
         primaryExtras.add(new PropRef(false, basePixiIndex));
-        primaryExtras.add(new PropRef(false, baseColrIndex));
+        if (baseColrIndex < 0) {
+            baseColrIndex = ipcoBoxes.size() + 1;
+            ipcoBoxes.add(IsoBmff.buildBox("colr", baseColrBody(in.displayP3)));
+        }
+        if (!hasPropertyRef(base.ipmaAssoc.get(primaryId), baseColrIndex)) {
+            primaryExtras.add(new PropRef(false, baseColrIndex));
+        }
         byte[] newIpco = IsoBmff.buildBox("ipco", ipcoBoxes);
         List<Integer> tmapPropIdx = new ArrayList<>();
         tmapPropIdx.add(tmapIspeIndex);
@@ -497,10 +529,34 @@ public final class UltraHdrHeicContainer {
      * @param exifPayload raw {@code Exif\0\0 + TIFF} payload, may be null
      */
     public static byte[] injectExif(byte[] heic, byte[] exifPayload) {
-        return IsoBmff.concat(withExifParts(heic, exifPayload));
+        return injectExif(heic, exifPayload, false);
+    }
+
+    public static byte[] injectExif(byte[] heic, byte[] exifPayload, boolean displayP3) {
+        return injectExif(heic, exifPayload, displayP3, false, -1, -1);
+    }
+
+    public static byte[] injectExif(byte[] heic, byte[] exifPayload, boolean displayP3,
+            boolean tenBit, int displayW, int displayH) {
+        byte[] out = IsoBmff.concat(withExifParts(heic, exifPayload, displayP3,
+                tenBit, displayW, displayH));
+        if (displayP3) {
+            // Keep the SPS VUI primaries/transfer in sync with the P3 colr.
+            HevcSpsColor.patchDisplayP3(out);
+        }
+        return out;
     }
 
     static List<byte[]> withExifParts(byte[] heic, byte[] exifPayload) {
+        return withExifParts(heic, exifPayload, false, false, -1, -1);
+    }
+
+    static List<byte[]> withExifParts(byte[] heic, byte[] exifPayload, boolean displayP3) {
+        return withExifParts(heic, exifPayload, displayP3, false, -1, -1);
+    }
+
+    static List<byte[]> withExifParts(byte[] heic, byte[] exifPayload, boolean displayP3,
+            boolean tenBit, int displayW, int displayH) {
         if (heic == null) {
             throw new IllegalArgumentException("Null HEIC");
         }
@@ -522,6 +578,20 @@ public final class UltraHdrHeicContainer {
 
         java.util.LinkedHashSet<Integer> keep = computeKeepSet(m);
         java.util.Map<Integer, byte[]> kept = sliceKeptPayloads(heic, m, keep, "base");
+        // QTI's Main10 P010 path is configured at the vendor's 512-grid size.
+        // Its grid item payload still advertises that padded output. Rewrite
+        // the descriptor to the requested display extent so the primary, tmap,
+        // and gain map all agree on one size. The extra tile rows/columns stay
+        // in the payload and are clipped by the grid output size, exactly as
+        // on the vendor's own 8-bit surface path.
+        boolean rewriteGrid = tenBit && displayW > 0 && displayH > 0
+                && "grid".equals(m.infeTypes.get(primaryId));
+        if (rewriteGrid) {
+            byte[] grid = kept.get(primaryId);
+            if (grid != null) {
+                kept.put(primaryId, rewriteGridOutput(grid, displayW, displayH));
+            }
+        }
         List<Integer> order = new ArrayList<>(keep);
         java.util.Collections.sort(order);
         int exifId = exifItem != null ? m.maxItemId + 1 : -1;
@@ -567,17 +637,47 @@ public final class UltraHdrHeicContainer {
         }
 
         List<byte[]> ipcoBoxes = new ArrayList<>();
-        for (IsoBmff.Box b : m.ipcoChildren) {
-            ipcoBoxes.add(IsoBmff.buildBox(b.type, b.payload));
+        int colrIndex = -1;
+        // A Main10 buffer encode is padded to the vendor 512 grid. Keep the
+        // grid item's ispe at the display size instead of adding a clap: the
+        // QTI 8-bit grid path already writes a smaller ispe over the padded
+        // tile coverage, and gain-map readers correlate the auxiliary item
+        // with the primary ispe. A clap makes that mapping ambiguous on
+        // several readers.
+        int primaryIspeIndex = rewriteGrid ? primaryIspePropertyIndex(m) : -1;
+        for (int i = 0; i < m.ipcoChildren.size(); i++) {
+            IsoBmff.Box b = m.ipcoChildren.get(i);
+            if (b.type.equals("colr")) {
+                ipcoBoxes.add(IsoBmff.buildBox("colr", baseColrBody(displayP3)));
+                if (colrIndex < 0) colrIndex = ipcoBoxes.size();
+            } else if (i + 1 == primaryIspeIndex && displayW > 0 && displayH > 0) {
+                ipcoBoxes.add(IsoBmff.buildBox("ispe", buildIspe(displayW, displayH)));
+            } else {
+                ipcoBoxes.add(IsoBmff.buildBox(b.type, b.payload));
+            }
         }
         List<PropRef> primaryExtras = new ArrayList<>();
+        int bitDepth = tenBit ? 10 : 8;
         int pixiIndex = ipcoBoxes.size() + 1;
-        int colrIndex = ipcoBoxes.size() + 2;
         ipcoBoxes.add(IsoBmff.buildBox("pixi",
-                IsoBmff.fullBoxPayload(0, 0, buildPixiBody(8, 8, 8))));
-        ipcoBoxes.add(IsoBmff.buildBox("colr", buildNclxBody(1, 1, 1, true)));
+                IsoBmff.fullBoxPayload(0, 0, buildPixiBody(bitDepth, bitDepth, bitDepth))));
         primaryExtras.add(new PropRef(false, pixiIndex));
-        primaryExtras.add(new PropRef(false, colrIndex));
+        if (!rewriteGrid && displayW > 0 && displayH > 0) {
+            int[] coded = primaryIspe(m);
+            if (coded[0] != displayW || coded[1] != displayH) {
+                int clapIndex = ipcoBoxes.size() + 1;
+                ipcoBoxes.add(IsoBmff.buildBox("clap",
+                        buildClapBody(coded[0], coded[1], displayW, displayH)));
+                primaryExtras.add(new PropRef(true, clapIndex));
+            }
+        }
+        if (colrIndex < 0) {
+            colrIndex = ipcoBoxes.size() + 1;
+            ipcoBoxes.add(IsoBmff.buildBox("colr", baseColrBody(displayP3)));
+        }
+        if (!hasPropertyRef(m.ipmaAssoc.get(primaryId), colrIndex)) {
+            primaryExtras.add(new PropRef(false, colrIndex));
+        }
         byte[] iprpBox = IsoBmff.buildBox("iprp",
                 listOf(IsoBmff.buildBox("ipco", ipcoBoxes),
                         filterIpma(m, keep, primaryId, primaryExtras)));
@@ -724,6 +824,59 @@ public final class UltraHdrHeicContainer {
         }
     }
 
+    /**
+     * Display size of the primary item: the {@code clap} clean aperture when
+     * present, otherwise the coded {@code ispe}.
+     */
+    static int[] displaySize(byte[] heic) {
+        if (IsoBmff.boxDataRange(heic, "ftyp") == null) {
+            throw new IllegalStateException("merged HEIC has no ftyp box");
+        }
+        long[] metaRange = IsoBmff.boxDataRange(heic, "meta");
+        if (metaRange == null || metaRange[1] < 4 || metaRange[1] > Integer.MAX_VALUE) {
+            throw new IllegalStateException("merged HEIC has no usable meta box");
+        }
+        byte[] metaPayload = new byte[(int) metaRange[1]];
+        System.arraycopy(heic, (int) metaRange[0], metaPayload, 0, metaPayload.length);
+        Meta m = Meta.parse(metaPayload);
+        List<PropRef> assoc = m.ipmaAssoc.get(m.primaryItemId);
+        if (assoc != null) {
+            for (PropRef r : assoc) {
+                if (r.index - 1 >= 0 && r.index - 1 < m.ipcoChildren.size()) {
+                    IsoBmff.Box prop = m.ipcoChildren.get(r.index - 1);
+                    if (prop.type.equals("clap") && prop.payload.length >= 16) {
+                        long wn = IsoBmff.u32(prop.payload, 0);
+                        long wd = IsoBmff.u32(prop.payload, 4);
+                        long hn = IsoBmff.u32(prop.payload, 8);
+                        long hd = IsoBmff.u32(prop.payload, 12);
+                        if (wd > 0 && hd > 0) {
+                            return new int[]{(int) (wn / wd), (int) (hn / hd)};
+                        }
+                    }
+                }
+            }
+        }
+        return primaryIspe(m);
+    }
+
+    /**
+     * Clean-aperture ({@code clap}) property body. The image occupies the
+     * top-left of the padded coded frame; a clean aperture is defined from the
+     * coded centre, so shift it up/left by half the padding.
+     */
+    static byte[] buildClapBody(int codedW, int codedH, int displayW, int displayH) {
+        ByteBuffer bb = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN);
+        IsoBmff.putU32(bb, displayW);
+        IsoBmff.putU32(bb, 1);
+        IsoBmff.putU32(bb, displayH);
+        IsoBmff.putU32(bb, 1);
+        IsoBmff.putU32(bb, (displayW - codedW) / 2);
+        IsoBmff.putU32(bb, 1);
+        IsoBmff.putU32(bb, (displayH - codedH) / 2);
+        IsoBmff.putU32(bb, 1);
+        return bb.array();
+    }
+
     private static int[] primaryIspe(Meta m) {
         // A structurally valid container can still carry no image data when the
         // muxer drops every sample ("encoded 0 frames"): the item extents are
@@ -742,14 +895,29 @@ public final class UltraHdrHeicContainer {
             for (PropRef r : assoc) {
                 if (r.index - 1 >= 0 && r.index - 1 < m.ipcoChildren.size()) {
                     IsoBmff.Box prop = m.ipcoChildren.get(r.index - 1);
-                    if (prop.type.equals("ispe") && prop.payload.length >= 12) {
-                        return new int[]{(int) IsoBmff.u32(prop.payload, 4),
-                                (int) IsoBmff.u32(prop.payload, 8)};
+                    if (prop.type.equals("ispe") && prop.payload.length >= 8) {
+                        int at = prop.payload.length >= 12 ? 4 : 0;
+                        return new int[]{(int) IsoBmff.u32(prop.payload, at),
+                                (int) IsoBmff.u32(prop.payload, at + 4)};
                     }
                 }
             }
         }
         throw new IllegalStateException("merged HEIC primary ispe not found");
+    }
+
+    /** 1-based ipco index of the primary item's ispe, or -1 when absent. */
+    private static int primaryIspePropertyIndex(Meta m) {
+        List<PropRef> assoc = m.ipmaAssoc.get(m.primaryItemId);
+        if (assoc != null) {
+            for (PropRef r : assoc) {
+                if (r.index - 1 >= 0 && r.index - 1 < m.ipcoChildren.size()
+                        && m.ipcoChildren.get(r.index - 1).type.equals("ispe")) {
+                    return r.index;
+                }
+            }
+        }
+        return -1;
     }
 
     /** Fills {@code dst} (position 0..limit) from {@code pos}. */
@@ -828,6 +996,29 @@ public final class UltraHdrHeicContainer {
         return IsoBmff.buildBox("infe", IsoBmff.fullBoxPayload(2, 0, bb.array()));
     }
 
+    /** Rewrites a grid item's output width/height in place (copy). */
+    static byte[] rewriteGridOutput(byte[] payload, int width, int height) {
+        if (payload == null || payload.length < 8) {
+            throw new IllegalArgumentException("Truncated grid item payload");
+        }
+        byte[] out = payload.clone();
+        if ((out[1] & 1) == 1) {
+            if (out.length < 12) throw new IllegalArgumentException("Truncated 32-bit grid payload");
+            ByteBuffer bb = ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN);
+            bb.putInt(4, width);
+            bb.putInt(8, height);
+        } else {
+            if (width > 0xFFFF || height > 0xFFFF) {
+                throw new IllegalArgumentException("Grid dimensions exceed 16-bit output fields");
+            }
+            out[4] = (byte) (width >> 8);
+            out[5] = (byte) width;
+            out[6] = (byte) (height >> 8);
+            out[7] = (byte) height;
+        }
+        return out;
+    }
+
     static byte[] buildIspe(int w, int h) {
         ByteBuffer bb = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN);
         IsoBmff.putU32(bb, w);
@@ -857,6 +1048,28 @@ public final class UltraHdrHeicContainer {
      * directly — prefixing it with a FullBox header makes readers see
      * colour_type 0 and reject the file.
      */
+    /** SDR base color profile: BT.709/sRGB or Display P3 primaries. */
+    static byte[] baseColrBody(boolean displayP3) {
+        return displayP3
+                ? buildNclxBody(12, 13, 1, true)
+                : buildNclxBody(1, 1, 1, true);
+    }
+
+    /** Derived HDR (tmap) color profile: linear light in the base's primaries. */
+    static byte[] tmapColrBody(boolean displayP3) {
+        return displayP3
+                ? buildNclxBody(12, 8, 1, true)
+                : buildNclxBody(1, 8, 1, true);
+    }
+
+    private static boolean hasPropertyRef(List<PropRef> refs, int index) {
+        if (refs == null) return false;
+        for (PropRef ref : refs) {
+            if (ref.index == index) return true;
+        }
+        return false;
+    }
+
     static byte[] buildNclxBody(int primaries, int transfer, int matrix, boolean fullRange) {
         ByteBuffer bb = ByteBuffer.allocate(4 + 2 + 2 + 2 + 1).order(ByteOrder.BIG_ENDIAN);
         bb.put(IsoBmff.fourccBytes("nclx"));

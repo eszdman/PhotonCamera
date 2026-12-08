@@ -12,6 +12,7 @@ import android.widget.TextView;
 import com.particlesdevs.photoncamera.circularbarlib.R;
 import com.particlesdevs.photoncamera.circularbarlib.model.KnobModel;
 import com.particlesdevs.photoncamera.circularbarlib.model.ManualModeModel;
+import com.particlesdevs.photoncamera.circularbarlib.ui.views.ManualOptionTextView;
 import com.particlesdevs.photoncamera.circularbarlib.ui.views.knobview.KnobView;
 
 import java.util.Arrays;
@@ -23,6 +24,9 @@ import java.util.Observer;
  * Created by vibhorSrv
  */
 public class ViewObserver implements Observer {
+    /** Untouched EV compensation (no live readout exists for it). */
+    private static final String EV_UNTOUCHED_TEXT = "0";
+
     private final Activity activity;
     private final RelativeLayout manualMode;
     private final KnobView knobView;
@@ -34,6 +38,7 @@ public class ViewObserver implements Observer {
     private final List<TextView> textViews;
     private final OrientationEventListener orientationEventListener;
     private final LinearLayout buttonsContainer;
+    private final String autoLabel;
     private int rotation = 0;
 
 
@@ -48,6 +53,7 @@ public class ViewObserver implements Observer {
         focusOption = findViewById(R.id.focus_option_tv);
         wbOption = findViewById(R.id.wb_option_tv);
         textViews = Arrays.asList(isoOption, evOption, expOption, focusOption, wbOption);
+        autoLabel = activity.getString(R.string.manual_mode_auto);
         orientationEventListener = new OrientationEventListener(activity.getBaseContext()) {
             private static final int ROT_DUR = 350;
             private int prevOrientation = OrientationEventListener.ORIENTATION_UNKNOWN;
@@ -101,6 +107,18 @@ public class ViewObserver implements Observer {
     }
 
     /**
+     * Applies the composed label text and the touched (manual) marker. The
+     * marker is drawn by {@link ManualOptionTextView}, never embedded in the
+     * string, so the centered value does not shift.
+     */
+    private void setAutoValue(TextView view, String baseText, String autoValue) {
+        view.setText(AutoValueComposer.compose(baseText, autoValue, autoLabel));
+        if (view instanceof ManualOptionTextView) {
+            ((ManualOptionTextView) view).setTouched(AutoValueComposer.isTouched(baseText, autoLabel));
+        }
+    }
+
+    /**
      * The selection pill is the background of the (unrotated) cell around the
      * label, so the cell mirrors the label's selected state.
      */
@@ -145,19 +163,29 @@ public class ViewObserver implements Observer {
                 ManualModeModel manualModeModel = (ManualModeModel) o;
                 switch ((ManualModeModel.ManualModelFields) arg) {
                     case EV_TEXT:
-                        evOption.setText(manualModeModel.getEvText());
+                        // EV has no live readout: untouched shows 0, a touched
+                        // value gets the dot marker.
+                        setAutoValue(evOption, manualModeModel.getEvText(), EV_UNTOUCHED_TEXT);
                         break;
                     case EXP_TEXT:
-                        expOption.setText(manualModeModel.getExposureText());
+                    case EXP_AUTO_TEXT:
+                        setAutoValue(expOption, manualModeModel.getExposureText(),
+                                manualModeModel.getExposureAutoText());
                         break;
                     case ISO_TEXT:
-                        isoOption.setText(manualModeModel.getIsoText());
+                    case ISO_AUTO_TEXT:
+                        setAutoValue(isoOption, manualModeModel.getIsoText(),
+                                manualModeModel.getIsoAutoText());
                         break;
                     case FOCUS_TEXT:
-                        focusOption.setText(manualModeModel.getFocusText());
+                    case FOCUS_AUTO_TEXT:
+                        setAutoValue(focusOption, manualModeModel.getFocusText(),
+                                manualModeModel.getFocusAutoText());
                         break;
                     case WB_TEXT:
-                        wbOption.setText(manualModeModel.getWbText());
+                    case WB_AUTO_TEXT:
+                        setAutoValue(wbOption, manualModeModel.getWbText(),
+                                manualModeModel.getWbAutoText());
                         break;
                     case EV_LISTENER:
                         evOption.setOnClickListener(manualModeModel.getEvTextClicked());

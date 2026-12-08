@@ -16,10 +16,17 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.content.res.AppCompatResources;
 import androidx.exifinterface.media.ExifInterface;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.PlayerView;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestManager;
 import com.bumptech.glide.RequestBuilder;
+import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.CustomViewTarget;
 import com.bumptech.glide.load.resource.bitmap.BitmapTransformation;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
@@ -34,11 +41,12 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView;
 import com.davemorrissey.labs.subscaleview.decoder.SkiaPooledImageRegionDecoder;
 import com.particlesdevs.photoncamera.gallery.compare.SSIVListener;
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.gallery.helper.GalleryExecutors;
+import com.particlesdevs.photoncamera.gallery.helper.P3TiledRegionDecoder;
 import com.particlesdevs.photoncamera.gallery.helper.UltraHdrGalleryUtil;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.views.CustomSSIV;
-
-import org.apache.commons.io.FileUtils;
+import com.particlesdevs.photoncamera.util.Log;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,8 +54,6 @@ import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
@@ -58,27 +64,48 @@ import java.util.concurrent.Future;
  *   - HDR tiles use hardware bitmaps on gainmap-capable devices.
  * This keeps baseline memory low on 4 GB devices and makes swipe seamless via ±1 tile warm-up.
  */
-public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
-    // C: single shared pool (2 threads) vs 2×2 pools before — saves ~2 thread stacks (~2 MB) baseline and caps concurrency.
-    private static final ExecutorService GALLERY_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "GalleryBg");
-        t.setPriority(Thread.NORM_PRIORITY - 1);
-        return t;
-    });
+public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+    private static final String TAG = "ImageAdapter";
+    public static final int VIEW_TYPE_IMAGE = 0;
+    public static final int VIEW_TYPE_VIDEO = 1;
+    public static final int VIEW_TYPE_ARCHIVE = 2;
+    // Header scans and preview/DNG decodes run on separate shared queues
+    // (GalleryExecutors) so a 64 KB scan for a neighbour cannot delay the
+    // decode of the page being shown.
 
     private final List<GalleryItem> galleryItemList;
     private final boolean[] hdrRequested;
     private final boolean[] hdrActive;
     private final boolean[] hdrAvailable;
     private final boolean[] hdrChecked;
+    /** Preview-decode result: the contents use a non-sRGB wide-gamut space. */
+    private final boolean[] wideGamut;
+    private P3StateListener p3StateListener;
     private final Map<Integer, Future<?>> pendingHdrTasks = new ConcurrentHashMap<>();
     private final Map<Integer, Future<?>> pendingHeaderTasks = new ConcurrentHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<Integer, CustomSSIV> activeViews = new ConcurrentHashMap<>();
+    // Video playback (single shared ExoPlayer attached to the selected page).
+    private final Map<Integer, VideoHolder> activeVideoHolders = new ConcurrentHashMap<>();
+    private ExoPlayer videoPlayer;
+    private int currentVideoPosition = RecyclerView.NO_POSITION;
+    private long currentVideoMediaId = Long.MIN_VALUE;
+    private VideoPlaybackListener videoPlaybackListener;
+
+    /** Notified when video playback starts/stops so chrome can follow it. */
+    public interface VideoPlaybackListener {
+        void onVideoPlayingChanged(int position, boolean playing);
+    }
+
+    public void setVideoPlaybackListener(VideoPlaybackListener listener) {
+        this.videoPlaybackListener = listener;
+    }
     // Application context used to decode previews independent of view attach state (fixes first-bind).
     private Context appContext;
     private RequestManager requests;
     private static final int PREVIEW_SIDE = 360;
+    /** Placeholder frame ceiling for video pages (the player takes over on play). */
+    private static final int VIDEO_THUMBNAIL_MAX_PX = 1280;
     private Point getViewportSize() {
         if (appContext != null) {
             try {
@@ -113,6 +140,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         this.hdrActive = new boolean[size];
         this.hdrAvailable = new boolean[size];
         this.hdrChecked = new boolean[size];
+        this.wideGamut = new boolean[size];
         setHasStableIds(true);
     }
 
@@ -125,14 +153,14 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     }
 
     private void prefetchHdrHeaders(Context context, int centerPos) {
-        if (!UltraHdrGalleryUtil.isDeviceHdrCapable(context)) return;
+        if (isVideoPosition(centerPos)) return;
         int start = Math.max(0, centerPos - 2);
         int end = Math.min(galleryItemList.size() - 1, centerPos + 2);
         for (int i = start; i <= end; i++) {
             if (galleryItemList.get(i).getFile().isZip()) continue;
             if (hdrChecked[i] || hdrRequested[i] || hdrAvailable[i]) continue;
             String ext = "";
-            try { ext = FileUtils.getExtension(galleryItemList.get(i).getFile().getDisplayName()); } catch (Exception ignored) {}
+            try { ext = galleryItemList.get(i).getFile().getExtension(); } catch (Exception ignored) {}
             if ("dng".equalsIgnoreCase(ext)) {
                 hdrChecked[i] = true;
                 continue;
@@ -141,12 +169,24 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
             Future<?> existing = pendingHeaderTasks.get(pos);
             if (existing != null && !existing.isDone()) continue;
             Uri uri = galleryItemList.get(pos).getFile().getFileUri();
-            Future<?> f = GALLERY_EXECUTOR.submit(() -> {
-                boolean candidate = UltraHdrGalleryUtil.isUltraHdrImage(appContext, uri);
+            Future<?> f = GalleryExecutors.headers().submit(() -> {
+                UltraHdrGalleryUtil.HeaderState state = UltraHdrGalleryUtil.scanHeader(
+                        context.getApplicationContext(), uri);
                 Runnable update = () -> {
                     pendingHeaderTasks.remove(pos);
                     hdrChecked[pos] = true;
-                    hdrAvailable[pos] = candidate;
+                    hdrAvailable[pos] = state.ultraHdr;
+                    if (state.wideGamut != wideGamut[pos]) {
+                        wideGamut[pos] = state.wideGamut;
+                        CustomSSIV bound = activeViews.get(pos);
+                        if (bound != null && bound.getTag() instanceof Integer
+                                && (Integer) bound.getTag() == pos) {
+                            applyDecoder(bound, pos, hdrActive[pos]);
+                            bound.setImage(ImageSource.uri(galleryItemList.get(pos).getFile().getFileUri()));
+                        }
+                        P3StateListener listener = p3StateListener;
+                        if (listener != null) listener.onP3StateChanged(pos, state.wideGamut);
+                    }
                 };
                 main.post(update);
             });
@@ -158,19 +198,30 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     public long getItemId(int position) {
         if (position < 0 || position >= galleryItemList.size()) return RecyclerView.NO_ID;
         GalleryItem item = galleryItemList.get(position);
-        if (item.getFile() != null) return item.getFile().getId();
+        // Image and video MediaStore id spaces can collide: fold the content
+        // URI (images vs videos table) into the stable id.
+        if (item.getFile() != null && item.getFile().getFileUri() != null) {
+            return (((long) item.getFile().getFileUri().hashCode()) << 32)
+                    | (item.getFile().getId() & 0xffffffffL);
+        }
         return position;
     }
 
     public void setSsivListener(SSIVListener ssivListener) { this.ssivListener = ssivListener; }
     public void setImageEventListener(SubsamplingScaleImageView.OnImageEventListener l) { this.imageEventListener = l; }
     public void setHdrStateListener(HdrStateListener l) { this.hdrStateListener = l; }
+    public void setP3StateListener(P3StateListener l) { this.p3StateListener = l; }
     public void setImageViewClickListener(ImageViewClickListener l) { this.imageViewClickListener = l; }
 
     @NonNull
     @Override
-    public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        if (viewType == 1) {
+    public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        if (viewType == VIEW_TYPE_VIDEO) {
+            View view = LayoutInflater.from(parent.getContext())
+                    .inflate(R.layout.item_gallery_video_page, parent, false);
+            return new VideoHolder(view);
+        }
+        if (viewType == VIEW_TYPE_ARCHIVE) {
             View page = LayoutInflater.from(parent.getContext()).inflate(R.layout.gallery_archive_page, parent, false);
             TextView archive = page.findViewById(R.id.archive_description);
             Drawable icon = AppCompatResources.getDrawable(parent.getContext(), R.drawable.ic_photo_library);
@@ -190,19 +241,24 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     }
 
     @Override
-    public void onBindViewHolder(@NonNull Holder holder, int position) {
+    public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+        if (holder instanceof VideoHolder) {
+            bindVideoHolder((VideoHolder) holder, position);
+            return;
+        }
+        Holder imageHolder = (Holder) holder;
         GalleryItem item = galleryItemList.get(position);
         if (item.getFile().isZip()) {
-            TextView archive = holder.itemView.findViewById(R.id.archive_description);
+            TextView archive = imageHolder.itemView.findViewById(R.id.archive_description);
             archive.setText(archive.getContext().getString(R.string.burst_archive_placeholder,
                     item.getFile().getDisplayName(), android.text.format.Formatter.formatFileSize(archive.getContext(), item.getFile().getSize())));
-            holder.itemView.setOnClickListener(view -> {
+            imageHolder.itemView.setOnClickListener(view -> {
                 if (imageViewClickListener != null) imageViewClickListener.onImageViewClicked(view);
             });
             return;
         }
-        CustomSSIV ssiv = holder.ssiv;
-        clearRawTarget(holder);
+        CustomSSIV ssiv = imageHolder.ssiv;
+        clearRawTarget(imageHolder);
         ssiv.recycleIfNeeded();
         ssiv.setTag(position);
         if (imageViewClickListener != null) ssiv.setOnClickListener(imageViewClickListener::onImageViewClicked);
@@ -224,16 +280,16 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         });
         if ("RAW".equals(item.getMediaTypeTag())) {
             ssiv.setOrientation(SubsamplingScaleImageView.ORIENTATION_0);
-            holder.rawTarget = new CustomTarget<Bitmap>() {
+            imageHolder.rawTarget = new CustomTarget<Bitmap>() {
                 @Override public void onResourceReady(@NonNull Bitmap bitmap, Transition<? super Bitmap> transition) {
-                    if (holder.rawTarget == this) ssiv.setImage(ImageSource.cachedBitmap(bitmap));
+                    if (imageHolder.rawTarget == this) ssiv.setImage(ImageSource.cachedBitmap(bitmap));
                 }
 
                 @Override public void onLoadCleared(@Nullable Drawable placeholder) {
                     ssiv.recycleIfNeeded();
                 }
             };
-            rawRequest(item).into(holder.rawTarget);
+            rawRequest(item).into(imageHolder.rawTarget);
             return;
         }
         // JPEG: restore EXIF orientation (DNG branch set ORIENTATION_0)
@@ -244,26 +300,52 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     }
 
     @Override
-    public void onViewAttachedToWindow(@NonNull Holder holder) {
+    public void onViewAttachedToWindow(@NonNull RecyclerView.ViewHolder holder) {
         super.onViewAttachedToWindow(holder);
-        // Archive pages have no image view to register or prepare for HDR.
-        if (holder.ssiv == null) return;
-        int pos = holder.getBindingAdapterPosition();
-        if (pos != RecyclerView.NO_POSITION) {
-            activeViews.put(pos, holder.ssiv);
-            prefetchHdrHeaders(holder.itemView.getContext(), pos);
+        if (holder instanceof VideoHolder) {
+            VideoHolder vh = (VideoHolder) holder;
+            int pos = vh.getBindingAdapterPosition();
+            if (pos == RecyclerView.NO_POSITION && vh.itemView.getTag() instanceof Integer) {
+                pos = (Integer) vh.itemView.getTag();
+            }
+            if (pos != RecyclerView.NO_POSITION) {
+                activeVideoHolders.put(pos, vh);
+                if (pos == currentVideoPosition) attachPlayerToHolder(vh);
+            }
+            return;
         }
-        Object tag = holder.ssiv.getTag();
-        if (tag instanceof Integer) activeViews.put((Integer) tag, holder.ssiv);
+        Holder imageHolder = (Holder) holder;
+        // Archive pages have no image view to register or prepare for HDR.
+        if (imageHolder.ssiv == null) return;
+        int pos = imageHolder.getBindingAdapterPosition();
+        if (pos != RecyclerView.NO_POSITION) {
+            activeViews.put(pos, imageHolder.ssiv);
+            prefetchHdrHeaders(imageHolder.itemView.getContext(), pos);
+        }
+        Object tag = imageHolder.ssiv.getTag();
+        if (tag instanceof Integer) activeViews.put((Integer) tag, imageHolder.ssiv);
     }
 
     @Override
-    public void onViewDetachedFromWindow(@NonNull Holder holder) {
+    public void onViewDetachedFromWindow(@NonNull RecyclerView.ViewHolder holder) {
         super.onViewDetachedFromWindow(holder);
-        if (holder.ssiv == null) return;
-        Object tag = holder.ssiv.getTag();
+        if (holder instanceof VideoHolder) {
+            VideoHolder vh = (VideoHolder) holder;
+            if (vh.playerView != null && vh.playerView.getPlayer() != null) {
+                vh.playerView.setPlayer(null);
+            }
+            activeVideoHolders.values().remove(vh);
+            Object vtag = vh.itemView.getTag();
+            if (vtag instanceof Integer) activeVideoHolders.remove((Integer) vtag);
+            int vpos = vh.getBindingAdapterPosition();
+            if (vpos != RecyclerView.NO_POSITION) activeVideoHolders.remove(vpos);
+            return;
+        }
+        Holder imageHolder = (Holder) holder;
+        if (imageHolder.ssiv == null) return;
+        Object tag = imageHolder.ssiv.getTag();
         if (tag instanceof Integer) activeViews.remove((Integer) tag);
-        int pos = holder.getBindingAdapterPosition();
+        int pos = imageHolder.getBindingAdapterPosition();
         if (pos != RecyclerView.NO_POSITION) activeViews.remove(pos);
     }
 
@@ -290,7 +372,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         prefetchHdrHeaders(appContext, centerPos);
         for (int i = Math.max(0, centerPos - 2); i <= Math.min(galleryItemList.size() - 1, centerPos + 2); i++) {
             GalleryItem item = galleryItemList.get(i);
-            if (item.getFile().isZip()) continue;
+            if (item.getFile().isZip() || isVideoPosition(i)) continue;
             if (activeViews.containsKey(i)) continue;
             previewRequest(item).preload(PREVIEW_SIDE, PREVIEW_SIDE);
             if ("RAW".equals(item.getMediaTypeTag()) && Math.abs(centerPos - i) <= 1) {
@@ -345,14 +427,25 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     }
 
     @Override
-    public void onViewRecycled(@NonNull Holder holder) {
+    public void onViewRecycled(@NonNull RecyclerView.ViewHolder holder) {
         super.onViewRecycled(holder);
-        CustomSSIV ssiv = holder.ssiv;
+        if (holder instanceof VideoHolder) {
+            VideoHolder vh = (VideoHolder) holder;
+            if (vh.playerView != null && vh.playerView.getPlayer() != null) {
+                vh.playerView.setPlayer(null);
+            }
+            activeVideoHolders.values().remove(vh);
+            Object vtag = vh.itemView.getTag();
+            if (vtag instanceof Integer) activeVideoHolders.remove((Integer) vtag);
+            return;
+        }
+        Holder imageHolder = (Holder) holder;
+        CustomSSIV ssiv = imageHolder.ssiv;
         if (ssiv == null) {
             holder.itemView.setOnClickListener(null);
             return;
         }
-        clearRawTarget(holder);
+        clearRawTarget(imageHolder);
         requests.clear(ssiv);
         Object tag = ssiv.getTag();
         if (tag instanceof Integer) {
@@ -376,24 +469,30 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
 
     @Override
     public int getItemViewType(int position) {
-        return galleryItemList.get(position).getFile().isZip() ? 1 : 0;
+        if (isVideoPosition(position)) return VIEW_TYPE_VIDEO;
+        return galleryItemList.get(position).getFile().isZip() ? VIEW_TYPE_ARCHIVE : VIEW_TYPE_IMAGE;
+    }
+
+    public boolean isVideoPosition(int position) {
+        return inBounds(position) && galleryItemList.get(position).isVideo();
     }
 
     public boolean isHdrActive(int position) { return inBounds(position) && hdrActive[position]; }
     public boolean isHdrAvailable(int position) { return inBounds(position) && hdrAvailable[position]; }
+    public boolean isWideGamut(int position) { return inBounds(position) && wideGamut[position]; }
 
     /**
      * Enable HDR for the position. Tiling keeps sWidth = native for both HDR and SDR, so we only
      * swap to the hardware (gainmap) decoder and set the window color mode. No full-page decode.
      */
     public void loadHdrForPosition(CustomSSIV scaleImageView, int position) {
-        if (scaleImageView == null || !inBounds(position)) return;
+        if (scaleImageView == null || !inBounds(position) || isVideoPosition(position)) return;
         if (galleryItemList.get(position).getFile().isZip()) return;
         if (hdrRequested[position] || hdrActive[position]) return;
         Context ctx = scaleImageView.getContext();
         if (!UltraHdrGalleryUtil.isDeviceHdrCapable(ctx)) return;
         String ext = "";
-        try { ext = FileUtils.getExtension(galleryItemList.get(position).getFile().getDisplayName()); } catch (Exception ignored) {}
+        try { ext = galleryItemList.get(position).getFile().getExtension(); } catch (Exception ignored) {}
         if ("dng".equalsIgnoreCase(ext)) return;
         hdrRequested[position] = true;
         if (hdrChecked[position] && hdrAvailable[position]) {
@@ -406,7 +505,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
             return;
         }
         Uri uri = galleryItemList.get(position).getFile().getFileUri();
-        Future<?> f = GALLERY_EXECUTOR.submit(() -> {
+        Future<?> f = GalleryExecutors.headers().submit(() -> {
             boolean candidate = UltraHdrGalleryUtil.isUltraHdrImage(appContext, uri);
             scaleImageView.post(() -> {
                 if (!inBounds(position) || !hdrRequested[position] || !Integer.valueOf(position).equals(scaleImageView.getTag())) return;
@@ -428,10 +527,22 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     }
 
     private void loadTiledImage(CustomSSIV view, int position, boolean hdr) {
-        // SSIV maps EXIF rotation onto stored pixel coordinates for every tile.
-        Bitmap.Config config = hdr ? Bitmap.Config.HARDWARE : Bitmap.Config.ARGB_8888;
-        view.setRegionDecoderFactory(() -> new SkiaPooledImageRegionDecoder(config));
+        applyDecoder(view, position, hdr);
         view.setImage(ImageSource.uri(galleryItemList.get(position).getFile().getFileUri()));
+    }
+
+    /**
+     * Chooses the region decoder for a page. Wide-gamut and HDR sources need
+     * ImageDecoder's per-tile color-space preservation; ordinary SDR keeps
+     * the faster Skia/BitmapRegionDecoder path.
+     */
+    private void applyDecoder(CustomSSIV view, int position, boolean hdr) {
+        if (!inBounds(position)) return;
+        if (wideGamut[position] || hdr) {
+            view.setRegionDecoderFactory(() -> new P3TiledRegionDecoder(hdr));
+        } else {
+            view.setRegionDecoderClass(SkiaPooledImageRegionDecoder.class);
+        }
     }
 
     private void activateHdr(CustomSSIV scaleImageView, int position) {
@@ -484,9 +595,218 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         public CustomSSIV getSsiv() { return ssiv; }
     }
 
+    public static class VideoHolder extends RecyclerView.ViewHolder {
+        public final PlayerView playerView;
+        public final android.widget.ImageView thumbnail;
+        public final android.widget.ImageView playButton;
+        VideoHolder(View itemView) {
+            super(itemView);
+            this.playerView = itemView.findViewById(R.id.video_player_view);
+            this.thumbnail = itemView.findViewById(R.id.video_thumbnail);
+            this.playButton = itemView.findViewById(R.id.video_play_button);
+        }
+    }
+
+    /**
+     * Binds a video page: shows a Glide frame thumbnail under the player and
+     * attaches the shared player if this page is the selected one.
+     */
+    private void bindVideoHolder(VideoHolder holder, int position) {
+        holder.itemView.setTag(position);
+        if (holder.playerView != null) {
+            holder.playerView.setPlayer(null);
+            if (position == currentVideoPosition) attachPlayerToHolder(holder);
+        }
+        if (holder.playButton != null) {
+            holder.playButton.setVisibility(isVideoPlaying(position) ? View.GONE : View.VISIBLE);
+            holder.playButton.setOnClickListener(v -> toggleVideoPlayback(position));
+        }
+        if (holder.thumbnail != null && inBounds(position)) {
+            GalleryItem item = galleryItemList.get(position);
+            if (item.getFile() != null && item.getFile().getFileUri() != null) {
+                try {
+                    // The thumbnail only stands in until playback starts: cap it
+                    // at screen-ish size instead of decoding a full frame.
+                    int side = Math.min(VIDEO_THUMBNAIL_MAX_PX, getViewportSize().x);
+                    Glide.with(holder.thumbnail)
+                            .asBitmap()
+                            .load(item.getFile().getFileUri())
+                            .apply(new RequestOptions()
+                                    .override(side, side)
+                                    .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
+                                    .signature(new ObjectKey(item.getFile().getDisplayName()
+                                            + item.getFile().getLastModified())))
+                            .into(holder.thumbnail);
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private ExoPlayer ensureVideoPlayer(Context context) {
+        if (videoPlayer == null) {
+            videoPlayer = new ExoPlayer.Builder(context.getApplicationContext()).build();
+            videoPlayer.addListener(new Player.Listener() {
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    Log.w(TAG, "video playback error", error);
+                }
+
+                @Override
+                public void onIsPlayingChanged(boolean isPlaying) {
+                    updatePlayOverlay(currentVideoPosition);
+                    if (videoPlaybackListener != null) {
+                        videoPlaybackListener.onVideoPlayingChanged(currentVideoPosition, isPlaying);
+                    }
+                }
+
+                @Override
+                public void onPlaybackStateChanged(int playbackState) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        updatePlayOverlay(currentVideoPosition);
+                        if (videoPlaybackListener != null) {
+                            videoPlaybackListener.onVideoPlayingChanged(currentVideoPosition, false);
+                        }
+                    }
+                }
+            });
+        }
+        return videoPlayer;
+    }
+
+    private void updatePlayOverlay(int position) {
+        VideoHolder holder = activeVideoHolders.get(position);
+        if (holder == null || holder.playButton == null) return;
+        holder.playButton.setVisibility(isVideoPlaying(position) ? View.GONE : View.VISIBLE);
+    }
+
+    /** Bottom inset for the player controller so it clears the gallery chrome. */
+    private int pendingControllerInset;
+    public void setVideoControllerBottomInset(int position, int bottomInsetPx) {
+        pendingControllerInset = bottomInsetPx;
+        VideoHolder holder = activeVideoHolders.get(position);
+        if (holder == null || holder.playerView == null) return;
+        View controller = holder.playerView.findViewById(androidx.media3.ui.R.id.exo_controller);
+        if (controller != null) {
+            controller.setPadding(controller.getPaddingLeft(), controller.getPaddingTop(),
+                    controller.getPaddingRight(), bottomInsetPx);
+        }
+    }
+
+    private void attachPlayerToHolder(VideoHolder holder) {
+        if (holder == null || holder.playerView == null || videoPlayer == null) return;
+        if (holder.playerView.getPlayer() != videoPlayer) {
+            holder.playerView.setPlayer(videoPlayer);
+        }
+        View controller = holder.playerView.findViewById(androidx.media3.ui.R.id.exo_controller);
+        if (controller != null) {
+            controller.setPadding(controller.getPaddingLeft(), controller.getPaddingTop(),
+                    controller.getPaddingRight(), pendingControllerInset);
+        }
+    }
+
+    /**
+     * Prepares the video at {@code position} without playing (no-op for
+     * images). The shared player is re-pointed at the new media and attached
+     * to the holder when it is bound/attached; the user starts playback via
+     * the play overlay or the controller.
+     */
+    public void prepareVideoAt(int position) {
+        if (!isVideoPosition(position)) return;
+        Context context = appContext;
+        if (context == null) {
+            for (VideoHolder vh : activeVideoHolders.values()) {
+                if (vh != null && vh.itemView.getContext() != null) {
+                    context = vh.itemView.getContext().getApplicationContext();
+                    break;
+                }
+            }
+        }
+        if (context == null) return;
+        GalleryItem item = galleryItemList.get(position);
+        if (item.getFile() == null || item.getFile().getFileUri() == null) return;
+        ExoPlayer player = ensureVideoPlayer(context);
+        long mediaId = item.getFile().getId();
+        if (currentVideoPosition != position || currentVideoMediaId != mediaId) {
+            player.setMediaItem(MediaItem.fromUri(item.getFile().getFileUri()));
+            player.prepare();
+            currentVideoPosition = position;
+            currentVideoMediaId = mediaId;
+        }
+        VideoHolder holder = activeVideoHolders.get(position);
+        if (holder != null) attachPlayerToHolder(holder);
+        player.setPlayWhenReady(false);
+        updatePlayOverlay(position);
+    }
+
+    /** Toggles playback of the video at {@code position} (play overlay/controller). */
+    public void toggleVideoPlayback(int position) {
+        if (!isVideoPosition(position)) return;
+        if (videoPlayer == null || currentVideoPosition != position) {
+            prepareVideoAt(position);
+        }
+        if (videoPlayer.isPlaying()) {
+            videoPlayer.pause();
+        } else {
+            if (videoPlayer.getPlaybackState() == Player.STATE_ENDED) {
+                videoPlayer.seekTo(0);
+            }
+            VideoHolder holder = activeVideoHolders.get(position);
+            if (holder != null) attachPlayerToHolder(holder);
+            videoPlayer.setPlayWhenReady(true);
+            videoPlayer.play();
+        }
+        updatePlayOverlay(position);
+    }
+
+    /** Pauses video playback, keeping the player for the next selection. */
+    public void pauseVideo() {
+        if (videoPlayer != null) {
+            try {
+                videoPlayer.pause();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    /** Detaches the player from any holder and stops playback on page change. */
+    public void stopVideo() {
+        currentVideoPosition = RecyclerView.NO_POSITION;
+        if (videoPlayer != null) {
+            try {
+                videoPlayer.stop();
+                videoPlayer.clearMediaItems();
+            } catch (Exception ignored) {}
+            currentVideoMediaId = Long.MIN_VALUE;
+        }
+        for (VideoHolder vh : activeVideoHolders.values()) {
+            if (vh == null) continue;
+            if (vh.playerView != null) vh.playerView.setPlayer(null);
+            if (vh.playButton != null) vh.playButton.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Releases the shared video player. Call from fragment onDestroyView. */
+    public void releaseVideoPlayer() {
+        stopVideo();
+        if (videoPlayer != null) {
+            try {
+                videoPlayer.release();
+            } catch (Exception ignored) {}
+            videoPlayer = null;
+        }
+        activeVideoHolders.clear();
+    }
+
+    public boolean isVideoPlaying(int position) {
+        return videoPlayer != null && currentVideoPosition == position && videoPlayer.isPlaying();
+    }
+
     public interface ImageViewClickListener { void onImageViewClicked(android.view.View v); }
     public interface HdrStateListener {
         void onHdrStateChanged(int position, boolean isHdr);
         void onHdrAvailabilityChanged(int position, boolean isUltraHdr);
+    }
+
+    public interface P3StateListener {
+        void onP3StateChanged(int position, boolean wideGamut);
     }
 }
