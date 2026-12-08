@@ -1,19 +1,22 @@
 #ifndef PHOTON_ESD4D_PIPELINE_SETTINGS
 #define PHOTON_ESD4D_PIPELINE_SETTINGS
 
+#include "Esd4dFeatures.hpp"
 #include "framework/tuning/Annotations.hpp"
 
 namespace photon::esd4d {
 
 enum class AlignerSelect {
     halide TUNABLE_LABEL("Halide CPU neon"),
+#if ESD4D_FLOWNET
     flownet TUNABLE_LABEL("FlowNet optical flow"),
+#endif
     off TUNABLE_LABEL("Off"),
 };
 
 struct Esd4dPipelineSettings {
     TUNABLE_OPTION("Alignment", "Aligner",
-            "Choose Halide CPU alignment, FlowNet optical flow, or disable local alignment")
+            "Choose the local alignment method or turn it off")
     AlignerSelect alignerSelect = AlignerSelect::halide;
 
     TUNABLE_OPTION("Alignment", "Gyroscope prealignment",

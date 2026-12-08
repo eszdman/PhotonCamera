@@ -15,8 +15,10 @@ class NormalizeFrames final : public BurstNode {
 };
 
 Geometry validateInputs(const BurstOptions& options, const std::vector<BurstFrame>& frames) {
+#if ESD4D_FLOWNET
     if (options.tunables.alignerSelect == AlignerSelect::flownet && !options.tunables.gyroOnly && !options.motion)
         throw std::invalid_argument("FlowNet alignment requires a motion provider");
+#endif
     const auto& sensor = options.sensor;
     const auto geometry = geometryFor(sensor);
     if (frames.empty() || !std::isfinite(sensor.white) || !std::isfinite(options.sensorNoise.s) ||

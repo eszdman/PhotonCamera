@@ -81,7 +81,7 @@ public class TunableListPreference extends ListPreference {
         // This allows default changes in @Tunable annotations to take effect.
         // Value will only be persisted when user actually changes it.
         String value = getSafePersistedValue();
-        setValue(value);
+        setValue(findIndexOfValue(value) >= 0 ? value : mDefaultValue);
         Log.d(TAG, "onSetInitialValue - set value: " + value + " (default: " + mDefaultValue + ")");
     }
 

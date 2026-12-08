@@ -11,6 +11,7 @@ gradle.beforeProject { p ->
                 dsl.testBuildType = 'release'
                 def release = dsl.buildTypes.getByName('release')
                 release.applicationIdSuffix = '.postreadybench'
+                release.signingConfig = dsl.signingConfigs.getByName('debug')
                 release.proguardFiles(p.rootProject.file('tools/burst-replay/post-replay-release.pro'))
                 release.testProguardFiles(p.rootProject.file('tools/burst-replay/post-replay-test.pro'))
                 def testDir = p.layout.buildDirectory.dir('generated/source/postReplayTest')

@@ -76,6 +76,7 @@ foreach(node IN LISTS node_sources)
     endif()
 endforeach()
 set(generated_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(CONFIGURE OUTPUT "${generated_dir}/Esd4dFeatures.hpp" CONTENT "#pragma once\n#cmakedefine01 ESD4D_FLOWNET\n")
 file(GENERATE OUTPUT "${generated_dir}/BurstNodeCatalog.inc" CONTENT "${node_factories}")
 file(CONFIGURE OUTPUT "${generated_dir}/Esd4dNodes.hpp" CONTENT "${node_declarations}" @ONLY)
 execute_process(COMMAND "${ESD4D_PYTHON}" "${tuning_dir}/generate.py" "${tunables_header}"

@@ -64,6 +64,7 @@ find_program(PYTHON3_EXECUTABLE python3)
 # arm64-v8a: ncnn built with Vulkan → GPU inference, glslang .a linked.
 # armeabi-v7a: ncnn built without Vulkan → CPU-only, no glslang needed.
 # ---------------------------------------------------------------------------
+option(ESD4D_FLOWNET "Include the FlowNet aligner" ON)
 set(NCNN_ABI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ncnn/${ANDROID_ABI}")
 set(NCNN_INC_DIR "${NCNN_ABI_DIR}/include/ncnn")
 set(NCNN_LIB_DIR "${NCNN_ABI_DIR}/lib")
@@ -81,12 +82,6 @@ if(EXISTS "${NCNN_LIB_DIR}/libncnn.a")
 
     if(EXISTS "${NCNN_LIB_DIR}/libSPIRV.a")
         set(NCNN_VULKAN ON)
-        # Vulkan layer sources — only compiled when glslang is present
-        set(VULKAN_LAYER_SRCS
-            "${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/vulkan/flownetupsample_vulkan.cpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/vulkan/flownetcorrlookup_vulkan.cpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/vulkan/flownetcorrfused_vulkan.cpp"
-        )
         set(VULKAN_LIBS
             "${NCNN_LIB_DIR}/libglslang.a"
             "${NCNN_LIB_DIR}/libMachineIndependent.a"
@@ -94,6 +89,14 @@ if(EXISTS "${NCNN_LIB_DIR}/libncnn.a")
             "${NCNN_LIB_DIR}/libglslang-default-resource-limits.a"
             "${NCNN_LIB_DIR}/libOSDependent.a"
             "${NCNN_LIB_DIR}/libSPIRV.a"
+        )
+    endif()
+    if(NCNN_VULKAN AND ESD4D_FLOWNET)
+        # Vulkan layer sources — only compiled when glslang is present
+        set(VULKAN_LAYER_SRCS
+            "${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/vulkan/flownetupsample_vulkan.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/vulkan/flownetcorrlookup_vulkan.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/flownet/layer/vulkan/flownetcorrfused_vulkan.cpp"
         )
         # Generate shader headers (only needed for Vulkan path)
         foreach(shader flownetcorrfused flownetcorrlookup flownetupsample)
@@ -156,12 +159,14 @@ else()
         "extern \"C\" {\n"
         "JNIEXPORT jboolean JNICALL\n"
         "Java_com_particlesdevs_photoncamera_processing_ml_NcnnMl_nativeEnsureInit(JNIEnv*, jclass) { return JNI_TRUE; }\n"
+        "#ifdef ESD4D_HAS_FLOWNET\n"
         "JNIEXPORT jlong JNICALL\n"
         "Java_com_particlesdevs_photoncamera_processing_ml_FlowNetNcnnProcessor_nativeCreate(JNIEnv*, jclass, jobject, jstring) { return 0; }\n"
         "JNIEXPORT jboolean JNICALL\n"
         "Java_com_particlesdevs_photoncamera_processing_ml_FlowNetNcnnProcessor_nativeRun(JNIEnv*, jclass, jlong, jobject, jobject, jint, jint, jobject) { return JNI_FALSE; }\n"
         "JNIEXPORT void JNICALL\n"
         "Java_com_particlesdevs_photoncamera_processing_ml_FlowNetNcnnProcessor_nativeDestroy(JNIEnv*, jclass, jlong) {}\n"
+        "#endif\n"
         "JNIEXPORT jlong JNICALL\n"
         "Java_com_particlesdevs_photoncamera_processing_ml_KernelNetNcnnProcessor_nativeCreate(JNIEnv*, jclass, jobject, jstring) { return 0; }\n"
         "JNIEXPORT jboolean JNICALL\n"
@@ -305,7 +310,6 @@ if (${ANDROID_ABI} STREQUAL "arm64-v8a"
             dl)
 endif()
 
-set(ESD4D_FLOWNET ON)
 add_subdirectory(esd4d)
 # Keep exceptions enabled in the JNI wrappers. All captures use native post rendering.
 add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)

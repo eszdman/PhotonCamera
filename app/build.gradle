@@ -2,23 +2,38 @@ apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 //apply plugin: "io.github.wurensen.android-aspectjx"
 Properties versionProps = new Properties()
+def localSigning = new Properties()
+def localPropertiesFile = rootProject.file('local.properties')
+if (localPropertiesFile.isFile()) {
+    localPropertiesFile.withInputStream { localSigning.load(it) }
+}
 def optimizePostSpirv = providers.gradleProperty("photonOptimizePostSpirv").getOrElse("false").toBoolean()
 def mcrawDir = file('src/main/cpp/mediacinemaraw')
 def hasMcrawSources = ['mcraw_jni.cpp', 'src/Encoder.cpp', 'src/ContainerWriter.cpp',
                        'include/MediaCinemaRAW/Encoder.h', 'include/MediaCinemaRAW/ContainerWriter.h']
         .every { new File(mcrawDir, it).isFile() }
 android {
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     // Package the GLSL shared with Vulkan at its original GLES asset paths.
     sourceSets.main.assets.srcDir("src/main/cpp/shaders/shared")
+    sourceSets.debug.java.srcDir("src/full/java")
+    sourceSets.release.java.srcDir("src/full/java")
 
     signingConfigs {
-        debug {
-            storeFile file('../key/PcamLeak.jks')
-            storePassword 'photoncamera'
-            keyPassword 'photoncamera'
-            keyAlias 'key0'
+        if (localSigning.getProperty('key.dir')) {
+            localRelease {
+                storeFile rootProject.file(localSigning.getProperty('key.dir'))
+                storePassword localSigning.getProperty('key.store.password')
+                keyAlias localSigning.getProperty('key.alias')
+                keyPassword localSigning.getProperty('key.alias.password')
+            }
         }
     }
+
     def versionPropsFile = file('version.properties')
     def versionBuild
 
@@ -54,7 +69,7 @@ android {
             }
         }
         compileSdk 36
-        applicationId 'com.particlesdevs.photoncamera'
+        applicationId 'com.particlesdevs.photoncamera.app'
         minSdkVersion 26
         targetSdkVersion 36
         versionCode versionBuild
@@ -71,7 +86,7 @@ android {
     gradle.taskGraph.whenReady { taskGraph ->
         if (taskGraph.hasTask(assembleDebug)) {
             autoIncrementBuildNumber()
-        } else if (taskGraph.hasTask(assembleRelease)) {
+        } else if (taskGraph.hasTask(assembleRelease) || taskGraph.hasTask(assembleLite)) {
             autoIncrementBuildNumber()
         }
     }
@@ -83,7 +98,13 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             jniDebuggable = false
             zipAlignEnabled = true
-            signingConfig signingConfigs.debug
+            // CI signs the unsigned APKs separately with GitHub Actions secrets.
+            signingConfig signingConfigs.findByName('localRelease')
+        }
+        lite {
+            initWith release
+            matchingFallbacks = ['release']
+            externalNativeBuild.cmake.arguments '-DESD4D_FLOWNET=OFF'
         }
         debug {
             minifyEnabled false
@@ -119,6 +140,14 @@ android {
     }
 }
 
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    if (variant.buildType in ["release", "lite"]) {
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+    if (variant.buildType == "lite") {
+        variant.androidResources.ignoreAssetsPatterns.addAll("flownet_flat.ncnn.bin", "flownet_flat.ncnn.param")
+    }
+}
 
 
 

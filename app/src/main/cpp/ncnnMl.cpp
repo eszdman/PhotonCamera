@@ -39,7 +39,9 @@
 #include "esd4d/KernelTile.hpp"
 
 // FlowNet custom layer registration (picks Vulkan or CPU creators based on NCNN_VULKAN)
+#ifdef ESD4D_HAS_FLOWNET
 #include "flownet_register.h"
+#endif
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -94,6 +96,7 @@ Java_com_particlesdevs_photoncamera_processing_ml_NcnnMl_nativeEnsureInit(
 // FlowNet-v2 (fixed 768×432 input)
 // ===========================================================================
 
+#ifdef ESD4D_HAS_FLOWNET
 struct FlowNetCtx {
     ncnn::Net net;
 };
@@ -245,6 +248,8 @@ Java_com_particlesdevs_photoncamera_processing_ml_FlowNetNcnnProcessor_nativeDes
     auto* ctx = reinterpret_cast<FlowNetCtx*>(handle);
     if (ctx != nullptr) delete ctx;
 }
+
+#endif // ESD4D_HAS_FLOWNET
 
 // ===========================================================================
 // KernelNet (dynamic input size; output at half res)

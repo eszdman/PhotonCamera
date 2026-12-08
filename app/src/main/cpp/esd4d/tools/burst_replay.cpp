@@ -42,11 +42,14 @@ int main(int argc, char** argv) try {
         options.tunables.alignerSelect = AlignerSelect::halide;
     else if (motion == "refineNet" || motion == "lk")
         options.tunables.refineNet = true;
+#if ESD4D_FLOWNET
     else if (motion == "flownet") {
         options.tunables.alignerSelect = AlignerSelect::flownet;
         if (!(manifest >> std::quoted(flowParams) >> std::quoted(flowWeights)))
             throw std::runtime_error("FlowNet needs parameter and weight file paths");
-    } else
+    }
+#endif
+    else
         throw std::runtime_error("Unknown or unavailable matcher: " + motion);
     bool fixedNoise = false;
     for (int i = 3; i < argc; ++i) {
@@ -61,16 +64,14 @@ int main(int argc, char** argv) try {
         else throw std::runtime_error("Invalid option: " + flag);
     }
     if (fixedNoise) options.tunables.enableAdaptiveNoise = false;
+#if ESD4D_FLOWNET
     if (options.tunables.alignerSelect == AlignerSelect::flownet && !options.tunables.gyroOnly) {
-#ifdef ESD4D_HAS_FLOWNET
         if (flowParams.empty() || flowWeights.empty())
             throw std::runtime_error("Selecting FlowNet requires model paths in the manifest");
         options.motion = photon::esd4d::makeFlowNetMotion(s, (directory / flowParams).string(),
                                                           (directory / flowWeights).string());
-#else
-        throw std::runtime_error("FlowNet is unavailable in this build");
-#endif
     }
+#endif
     std::vector<photon::esd4d::BurstFrame> frames;
     std::string path;
     while (manifest >> std::quoted(path)) {
