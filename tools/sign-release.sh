@@ -41,8 +41,9 @@ for apk in "$@"; do
         --ks "$release_keystore" --ks-key-alias "${ALIAS:-key0}" \
         --ks-pass env:KEY_STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$signed" "$apk"
     verification=$("$APKSIGNER" verify --verbose --print-certs "$signed")
-    fingerprint=$(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$verification")
-    if [[ $fingerprint != "$release_fingerprint" ]]; then
+    # Build Tools 36 labels the signer by number; 37 labels it by signature scheme.
+    fingerprint=$(awk -F ' certificate SHA-256 digest: ' 'NF == 2 && $1 ~ /Signer/ {print $2}' <<< "$verification" | sort -u)
+    if ! grep -Fxq 'Number of signers: 1' <<< "$verification" || [[ $fingerprint != "$release_fingerprint" ]]; then
         echo "Unexpected signing certificate for $apk. Use the PcamKey3 release key." >&2
         exit 1
     fi
