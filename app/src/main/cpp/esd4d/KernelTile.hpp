@@ -7,7 +7,7 @@
 #include <cstdint>
 
 namespace photon::esd4d {
-constexpr int kernelInferenceThreads = 2;
+constexpr int kernelInferenceThreads = 4;
 
 // One axis of a KernelNet input tile and the half-resolution output range it owns.
 struct KernelTile {
