@@ -47,7 +47,7 @@ std::uint32_t packPair(std::uint16_t left, std::uint16_t right) {
 // bands write disjoint output ranges with identical per-row math.
 template <class Fn>
 void parallelRowBands(int rows, Fn&& fn) {
-    constexpr int threads = 4;
+    const int threads = std::max(1, std::min(4, photon::normalizeRowThreads()));
     if (rows < 64) {
         fn(0, rows);
         return;

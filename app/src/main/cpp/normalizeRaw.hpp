@@ -5,6 +5,7 @@
 #pragma once
 #include "halfConvert.h"
 #include <cstddef>
+#include <algorithm>
 #include <thread>
 #include <vector>
 
@@ -35,11 +36,19 @@ inline uint16x8_t normalizeRaw8(uint16x8_t samples, float32x4_t black, float32x4
 }
 #endif
 
+// Per-thread row-band budget for the parallel loops below. Worker threads
+// that already run in parallel (alignment) set this to 1 so nested row
+// parallelism does not oversubscribe the cores.
+inline int& normalizeRowThreads() {
+    thread_local int threads = 4;
+    return threads;
+}
+
 // Runs fn(begin, end) over row bands of [0, rows) across threads; bands
 // write disjoint rows with identical per-row math (bit-identical results).
 template <class Fn>
 inline void parallelNormalizeBands(int rows, Fn&& fn) {
-    constexpr int threads = 4;
+    const int threads = std::max(1, std::min(4, normalizeRowThreads()));
     if (rows < 64) {
         fn(0, rows);
         return;

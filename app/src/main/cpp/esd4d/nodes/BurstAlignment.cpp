@@ -1,5 +1,6 @@
 #include "BurstPipeline.hpp"
 #include "Alignment.hpp"
+#include "normalizeRaw.hpp"
 #include <chrono>
 #include <utility>
 
@@ -49,6 +50,9 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
     auto sharedSlots = std::make_shared<std::vector<std::promise<Warp>>>(std::move(slots));
     for (size_t w = 0; w < workerCount; ++w) {
         workers_.emplace_back([this, &options, noise, sharedSlots]() {
+            // Workers already parallelize across frames; row-parallel decode
+            // inside each worker would oversubscribe the cores.
+            normalizeRowThreads() = 1;
             auto& slots = *sharedSlots;
             while (!stop_.load()) {
                 const size_t i = nextClaim_.fetch_add(1);
