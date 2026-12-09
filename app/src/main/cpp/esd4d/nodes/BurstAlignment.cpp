@@ -31,7 +31,7 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
     // worker pool: each worker decodes its claimed frame and estimates it.
     // refineNet's shared network object is not assumed reentrant, so that
     // configuration stays serial.
-    const size_t workerCount = options.tunables.refineNet ? 1 : 3;
+    const size_t workerCount = options.tunables.refineNet ? 1 : 4;
     auto sharedSlots = std::make_shared<std::vector<std::promise<Warp>>>(std::move(slots));
     for (size_t w = 0; w < workerCount; ++w) {
         workers_.emplace_back([this, &options, noise, sharedSlots]() {
