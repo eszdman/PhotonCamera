@@ -162,6 +162,7 @@ void MergeFrames::run(BurstState& state) {
         });
     auto queue = std::make_shared<MergeQueue>(state.context, geometry, std::exchange(state.reference.quads, {}),
                      state.result.kernelMap, mode, settings.mappedBayerInput, track, bool(options.inspectMerge));
+    alignment.attachQueue(queue.get(), state.reference.exposure);
     state.mark("referenceUpload");
     alignment.releaseReferenceForMerge();
     const float strength = std::exp2(options.mergeStrength);
@@ -172,7 +173,6 @@ void MergeFrames::run(BurstState& state) {
     while (auto matched = alignment.awaitNextFrame()) {
         state.mark("alignmentWait");
         const auto& frame = matched->frame;
-        queue->packBayer(options.sensor, frame.pixels, frame.format, state.reference.exposure, options.timings);
         auto& field = matched->warp;
         if (state.useHalide) {
             field.sampling = settings.halideMergeSampling;
@@ -222,6 +222,10 @@ void MergeFrames::run(BurstState& state) {
         state.mark("releaseFrame");
     }
     state.mark("alignmentWait");
+    if (auto* timings = options.timings) {
+        timings->add("packBayer", CaptureTimings::Duration(queue->packNanos()));
+        timings->add("reuseSlotWait", CaptureTimings::Duration(queue->acquireNanos()));
+    }
     state.result.normalizedBayer = queue->normalizedBayer(options.timings);
     state.mark("unpackOutput");
     if (track) {

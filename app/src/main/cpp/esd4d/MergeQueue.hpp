@@ -1,4 +1,6 @@
 #pragma once
+#include <mutex>
+#include <atomic>
 
 #include "esd4d/Merge.hpp"
 #include "Shader.hpp"
@@ -6,6 +8,8 @@
 #include "framework/kompute/GpuTimings.hpp"
 
 namespace photon::esd4d {
+
+struct BurstFrame;
 
 enum class CombineMode { robust, scheduled, coverage };
 inline CombineMode combineMode(bool robust, bool coverage) {
@@ -53,11 +57,21 @@ class MergeQueue {
     void submit(Recording&);
     void wait();
     std::vector<float> effectiveCounts();
+    // Packs one alternate into its merge slot's upload buffer. Called by
+    // alignment workers after estimating the frame (position = merge order
+    // index, so the slot is deterministic); waits the slot's previous GPU
+    // submission before overwriting the buffer.
+    void packAlternate(size_t position, const Sensor& sensor, const BurstFrame& frame,
+                       float referenceExposure);
+    int64_t packNanos() const { return packNanos_.load(); }
+    int64_t acquireNanos() const { return acquireNanos_.load(); }
+    bool mappedInput() const { return mappedBayerInput; }
     kp::TensorT<std::uint32_t>& readAccumulator(CaptureTimings* timings = nullptr);
     std::vector<std::uint16_t> normalizedBayer(CaptureTimings*);
 
   private:
     struct Slot {
+        std::mutex mutex;
         TensorPass warpPass, combinePass;
         QuadBuffer upload;
         FloatBuffer motion;
@@ -77,6 +91,8 @@ class MergeQueue {
     // Async initial uploads (reference accumulator + kernel map), awaited
     // lazily at the first beginFrame so the transfers overlap matching.
     std::shared_ptr<kp::Sequence> initialUpload_;
+    std::atomic<int64_t> packNanos_{0};
+    std::atomic<int64_t> acquireNanos_{0};
     std::uint32_t frames = 0;
     // The reference already contributes one long exposure.
     std::uint32_t longCount = 2, shortCount = 1;

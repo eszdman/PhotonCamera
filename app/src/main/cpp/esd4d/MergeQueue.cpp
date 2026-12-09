@@ -4,7 +4,9 @@
 
 #include "MergeQueue.hpp"
 #include "esd4d/Bayer.hpp"
+#include "esd4d/Burst.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 #include <thread>
@@ -118,6 +120,24 @@ void MergeQueue::packBayer(const Sensor& sensor, const std::vector<std::uint16_t
     if (timings) timings->mark(mappedBayerInput ? "acquireMappedBayerInput" : "acquireUploadStaging");
     packBayerInto(sensor, pixels, format, referenceExposure, input, accumulator.front()->size());
     if (timings) timings->mark("packBayer");
+}
+
+void MergeQueue::packAlternate(size_t position, const Sensor& sensor, const BurstFrame& frame,
+                               float referenceExposure) {
+    auto& slot = slots[position % slots.size()];
+    std::lock_guard lock(slot.mutex);
+    const auto waitStart = CaptureTimings::Clock::now();
+    slot.wait();
+    acquireNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        CaptureTimings::Clock::now() - waitStart).count();
+    if (!slot.upload)
+        slot.upload = std::static_pointer_cast<kp::TensorT<std::uint32_t>>(
+            gpu::pooledHostWords(gpu, accumulator.front()->size()));
+    const auto packStart = CaptureTimings::Clock::now();
+    packBayerInto(sensor, frame.pixels, frame.format, referenceExposure,
+                  slot.upload->data(), accumulator.front()->size());
+    packNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        CaptureTimings::Clock::now() - packStart).count();
 }
 
 void MergeQueue::uploadMotion(kp::Sequence& sequence, Slot& slot, const Warp& warp) {

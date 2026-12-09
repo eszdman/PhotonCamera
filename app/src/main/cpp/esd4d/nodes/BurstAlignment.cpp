@@ -1,5 +1,6 @@
 #include "BurstPipeline.hpp"
 #include "Alignment.hpp"
+#include "esd4d/MergeQueue.hpp"
 #include "normalizeRaw.hpp"
 #include <chrono>
 #include <utility>
@@ -75,6 +76,11 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
                     Warp warp = matcher_->estimate(frame, options, noise);
                     matchNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
                         CaptureTimings::Clock::now() - start).count();
+                    {
+                        std::unique_lock lock(queueMutex_);
+                        queueCv_.wait(lock, [&] { return queueReady_ || stop_.load(); });
+                        if (queueReady_) queue_->packAlternate(i, options.sensor, frame, referenceExposure_);
+                    }
                     slots[i].set_value(std::move(warp));
                     published = true;
                 } catch (...) {
@@ -93,9 +99,25 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
 #endif
 }
 
+void BurstAlignment::attachQueue(MergeQueue* queue, float referenceExposure) {
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+    {
+        std::lock_guard lock(queueMutex_);
+        queue_ = queue;
+        referenceExposure_ = referenceExposure;
+        queueReady_ = true;
+    }
+    queueCv_.notify_all();
+#else
+    (void)queue;
+    (void)referenceExposure;
+#endif
+}
+
 BurstAlignment::~BurstAlignment() {
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
     stop_.store(true);
+    queueCv_.notify_all();
     readyCv_.notify_all();
     if (builder_.joinable()) builder_.join();
     for (auto& worker : workers_) {

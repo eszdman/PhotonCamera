@@ -18,6 +18,7 @@ namespace photon::esd4d {
 
 struct BurstState;
 class PreciseAlignment;
+class MergeQueue;
 
 struct MatchedFrame {
     size_t index;
@@ -35,6 +36,10 @@ class BurstAlignment {
     BurstAlignment& operator=(const BurstAlignment&) = delete;
 
     void releaseReferenceForMerge();
+    // Hands workers the merge queue so they pack each frame into its slot
+    // right after estimating it (before publishing the warp). Called once
+    // by MergeFrames before the consume loop.
+    void attachQueue(MergeQueue* queue, float referenceExposure);
     // Returns the next frame in exposure order once the matcher has finished reading it.
     // The consumer owns its pixels and may release them after staging the GPU upload.
     std::optional<MatchedFrame> awaitNextFrame();
@@ -54,6 +59,11 @@ class BurstAlignment {
     bool matcherReady_ = false;
     std::exception_ptr buildError_;
     std::vector<std::thread> workers_;
+    MergeQueue* queue_ = nullptr;
+    float referenceExposure_ = 1;
+    std::mutex queueMutex_;
+    std::condition_variable queueCv_;
+    bool queueReady_ = false;
     std::atomic<size_t> nextClaim_{0};
     std::atomic<int64_t> decodeNanos_{0};
     std::atomic<int64_t> matchNanos_{0};
