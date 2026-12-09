@@ -32,7 +32,9 @@ MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQua
     const auto quads = width * height;
     // Coverage appends four FP16 weights to the aligned plane and tracks four
     // FP32 site totals alongside the original per-quad robust support.
-    accumulator[0] = gpu.tensorT(base);
+    // Uploads are staged async: host tensors are filled now, copies are
+    // recorded and submitted, and beginFrame awaits them before first use.
+    accumulator[0] = gpu.tensorT<std::uint32_t>(base.size(), kp::Memory::MemoryTypes::eStorage);
     accumulator[1] = gpu.tensorT<std::uint32_t>(base.size());
     aligned = gpu.tensorT<std::uint32_t>(base.size() * (coverage ? 2 : 1),
         readAligned ? kp::Memory::MemoryTypes::eDevice : kp::Memory::MemoryTypes::eStorage);
@@ -40,8 +42,23 @@ MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQua
         gpu.getDeviceProperties().deviceType == vk::PhysicalDeviceType::eIntegratedGpu
             ? kp::Memory::MemoryTypes::eHost : kp::Memory::MemoryTypes::eDevice;
     support = gpu.tensorT<float>(quads * (coverage ? 5 : trackDenoiseSupport ? 2 : 1), supportMemory);
-    kernelMap = gpu.tensorT(kernels);
-    gpu.sequence()->eval<kp::OpSyncDevice>(Objects{accumulator[0], kernelMap});
+    kernelMap = gpu.tensorT<std::uint32_t>(kernels.size(), kp::Memory::MemoryTypes::eStorage);
+    {
+        auto baseStaging = gpu.tensorT(base, kp::Memory::MemoryTypes::eHost);
+        auto kernelStaging = gpu.tensorT(kernels, kp::Memory::MemoryTypes::eHost);
+        initialUpload_ = gpu.sequence();
+        initialUpload_->record<kp::OpCopy>(Objects{baseStaging, accumulator[0]});
+        initialUpload_->record<kp::OpCopy>(Objects{kernelStaging, kernelMap});
+        initialUpload_->record<kp::OpMemoryBarrier>(
+            Objects{accumulator[0], kernelMap}, vk::AccessFlagBits::eTransferWrite,
+            vk::AccessFlagBits::eShaderRead, vk::PipelineStageFlagBits::eTransfer,
+            vk::PipelineStageFlagBits::eComputeShader);
+        initialUpload_->record<kp::OpMemoryBarrier>(
+            Objects{accumulator[0], kernelMap}, vk::AccessFlagBits::eTransferWrite,
+            vk::AccessFlagBits::eShaderWrite, vk::PipelineStageFlagBits::eTransfer,
+            vk::PipelineStageFlagBits::eComputeShader);
+        initialUpload_->evalAsync();
+    }
 }
 
 void MergeQueue::Slot::wait() {
@@ -138,6 +155,10 @@ MergeQueue::Recording MergeQueue::beginFrame(const Warp* warp, float noiseS, flo
         !std::isfinite(exposure) || exposure <= 0)
         throw std::invalid_argument("Invalid frame or noise/exposure parameters");
 
+    if (initialUpload_) {
+        initialUpload_->evalAwait();
+        initialUpload_.reset();
+    }
     const unsigned current = frames % slots.size();
     auto& slot = slots[current];
     auto sequence = gpu.sequence();

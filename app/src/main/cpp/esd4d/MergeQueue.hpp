@@ -74,6 +74,9 @@ class MergeQueue {
     FloatBuffer support;
     QuadBuffer sourceFrame;
     std::array<Slot, 2> slots;
+    // Async initial uploads (reference accumulator + kernel map), awaited
+    // lazily at the first beginFrame so the transfers overlap matching.
+    std::shared_ptr<kp::Sequence> initialUpload_;
     std::uint32_t frames = 0;
     // The reference already contributes one long exposure.
     std::uint32_t longCount = 2, shortCount = 1;
