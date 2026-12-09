@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 namespace photon::esd4d {
 float halfValue(std::uint16_t h) {
@@ -40,25 +42,51 @@ std::uint32_t packPair(std::uint16_t left, std::uint16_t right) {
     return clampHalf(left) | (std::uint32_t(clampHalf(right)) << 16);
 }
 
+
+// Runs fn(yBegin, yEnd) over row bands of [0, rows) across threads. Row
+// bands write disjoint output ranges with identical per-row math.
+template <class Fn>
+void parallelRowBands(int rows, Fn&& fn) {
+    constexpr int threads = 4;
+    if (rows < 64) {
+        fn(0, rows);
+        return;
+    }
+    std::vector<std::thread> pool;
+    pool.reserve(threads - 1);
+    for (int t = 1; t < threads; ++t) {
+        const int begin = rows * t / threads;
+        const int end = rows * (t + 1) / threads;
+        pool.emplace_back([begin, end, &fn]() { fn(begin, end); });
+    }
+    fn(0, rows / threads);
+    for (auto& thread : pool) thread.join();
+}
+
 void packUnitExposure(const Sensor& s, const Geometry& g, const std::uint16_t* pixels,
                       std::uint32_t* dst) {
-    for (int y = 0; y < g.rawHalfHeight + g.shiftY; ++y) {
-        const int sy = 2 * y - g.shiftY;
-        const auto* top = pixels + std::size_t(std::max(sy, 0)) * s.width;
-        const auto* bottom = pixels + std::size_t(std::min(sy + 1, s.height - 1)) * s.width;
-        if (g.shiftX) {
-            *dst++ = packPair(top[0], top[0]);
-            *dst++ = packPair(bottom[0], bottom[0]);
+    const int h = g.rawHalfHeight + g.shiftY;
+    const int w = g.rawHalfWidth + g.shiftX;
+    parallelRowBands(h, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
+            auto* row = dst + std::size_t(y) * w * 2;
+            const int sy = 2 * y - g.shiftY;
+            const auto* top = pixels + std::size_t(std::max(sy, 0)) * s.width;
+            const auto* bottom = pixels + std::size_t(std::min(sy + 1, s.height - 1)) * s.width;
+            if (g.shiftX) {
+                *row++ = packPair(top[0], top[0]);
+                *row++ = packPair(bottom[0], bottom[0]);
+            }
+            for (int x = g.shiftX; x < s.width - g.shiftX; x += 2) {
+                *row++ = packPair(top[x], top[x + 1]);
+                *row++ = packPair(bottom[x], bottom[x + 1]);
+            }
+            if (g.shiftX) {
+                *row++ = packPair(top[s.width - 1], top[s.width - 1]);
+                *row++ = packPair(bottom[s.width - 1], bottom[s.width - 1]);
+            }
         }
-        for (int x = g.shiftX; x < s.width - g.shiftX; x += 2) {
-            *dst++ = packPair(top[x], top[x + 1]);
-            *dst++ = packPair(bottom[x], bottom[x + 1]);
-        }
-        if (g.shiftX) {
-            *dst++ = packPair(top[s.width - 1], top[s.width - 1]);
-            *dst++ = packPair(bottom[s.width - 1], bottom[s.width - 1]);
-        }
-    }
+    });
 }
 
 #if defined(__aarch64__)
@@ -183,7 +211,8 @@ void writeQuads(const Sensor& s, const Geometry& g, const std::vector<std::uint1
     std::array<float, 4> inv{};
     for (int c = 0; c < 4; ++c)
         inv[c] = 1 / std::max(s.white - s.black[c], 1.f);
-    for (int y = 0; y < h; ++y)
+    parallelRowBands(h, [&](int yBegin, int yEnd) {
+    for (int y = yBegin; y < yEnd; ++y)
         for (int x = 0; x < w; ++x) {
             for (int c = 0; c < 4; ++c) {
                 int sx = std::clamp(2 * x - g.shiftX + (c & 1), 0, s.width - 1);
@@ -202,6 +231,7 @@ void writeQuads(const Sensor& s, const Geometry& g, const std::vector<std::uint1
                     word |= std::uint32_t(value) << 16;
             }
         }
+    });
 }
 
 } // namespace
