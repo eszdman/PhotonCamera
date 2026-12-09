@@ -76,7 +76,7 @@ void Amaze::run(PostState& state) {
     for (int y = 0; y < state.image.y; y += interior.y) {
         for (int x = 0; x < state.image.x; x += interior.x) {
             Size crop{std::min(interior.x, state.image.x - x), std::min(interior.y, state.image.y - y)};
-            passes.record(state.sequence, {window, state.image, {x, y}, crop, {amazeSkirt, amazeSkirt}});
+            passes.record(*state.sequence, {window, state.image, {x, y}, crop, {amazeSkirt, amazeSkirt}});
         }
     }
 }

@@ -298,7 +298,7 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
         throw std::invalid_argument("This checkpoint requires a Bayer input");
     validate(gpu, image, cfa.size(), settings, raw);
     auto sequence = gpu.sequence();
-    PostState state{gpu, *sequence, image, settings, {}, {}, {}};
+    PostState state{gpu, sequence, image, settings, {}, {}, {}};
     state.passes.storage = postStorage(gpu, {image, amazeWindow(image, settings), raw ? raw->mapSize : Size{}});
     auto output = state.passes.storage == HalfStorage::image ? state.rgba(image)
                                      : Rgba{gpu.tensorT<uint32_t>(2 * cfa.size()), image};
@@ -314,10 +314,10 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
     nodes.runAll(state);
     if (state.passes.storage == HalfStorage::image) {
         auto staging = gpu.tensorT<uint16_t>(4 * cfa.size(), kp::Memory::MemoryTypes::eHost);
-        state.sequence.record<kp::OpMemoryBarrier>(Resources{output.memory}, vk::AccessFlagBits::eShaderWrite,
+        state.sequence->record<kp::OpMemoryBarrier>(Resources{output.memory}, vk::AccessFlagBits::eShaderWrite,
             vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
-        state.sequence.record<kp::OpCopy>(Resources{output.memory, staging});
-        state.sequence.record<kp::OpMemoryBarrier>(Resources{staging}, vk::AccessFlagBits::eTransferWrite,
+        state.sequence->record<kp::OpCopy>(Resources{output.memory, staging});
+        state.sequence->record<kp::OpMemoryBarrier>(Resources{staging}, vk::AccessFlagBits::eTransferWrite,
             vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
         std::vector<uint32_t> pixels(2 * cfa.size());
         std::memcpy(pixels.data(), staging->data(), pixels.size() * sizeof(uint32_t));
@@ -414,7 +414,7 @@ SdrReadback renderPostReadbackImpl(gpu::ComputeContext& context, Size image, con
     }
     auto seq = gpu.sequence();
     GpuTimings stamps(gpu, *seq, p.gpuTimings);
-    PostState s{gpu, *seq, image, linearSettings, {}, {}, {}};
+    PostState s{gpu, seq, image, linearSettings, {}, {}, {}};
     s.gpuTimings = &stamps;
     s.fuseLaplacian = tiledTail;
     stamps.begin("input");
@@ -451,6 +451,9 @@ SdrReadback renderPostReadbackImpl(gpu::ComputeContext& context, Size image, con
         stamps.begin(name);
         node.run(s);
         if (p.timings) p.timings->mark(name);
+        // Hand this segment to the GPU now so recording the next segment
+        // overlaps GPU execution instead of draining at the next download.
+        s.submitChunk();
     });
     if (tiledTail) {
         stamps.begin("tiledTail");
@@ -460,17 +463,19 @@ SdrReadback renderPostReadbackImpl(gpu::ComputeContext& context, Size image, con
     }
     stamps.begin("outputReadback");
     if (tiledTail) {
+        s.awaitChunks();
         stamps.endBatch();
         stamps.collect();
         return {oriented, std::shared_ptr<const uint32_t>(hostOutput, hostOutput->data()),
                 p.tenBitOutput, hostOutput};
     }
     if (ioMemory == kp::Memory::MemoryTypes::eHost) {
-        seq->record<kp::OpMemoryBarrier>(Resources{outputMemory}, vk::AccessFlagBits::eShaderWrite,
+        s.sequence->record<kp::OpMemoryBarrier>(Resources{outputMemory}, vk::AccessFlagBits::eShaderWrite,
                                          vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eComputeShader,
                                          vk::PipelineStageFlagBits::eHost);
         stamps.endBatch();
-        seq->eval();
+        s.sequence->eval();
+        s.awaitChunks();
     } else {
         s.download({outputMemory}, false);
     }
@@ -523,7 +528,7 @@ SdrImage finishDisplay(gpu::ComputeContext& ctx, const RgbaImage& input, const D
     auto seq = gpu.sequence();
     Size size = input.size;
     if (display.rotationDegrees % 180) std::swap(size.x, size.y);
-    PostState s{gpu, *seq, input.size, settings, {}, {}, {}};
+    PostState s{gpu, seq, input.size, settings, {}, {}, {}};
     s.passes.storage = postStorage(gpu, {input.size, display.watermark.size});
     s.rgb = s.uploadRgba(input);
     s.sharpenScale = graph.upscaleSharpenScale;

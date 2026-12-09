@@ -5,6 +5,7 @@
 #pragma once
 #include "PostPass.hpp"
 #include <future>
+#include <vector>
 
 namespace photon { class GpuTimings; }
 namespace photon::post {
@@ -19,7 +20,10 @@ Size amazeWindow(Size image, const LinearSettings& settings);
 
 struct PostState {
     kp::Manager& gpu;
-    kp::Sequence& sequence;
+    // Current recording sequence. Chunked submission swaps this between
+    // segments (see submitChunk); submitted sequences stay alive in
+    // outstandingChunks until awaitChunks.
+    std::shared_ptr<kp::Sequence> sequence;
     Size image;
     const LinearSettings& settings;
     Scalar cfa;
@@ -29,7 +33,7 @@ struct PostState {
     Rgba alternate{};
     Sdr display8{};
     Sdr10 display10{};
-    FramePasses passes{gpu, sequence};
+    FramePasses passes{gpu, *sequence};
 
     std::future<RgbaImage> singleKernelMap;
     Rgba inferredTexture{};
@@ -61,6 +65,20 @@ struct PostState {
         bool ready = false;
     } laplacian;
     bool fuseLaplacian = false;
+
+    // Reusable recording sequences for chunked async submission. The pool is
+    // created lazily; reuse awaits the previous submission first.
+    std::vector<std::shared_ptr<kp::Sequence>> chunkPool;
+    std::vector<std::shared_ptr<kp::Sequence>> outstandingChunks;
+    size_t chunkCursor = 0;
+    ~PostState();
+
+    // Submit the current recording sequence without waiting, then swap to a
+    // spare pooled sequence so the CPU can keep recording while the GPU runs.
+    void submitChunk();
+    // Wait for every submitted chunk. Called by download() before host reads
+    // and by the destructor so buffers never die under in-flight GPU work.
+    void awaitChunks();
 
     // CPU-facing half data is tightly packed. Optimal-tiled images use a single transfer at the boundary.
     std::shared_ptr<kp::Memory> uploadHalf(const void* data, Size size, unsigned channels) const;

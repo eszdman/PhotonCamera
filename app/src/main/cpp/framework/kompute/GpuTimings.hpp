@@ -28,7 +28,7 @@ class GpuTimings {
 
   public:
     GpuTimings(kp::Manager& gpu, kp::Sequence& seq, CaptureTimings* output)
-        : sequence_(seq), output_(output) {
+        : sequence_(&seq), output_(output) {
         if (!output) return;
         bits_ = gpu.timestampValidBits(0);
         if (!bits_) return;
@@ -46,7 +46,7 @@ class GpuTimings {
 
     void begin(const char* stage) {
         if (!pool_ || used_ >= capacity) return;
-        sequence_.record(std::make_shared<Stamp>(pool_, used_, !open_));
+        sequence_->record(std::make_shared<Stamp>(pool_, used_, !open_));
         labels_[used_++] = open_ ? stage_ : nullptr;
         stage_ = stage;
         open_ = true;
@@ -73,8 +73,12 @@ class GpuTimings {
     }
     const char* stage() const { return stage_; }
 
+    // Chunked submission records into a fresh sequence per chunk; stamps for
+    // the next chunk must land in that chunk's command buffer.
+    void setSequence(kp::Sequence& seq) { sequence_ = &seq; }
+
   private:
-    kp::Sequence& sequence_;
+    kp::Sequence* sequence_;
     CaptureTimings* output_;
     VkDevice device_{};
     VkQueryPool pool_{};

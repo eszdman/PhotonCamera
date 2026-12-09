@@ -29,7 +29,7 @@ void checkRemapSampler(photon::gpu::ComputeContext& context) {
     auto& gpu = context.device();
     auto seq = gpu.sequence();
     LinearSettings settings;
-    PostState state{gpu, *seq, size, settings, {}, {}, {}};
+    PostState state{gpu, seq, size, settings, {}, {}, {}};
     auto image = state.uploadLinearR16f(texels, lutSize);
     auto src = state.uploadCalibrated(input, size);
     auto result = gpu.tensorT<float>(input.size() * lutSize.y);
@@ -76,7 +76,7 @@ void checkKernelBayerRepair(photon::gpu::ComputeContext& context) {
     auto seq = gpu.sequence();
     LinearSettings settings;
     settings.noiseO = 0.000001f;
-    PostState s{gpu, *seq, size, settings, {}, {}, {}};
+    PostState s{gpu, seq, size, settings, {}, {}, {}};
     s.mergedBayer = {s.uploadHalf(raw.data(), size, 1), size};
     PostGraph repair;
     repair.add(node::KernelBayerRepair);
@@ -111,7 +111,7 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
     auto& gpu = context.device();
     auto seq = gpu.sequence();
     LinearSettings settings;
-    PostState state{gpu, *seq, size, settings, {}, {}, {}};
+    PostState state{gpu, seq, size, settings, {}, {}, {}};
     state.rgb = {state.uploadHalf(pixels.data(), size, 4), size};
     for (int bins : {16, 255, 256, 257, 1024}) {
         std::vector<uint32_t> expected(3 * bins);
