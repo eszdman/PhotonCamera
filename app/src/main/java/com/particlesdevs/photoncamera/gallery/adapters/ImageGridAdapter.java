@@ -1,12 +1,19 @@
 package com.particlesdevs.photoncamera.gallery.adapters;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.res.Resources;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.util.DisplayMetrics;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
@@ -23,8 +30,15 @@ import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.model.SelectionHelper;
 import com.particlesdevs.photoncamera.util.Utilities;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.WeakHashMap;
 
 /**
  * Created by Vibhor Srivastava on 03-Dec-2020
@@ -40,6 +54,91 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
     private final int itemType;
     private List<GalleryItem> galleryItemList;
     private GridAdapterCallback gridAdapterCallback;
+    private boolean denseGrid;
+    private boolean firstMonthInToolbar;
+    private static final int DATE_HEADER_TYPE = Integer.MIN_VALUE;
+    // Headers encode the following gallery index as -(index + 1).
+    private final ArrayList<Integer> denseRows = new ArrayList<>();
+    private final ArrayList<Integer> galleryPositions = new ArrayList<>();
+    private final HashMap<Long, Long> headerIds = new HashMap<>();
+    private long nextHeaderId = -2;
+
+    private void rebuildDenseRows() {
+        denseRows.clear();
+        galleryPositions.clear();
+        if (!denseGrid || galleryItemList == null) return;
+        HashSet<Long> imageIds = new HashSet<>();
+        for (GalleryItem item : galleryItemList) imageIds.add(item.getFile().getId());
+        long previousMonth = Long.MIN_VALUE;
+        for (int i = 0; i < galleryItemList.size(); i++) {
+            long month = monthKey(galleryItemList.get(i).getFile().getLastModified());
+            if ((i == 0 && !firstMonthInToolbar) || (i > 0 && month != previousMonth)) {
+                denseRows.add(-i - 1);
+                long imageId = galleryItemList.get(i).getFile().getId();
+                Long headerId = headerIds.get(imageId);
+                if (headerId == null || imageIds.contains(headerId)) {
+                    while (imageIds.contains(nextHeaderId)) nextHeaderId--;
+                    headerIds.put(imageId, nextHeaderId--);
+                }
+            }
+            galleryPositions.add(denseRows.size());
+            denseRows.add(i);
+            previousMonth = month;
+        }
+    }
+
+    private static long monthKey(long time) {
+        Calendar date = Calendar.getInstance();
+        date.setTimeInMillis(time);
+        return date.get(Calendar.YEAR) * 12L + date.get(Calendar.MONTH);
+    }
+
+    public boolean isDateHeader(int adapterPosition) {
+        return denseGrid && adapterPosition >= 0 && adapterPosition < denseRows.size()
+                && denseRows.get(adapterPosition) < 0;
+    }
+
+    /** Returns NO_POSITION for date headers and out-of-range positions. */
+    public int getGalleryPosition(int adapterPosition) {
+        if (adapterPosition < 0 || adapterPosition >= getItemCount()) return RecyclerView.NO_POSITION;
+        return denseGrid ? Math.max(RecyclerView.NO_POSITION, denseRows.get(adapterPosition)) : adapterPosition;
+    }
+
+    public int getAdapterPositionForGallery(int galleryPosition) {
+        if (galleryItemList == null || galleryPosition < 0 || galleryPosition >= galleryItemList.size()) {
+            return RecyclerView.NO_POSITION;
+        }
+        return denseGrid ? galleryPositions.get(galleryPosition) : galleryPosition;
+    }
+
+    public void setFirstMonthInToolbar(boolean enabled) {
+        if (firstMonthInToolbar == enabled) return;
+        firstMonthInToolbar = enabled;
+        rebuildDenseRows();
+        notifyDataSetChanged();
+    }
+
+    /** Month of a photo or separator, including the currently visible separator. */
+    public String getMonthLabel(int position) {
+        if (position < 0 || position >= getItemCount()) return "";
+        int index = isDateHeader(position) ? -denseRows.get(position) - 1 : getGalleryPosition(position);
+        return dateLabel(galleryItemList.get(index).getFile().getLastModified());
+    }
+
+    private String dateLabel(long time) {
+        return new SimpleDateFormat("LLLL yyyy", Locale.getDefault()).format(new Date(time));
+    }
+    private final WeakHashMap<View, ValueAnimator> radiusAnimators = new WeakHashMap<>();
+
+    /** Opts grid thumbnails into edge-to-edge styling; spacing belongs to the fragment. */
+    public void setDenseGrid(boolean denseGrid) {
+        boolean enabled = denseGrid && itemType == Constants.GALLERY_ITEM_TYPE_GRID;
+        if (this.denseGrid == enabled) return;
+        this.denseGrid = enabled;
+        rebuildDenseRows();
+        selectedViews.clear();
+        notifyDataSetChanged();
+    }
 
     public ImageGridAdapter(List<GalleryItem> galleryItemList, int itemType) {
         this.galleryItemList = galleryItemList;
@@ -49,6 +148,7 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
 
     public void setGalleryItemList(List<GalleryItem> galleryItemList) {
         this.galleryItemList = galleryItemList;
+        rebuildDenseRows();
     }
 
     @Override
@@ -61,6 +161,14 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
                 com.particlesdevs.photoncamera.gallery.binding.CustomBinding.clearImage(b.squareImageView);
             } catch (Exception ignored) {}
             b.squareImageView.setImageDrawable(null);
+            if (denseGrid || holder.denseStyled) {
+                cancelSelectionAnimation(b.imageCard);
+                b.imageCard.setScaleX(1f);
+                b.imageCard.setScaleY(1f);
+                b.imageCard.setStrokeWidth(0);
+                b.imageCard.setSelected(false);
+                b.selectionCircle.setSelected(false);
+            }
         }
         holder.itemView.animate().cancel();
     }
@@ -76,6 +184,20 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
     @NonNull
     @Override
     public GridItemViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+        if (viewType == DATE_HEADER_TYPE) {
+            TextView header = new TextView(parent.getContext());
+            header.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            header.setMinHeight(Utilities.dpToPx(58));
+            header.setPadding(Utilities.dpToPx(24), Utilities.dpToPx(16),
+                    Utilities.dpToPx(24), Utilities.dpToPx(16));
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            header.setTextSize(16);
+            header.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            header.setTextColor(Color.rgb(184, 184, 184));
+            header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            return new GridItemViewHolder(() -> header);
+        }
         LayoutInflater layoutInflater = LayoutInflater.from(parent.getContext());
         ThumbnailSquareImageViewBinding thumbnailSquareImageViewBinding = ThumbnailSquareImageViewBinding.inflate(layoutInflater, parent, false);
         if (itemType == Constants.GALLERY_ITEM_TYPE_LINEAR || itemType == Constants.GALLERY_ITEM_TYPE_LINEAR_FOLDER) {
@@ -93,12 +215,25 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
 
     @Override
     public void onBindViewHolder(@NonNull GridItemViewHolder holder, int position) {
-        final GalleryItem galleryItem = galleryItemList.get(position);
+        if (isDateHeader(position)) {
+            int galleryPosition = -denseRows.get(position) - 1;
+            ((TextView) holder.itemView).setText(dateLabel(
+                    galleryItemList.get(galleryPosition).getFile().getLastModified()));
+            return;
+        }
+        final GalleryItem galleryItem = galleryItemList.get(getGalleryPosition(position));
         if (holder.binding instanceof ThumbnailSquareImageViewBinding) {
 
             ThumbnailSquareImageViewBinding thumbnailSquareImageViewBinding = (ThumbnailSquareImageViewBinding) holder.binding;
             thumbnailSquareImageViewBinding.selectionCircle.setVisibility(selectionHelper.isSelectionStarted() ? View.VISIBLE : View.GONE);
             thumbnailSquareImageViewBinding.setGalleryitem(galleryItem);
+            if (denseGrid) {
+                androidx.core.view.ViewCompat.setTransitionName(thumbnailSquareImageViewBinding.imageCard,
+                        com.particlesdevs.photoncamera.gallery.helper.GalleryTransitions.tileName(galleryItem.getFile().getId()));
+            }
+            if (denseGrid || holder.denseStyled) {
+                bindDenseStyle(holder, thumbnailSquareImageViewBinding, galleryItem);
+            }
             if(itemType==Constants.GALLERY_ITEM_TYPE_LINEAR_FOLDER)
             {
                 thumbnailSquareImageViewBinding.thumbCaptionText.setVisibility(View.VISIBLE);
@@ -110,7 +245,12 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
                     if (selectionHelper.isSelectionStarted() && itemType == Constants.GALLERY_ITEM_TYPE_GRID) {
                         selectGalleryItem(view,galleryItem);
                     } else {
-                        gridAdapterCallback.onItemClicked(holder.getAbsoluteAdapterPosition(), view, galleryItem);
+                        int galleryPosition = denseGrid
+                                ? getGalleryPosition(holder.getBindingAdapterPosition())
+                                : holder.getAbsoluteAdapterPosition();
+                        if (galleryPosition != RecyclerView.NO_POSITION && gridAdapterCallback != null) {
+                            gridAdapterCallback.onItemClicked(galleryPosition, view, galleryItem);
+                        }
                     }
                 }
 
@@ -120,6 +260,81 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
                 }
             });
         }
+    }
+
+    private void bindDenseStyle(GridItemViewHolder holder, ThumbnailSquareImageViewBinding b,
+                                GalleryItem item) {
+        ViewGroup.LayoutParams params = b.getRoot().getLayoutParams();
+        if (params instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) params;
+            if (holder.originalMargins == null) {
+                holder.originalMargins = new Rect(margins.leftMargin, margins.topMargin,
+                        margins.rightMargin, margins.bottomMargin);
+            }
+            Rect original = holder.originalMargins;
+            margins.setMargins(denseGrid ? 0 : original.left, denseGrid ? 0 : original.top,
+                    denseGrid ? 0 : original.right, denseGrid ? 0 : original.bottom);
+            b.getRoot().setLayoutParams(margins);
+        }
+        if (!holder.cardStyleCaptured) {
+            holder.originalElevation = b.imageCard.getCardElevation();
+            holder.originalCompatPadding = b.imageCard.getUseCompatPadding();
+            holder.originalCornerOverlap = b.imageCard.getPreventCornerOverlap();
+            holder.cardStyleCaptured = true;
+        }
+        b.imageCard.setCardElevation(denseGrid ? 0 : holder.originalElevation);
+        b.imageCard.setUseCompatPadding(!denseGrid && holder.originalCompatPadding);
+        b.imageCard.setPreventCornerOverlap(!denseGrid && holder.originalCornerOverlap);
+        // A row can be one pixel taller than its narrowest column. Fill the
+        // measured card; SquareImageView still defaults to square on the first pass.
+        ViewGroup.LayoutParams imageParams = b.squareImageView.getLayoutParams();
+        int imageHeight = denseGrid ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+        if (imageParams.height != imageHeight) {
+            imageParams.height = imageHeight;
+            b.squareImageView.setLayoutParams(imageParams);
+        }
+        cancelSelectionAnimation(b.imageCard);
+        boolean checked = item.isChecked();
+        b.imageCard.setRadius(denseGrid ? 0 : checked ? ANIMATE_RADIUS : RESTING_RADIUS);
+        b.imageCard.setScaleX(!denseGrid && checked ? SELECTION_SCALE_DOWN_FACTOR : 1f);
+        b.imageCard.setScaleY(!denseGrid && checked ? SELECTION_SCALE_DOWN_FACTOR : 1f);
+        b.imageCard.setStrokeColor(MaterialColors.getColor(b.imageCard, R.attr.colorPrimary, 0));
+        b.imageCard.setStrokeWidth(checked ? SELECTION_STROKE_WIDTH : 0);
+        b.imageCard.setSelected(checked);
+        b.selectionCircle.setSelected(checked);
+        b.selectionCircle.setVisibility(selectionHelper.isSelectionStarted() ? View.VISIBLE : View.GONE);
+        if (holder.originalTagParams == null) {
+            holder.originalTagParams = new FrameLayout.LayoutParams(
+                    (FrameLayout.LayoutParams) b.thumbTagText.getLayoutParams());
+        }
+        if (denseGrid) {
+            FrameLayout.LayoutParams tagParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.START);
+            tagParams.setMargins(Utilities.dpToPx(6), 0, Utilities.dpToPx(6), Utilities.dpToPx(6));
+            b.thumbTagText.setLayoutParams(tagParams);
+            b.thumbTagText.setPadding(0, 0, 0, 0);
+            b.thumbTagText.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+            b.thumbTagText.setTextSize(10);
+            b.thumbTagText.setTextColor(Color.WHITE);
+            b.thumbTagText.setBackground(null);
+            b.thumbTagText.setShadowLayer(0, 0, 0, Color.TRANSPARENT);
+        } else {
+            b.thumbTagText.setLayoutParams(new FrameLayout.LayoutParams(holder.originalTagParams));
+            int padding = Utilities.dpToPx(5);
+            b.thumbTagText.setPadding(padding, padding, padding, padding);
+            b.thumbTagText.setTextAlignment(View.TEXT_ALIGNMENT_TEXT_END);
+            b.thumbTagText.setTextSize(12);
+            b.thumbTagText.setTextAppearance(R.style.BoldTextWithShadow);
+            if (checked && !selectedViews.contains(b.imageCard)) selectedViews.add(b.imageCard);
+        }
+        holder.denseStyled = denseGrid;
+    }
+
+    private void cancelSelectionAnimation(View view) {
+        view.animate().cancel();
+        ValueAnimator animator = radiusAnimators.remove(view);
+        if (animator != null) animator.cancel();
     }
 
     private void selectView(View view) {
@@ -147,6 +362,9 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
     }
 
     public void deselectAll() {
+        // Navigation also stops selection. Rebinding an already-unselected grid
+        // clears/reloads its thumbnails just as the shared transition captures them.
+        if (selectionHelper.isEmpty() && !selectionHelper.isSelectionStarted() && selectedViews.isEmpty()) return;
         selectionHelper.deselectAll();
         for (View view : selectedViews) animatedSelect(view, false);
         selectedViews.clear();
@@ -162,11 +380,17 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
 
     @Override
     public int getItemCount() {
-        return galleryItemList != null ? galleryItemList.size() : 0;
+        return denseGrid ? denseRows.size() : galleryItemList != null ? galleryItemList.size() : 0;
     }
 
     @Override
     public long getItemId(int position) {
+        if (isDateHeader(position)) {
+            int galleryPosition = -denseRows.get(position) - 1;
+            // Allocated separately: archive images already use negative stable IDs.
+            return headerIds.get(galleryItemList.get(galleryPosition).getFile().getId());
+        }
+        position = getGalleryPosition(position);
         if (galleryItemList != null && position >= 0 && position < galleryItemList.size()) {
             GalleryItem item = galleryItemList.get(position);
             if (item != null && item.getFile() != null) return item.getFile().getId();
@@ -176,11 +400,49 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
 
     @Override
     public int getItemViewType(int position) {
-        return itemType;
+        return isDateHeader(position) ? DATE_HEADER_TYPE : itemType;
+    }
+
+    /** Apply a drag's fixed selection state, including off-screen items and skipping headers. */
+    public void setSelectionRange(int fromPosition, int toPosition, boolean selected) {
+        if (itemType != Constants.GALLERY_ITEM_TYPE_GRID) return;
+        int start = Math.max(0, Math.min(fromPosition, toPosition));
+        int end = Math.min(getItemCount() - 1, Math.max(fromPosition, toPosition));
+        boolean changed = false;
+        for (int position = start; position <= end; position++) {
+            int index = getGalleryPosition(position);
+            if (index == RecyclerView.NO_POSITION) continue;
+            GalleryItem item = galleryItemList.get(index);
+            if (item.isChecked() != selected) {
+                if (selected) selectionHelper.selectItem(item);
+                else selectionHelper.deselectItem(item);
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        if (selectionHelper.isEmpty()) {
+            selectionHelper.deselectAll();
+            if (gridAdapterCallback != null) gridAdapterCallback.onImageSelectionStopped();
+        } else if (gridAdapterCallback != null) {
+            gridAdapterCallback.onImageSelectionChanged(selectionHelper.getSelectedItems().size());
+        }
+        notifyDataSetChanged();
     }
 
     public boolean selectGalleryItem(View view, GalleryItem item) {
         if (itemType == Constants.GALLERY_ITEM_TYPE_GRID) {
+            if (denseGrid) {
+                selectionHelper.toggleSelection(item);
+                if (selectionHelper.isEmpty()) {
+                    selectionHelper.deselectAll();
+                    if (gridAdapterCallback != null) gridAdapterCallback.onImageSelectionStopped();
+                } else if (gridAdapterCallback != null) {
+                    gridAdapterCallback.onImageSelectionChanged(selectionHelper.getSelectedItems().size());
+                }
+                // Bind every visible circle; selection is model-owned, never tied to recycled views.
+                notifyDataSetChanged();
+                return true;
+            }
             if (selectionHelper.toggleSelection(item)) {
                 selectView(view);
             } else {
@@ -202,6 +464,13 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
 
     public static class GridItemViewHolder extends RecyclerView.ViewHolder {
         private final ViewBinding binding;
+        private Rect originalMargins;
+        private FrameLayout.LayoutParams originalTagParams;
+        private boolean denseStyled;
+        private boolean cardStyleCaptured;
+        private float originalElevation;
+        private boolean originalCompatPadding;
+        private boolean originalCornerOverlap;
 
         public GridItemViewHolder(ViewBinding binding) {
             super(binding.getRoot());
@@ -214,6 +483,7 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
     }
 
     private void animatedSelect(View view, boolean select) {
+        cancelSelectionAnimation(view);
         view.animate().setDuration(Motion.durationShort4(view.getContext()))
                 .setInterpolator(Motion.emphasized(view.getContext()))
                 .scaleX(select ? SELECTION_SCALE_DOWN_FACTOR : 1f).scaleY(select ? SELECTION_SCALE_DOWN_FACTOR : 1f);
@@ -227,6 +497,13 @@ public class ImageGridAdapter extends RecyclerView.Adapter<ImageGridAdapter.Grid
                     float value = (float) animation.getAnimatedValue();
                     card.setRadius(value);
                 });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (radiusAnimators.get(view) == animation) radiusAnimators.remove(view);
+            }
+        });
+        radiusAnimators.put(view, animator);
         animator.start();
     }
 }

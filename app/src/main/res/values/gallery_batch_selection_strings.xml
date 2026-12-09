@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="gallery_reprocess_selected_raw">
+        <item quantity="one">Reprocess %1$d RAW image</item>
+        <item quantity="other">Reprocess %1$d RAW images</item>
+    </plurals>
+</resources>

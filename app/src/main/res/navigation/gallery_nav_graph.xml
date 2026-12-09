@@ -13,10 +13,11 @@
         <action
                 android:id="@+id/action_imageViewFragment_to_imageLibraryFragment"
                 app:destination="@id/imageLibraryFragment"
-                app:enterAnim="@anim/slide_up_enter"
-                app:exitAnim="@anim/slide_up_exit"
-                app:popEnterAnim="@anim/slide_down_enter"
-                app:popExitAnim="@anim/slide_down_exit" />
+                app:launchSingleTop="true"
+                app:enterAnim="@anim/fade_in"
+                app:exitAnim="@anim/fade_out"
+                app:popEnterAnim="@anim/fade_in"
+                app:popExitAnim="@anim/fade_out" />
         <action
                 android:id="@+id/action_imageViewerFragment_to_imageCompareFragment"
                 app:destination="@id/imageCompareFragment"
@@ -40,10 +41,11 @@
         <action
                 android:id="@+id/action_imageLibraryFragment_to_imageViewerFragment"
                 app:destination="@id/imageViewerFragment"
-                app:enterAnim="@anim/slide_up_enter"
-                app:exitAnim="@anim/slide_up_exit"
-                app:popEnterAnim="@anim/slide_down_enter"
-                app:popExitAnim="@anim/slide_down_exit">
+                app:launchSingleTop="true"
+                app:enterAnim="@anim/fade_in"
+                app:exitAnim="@anim/fade_out"
+                app:popEnterAnim="@anim/fade_in"
+                app:popExitAnim="@anim/fade_out">
         </action>
         <action
                 android:id="@+id/action_imageLibraryFragment_to_imageCompareFragment"

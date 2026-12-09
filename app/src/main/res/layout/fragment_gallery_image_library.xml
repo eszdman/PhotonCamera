@@ -13,10 +13,6 @@
                 type="boolean" />
 
         <variable
-                name="on_settings_fab_clicked"
-                type="android.view.View.OnClickListener" />
-
-        <variable
                 name="selected_count"
                 type="java.lang.String" />
 
@@ -45,44 +41,73 @@
     <androidx.constraintlayout.widget.ConstraintLayout
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="?android:attr/colorBackground"
+            android:background="@android:color/black"
             android:animateLayoutChanges="true">
 
-        <androidx.recyclerview.widget.RecyclerView
-                android:scrollbars="vertical"
-                android:clipToPadding="false"
-                android:id="@+id/image_grid_rv"
-                app:layout_constraintStart_toEndOf="@id/scrolling_gallery_folder_view"
-                app:layout_constraintEnd_toEndOf="parent"
-                android:layout_width="0dp"
-                android:padding="8dp"
-                android:layout_height="match_parent"
-                app:layoutManager="androidx.recyclerview.widget.StaggeredGridLayoutManager"
-                app:spanCount="@integer/grid_columns"
-                tools:listitem="@layout/thumbnail_square_image_view" />
+        <LinearLayout android:id="@+id/gallery_toolbar" android:layout_width="0dp" android:layout_height="64dp"
+                app:layout_constraintTop_toTopOf="parent" app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toEndOf="parent" android:gravity="end|center_vertical" android:paddingEnd="12dp" android:paddingStart="12dp">
+            <ImageButton android:id="@+id/gallery_search" style="@style/GalleryToolbarButton"
+                    android:src="@drawable/ic_gallery_search" android:contentDescription="@string/gallery_search" />
+            <ImageButton android:id="@+id/gallery_density" style="@style/GalleryToolbarButton"
+                    android:src="@drawable/ic_gallery_tune" android:contentDescription="@string/gallery_sort_density" />
+            <ImageButton android:id="@+id/settings_fab" style="@style/GalleryToolbarButton"
+                    android:src="@drawable/ic_gallery_more" android:contentDescription="@string/gallery_more" />
+        </LinearLayout>
 
-        <androidx.recyclerview.widget.RecyclerView
-                android:layout_width="70dp"
-                android:layout_height="match_parent"
-                android:id="@+id/scrolling_gallery_folder_view"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent"
+        <androidx.coordinatorlayout.widget.CoordinatorLayout
+                android:layout_width="0dp" android:layout_height="0dp"
+                app:layout_constraintTop_toBottomOf="@id/gallery_toolbar" app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toEndOf="parent">
+            <com.google.android.material.appbar.AppBarLayout
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:background="@android:color/black" app:elevation="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:orientation="vertical" app:layout_scrollFlags="scroll|enterAlways">
+                    <TextView android:id="@+id/gallery_title" android:layout_width="match_parent"
+                            android:layout_height="72dp" android:gravity="center_vertical"
+                            android:paddingStart="24dp" android:paddingEnd="24dp"
+                            android:text="@string/gallery_photos" android:textSize="34sp"
+                            android:textColor="#F2F2F2" android:fontFamily="sans" />
+                </LinearLayout>
+                <androidx.appcompat.widget.SearchView android:id="@+id/gallery_search_field"
+                        android:layout_width="match_parent" android:layout_height="56dp"
+                        android:theme="@style/ThemeOverlay.AppCompat.Dark"
+                        android:visibility="gone" app:iconifiedByDefault="false"
+                        app:queryHint="@string/gallery_search" />
+            </com.google.android.material.appbar.AppBarLayout>
+            <androidx.recyclerview.widget.RecyclerView android:id="@+id/image_grid_rv"
+                    android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:clipToPadding="false" android:paddingBottom="112dp"
+                    app:layout_behavior="@string/appbar_scrolling_view_behavior"
+                    tools:listitem="@layout/thumbnail_square_image_view" />
+        </androidx.coordinatorlayout.widget.CoordinatorLayout>
+
+        <LinearLayout android:id="@+id/gallery_navigation" android:layout_width="204dp"
+                android:layout_height="62dp" android:layout_marginBottom="6dp"
+                android:orientation="horizontal" android:gravity="center"
+                android:background="@drawable/gallery_navigation_background"
+                android:visibility="@{buttons_visible ? View.GONE : View.VISIBLE}"
                 app:layout_constraintBottom_toBottomOf="parent"
-                app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
-                android:orientation="vertical"
-                android:visibility="visible"
-                android:layout_marginHorizontal="4dp"
-                android:layout_marginVertical="2dp"
-                android:layout_gravity="bottom"
-                tools:itemCount="20"
-                tools:listitem="@layout/thumbnail_square_image_view" />
+                app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toEndOf="parent">
+            <TextView android:id="@+id/gallery_photos_tab" style="@style/GalleryNavigationTab"
+                    android:text="@string/gallery_photos" android:textColor="#F1F1F1"
+                    android:drawableTop="@drawable/ic_gallery_grid" />
+            <TextView android:id="@+id/gallery_albums_tab" style="@style/GalleryNavigationTab"
+                    android:text="@string/gallery_albums" android:textColor="#929292"
+                    android:drawableTop="@drawable/ic_gallery_albums" />
+        </LinearLayout>
+        <TextView android:id="@+id/gallery_empty" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:text="@string/gallery_no_photos"
+                android:textColor="#B8B8B8" android:visibility="gone"
+                app:layout_constraintTop_toTopOf="parent" app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toEndOf="parent" />
 
         <androidx.constraintlayout.widget.ConstraintLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:visibility="@{buttons_visible ? View.VISIBLE : View.INVISIBLE}"
                 app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toEndOf="@id/scrolling_gallery_folder_view">
+                app:layout_constraintStart_toStartOf="parent">
 
             <com.google.android.material.floatingactionbutton.FloatingActionButton
                     app:backgroundTint="?attr/colorPrimaryContainer"
@@ -148,22 +173,22 @@
                     app:layout_constraintVertical_bias=".95"
                     app:layout_constraintHorizontal_bias=".1" />
 
+            <!-- Share Compare's bottom-row anchor; the fragment stacks RAW above it only when both are visible. -->
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
+                    android:id="@+id/reprocess_raw_fab"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:enabled="false"
+                    android:visibility="gone"
+                    app:backgroundTint="?attr/colorSecondaryContainer"
+                    app:tint="?attr/colorOnSecondaryContainer"
+                    app:srcCompat="@drawable/ic_reprocess_raw"
+                    app:layout_constraintStart_toStartOf="@id/compare_fab"
+                    app:layout_constraintBottom_toBottomOf="@id/compare_fab"
+                    tools:contentDescription="Reprocess 2 RAW images"
+                    tools:visibility="visible" />
 
         </androidx.constraintlayout.widget.ConstraintLayout>
 
-        <com.google.android.material.floatingactionbutton.FloatingActionButton
-                app:backgroundTint="?attr/colorPrimaryContainer"
-                app:tint="?attr/colorOnPrimaryContainer"
-                app:srcCompat="@drawable/ic_settings"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:id="@+id/settings_fab"
-                android:onClick="@{on_settings_fab_clicked}"
-                app:layout_constraintStart_toStartOf="@id/image_grid_rv"
-                app:layout_constraintEnd_toEndOf="@id/image_grid_rv"
-                app:layout_constraintTop_toTopOf="parent"
-                app:layout_constraintBottom_toBottomOf="parent"
-                app:layout_constraintVertical_bias="0.95"
-                app:layout_constraintHorizontal_bias="0.5" />
     </androidx.constraintlayout.widget.ConstraintLayout>
 </layout>

@@ -21,6 +21,7 @@ import com.particlesdevs.photoncamera.databinding.ActivityGalleryBinding;
 import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
 import com.particlesdevs.photoncamera.gallery.files.ImageFile;
 import com.particlesdevs.photoncamera.gallery.helper.Constants;
+import com.particlesdevs.photoncamera.gallery.helper.GalleryRawReprocessor;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.ui.fragments.ImageLibraryFragment;
 import com.particlesdevs.photoncamera.gallery.ui.fragments.ImageViewerFragment;
@@ -69,9 +70,50 @@ public class GalleryActivity extends BaseActivity {
                 && intent.getData() != null;
         if (!openExternalImage) viewModel.loadInitialMedia();
         activityGalleryBinding = DataBindingUtil.setContentView(this, R.layout.activity_gallery);
+        NavHostFragment galleryHost = (NavHostFragment) getSupportFragmentManager()
+                .findFragmentById(R.id.gallery_navigation_host);
+        if (galleryHost != null) {
+            NavController controller = galleryHost.getNavController();
+            if (!openExternalImage && controller.getCurrentDestination() == null) {
+                androidx.navigation.NavGraph graph = controller.getNavInflater().inflate(R.navigation.gallery_nav_graph);
+                graph.setStartDestination(com.particlesdevs.photoncamera.gallery.helper.GalleryNavigation.initialDestination(action));
+                controller.setGraph(graph);
+            }
+            galleryHost.getNavController().addOnDestinationChangedListener(
+                    (nav, destination, arguments) -> hideSystemUI());
+        }
+        new ViewModelProvider(this).get(GalleryRawReprocessor.class).getState().observe(this, this::onRawQueueState);
         if (openExternalImage) handleExternalViewIntent(intent.getData());
+        if (galleryHost != null && galleryHost.getNavController().getCurrentDestination() == null) {
+            galleryHost.getNavController().setGraph(R.navigation.gallery_nav_graph);
+        }
     }
     
+    private void onRawQueueState(GalleryRawReprocessor.State state) {
+        activityGalleryBinding.rawQueueProgressContainer.setVisibility(
+                state.running ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (state.running) {
+            String progress = getString(R.string.gallery_reprocess_queue_progress,
+                    Math.min(state.completed + 1, state.total), state.total);
+            activityGalleryBinding.rawQueueProgressTitle.setText(progress);
+            activityGalleryBinding.rawQueueCurrentFile.setText(state.currentName);
+            activityGalleryBinding.rawQueueProgress.setMax(state.total);
+            activityGalleryBinding.rawQueueProgress.setProgressCompat(state.completed, true);
+            activityGalleryBinding.rawQueueProgress.setContentDescription(progress);
+        }
+        if (!state.consumeCompletion()) return;
+        if (state.total == 1) {
+            Toast.makeText(this, state.succeeded == 1
+                    ? getString(R.string.gallery_reprocess_saved, state.savedName)
+                    : getString(R.string.gallery_reprocess_failed), Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this, getString(R.string.gallery_reprocess_queue_result,
+                    state.succeeded, state.failed), Toast.LENGTH_LONG).show();
+        }
+        // Partial success must also refresh the gallery, even if the last input failed.
+        if (state.succeeded > 0) viewModel.refreshAfterReprocessing();
+    }
+
     /**
      * Handle VIEW intent from external apps (like HedgeCam2)
      * Loads all gallery images but starts viewing at the selected image
@@ -226,7 +268,22 @@ public class GalleryActivity extends BaseActivity {
      * transparent so a single swipe goes home. Delegates to {@link SystemBarsHelper}.
      */
     private void hideSystemUI() {
-        SystemBarsHelper.applyCameraBars(this);
+        NavHostFragment host = (NavHostFragment) getSupportFragmentManager()
+                .findFragmentById(R.id.gallery_navigation_host);
+        if (host != null && host.getNavController().getCurrentDestination() != null
+                && host.getNavController().getCurrentDestination().getId() == R.id.imageLibraryFragment) {
+            // Do not hide then immediately re-show the bars on each focus change.
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+            getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+            androidx.core.view.WindowInsetsControllerCompat bars = androidx.core.view.WindowCompat
+                    .getInsetsController(getWindow(), getWindow().getDecorView());
+            bars.show(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+            bars.setAppearanceLightStatusBars(false);
+            bars.setAppearanceLightNavigationBars(false);
+        } else {
+            SystemBarsHelper.applyCameraBars(this);
+        }
     }
 
     @Override

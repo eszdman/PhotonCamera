@@ -1,0 +1,24 @@
+<resources>
+    <string name="gallery_photos">Photos</string>
+    <string name="gallery_albums">Albums</string>
+    <string name="gallery_search">Search photos</string>
+    <string name="gallery_sort_density">Sort and grid density</string>
+    <string name="gallery_more">More options</string>
+    <string name="gallery_no_photos">No photos</string>
+    <string name="gallery_newest">Newest first</string>
+    <string name="gallery_oldest">Oldest first</string>
+    <string name="gallery_columns">%1$d columns</string>
+    <style name="GalleryToolbarButton">
+        <item name="android:layout_width">48dp</item><item name="android:layout_height">48dp</item>
+        <item name="android:padding">12dp</item><item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:tint">#E5E5E5</item>
+    </style>
+    <style name="GalleryNavigationTab">
+        <item name="android:layout_width">0dp</item><item name="android:layout_weight">1</item>
+        <item name="android:layout_height">match_parent</item><item name="android:gravity">center</item>
+        <item name="android:paddingTop">10dp</item><item name="android:paddingBottom">10dp</item>
+        <item name="android:drawablePadding">4dp</item><item name="android:textSize">10sp</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:clickable">true</item><item name="android:focusable">true</item>
+    </style>
+</resources>

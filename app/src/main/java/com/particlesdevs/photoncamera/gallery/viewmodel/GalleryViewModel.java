@@ -24,6 +24,11 @@ public class GalleryViewModel extends AndroidViewModel {
     private final MutableLiveData<List<GalleryItem>> selectedDisplayFolders = new MutableLiveData<>(new ArrayList<>(0));
 
     private final MutableLiveData<List<GalleryItem>> currentFolderImages = new MutableLiveData<>();
+    // Identity, rather than adapter position, survives sorting and date-header insertion.
+    private Long transitionImageId;
+
+    public Long getTransitionImageId() { return transitionImageId; }
+    public void setTransitionImageId(Long id) { transitionImageId = id; }
     private final MutableLiveData<Boolean> updatePendingLiveData=new MutableLiveData<>(false);
 
 
@@ -68,6 +73,38 @@ public class GalleryViewModel extends AndroidViewModel {
     public void fetchAllMedia() {
         generation++;
         publishFolders(readFolders());
+    }
+
+    /** Reload after the media scan without doing disk/provider work on the UI thread. */
+    public void refreshAfterReprocessing() {
+        int request = ++generation;
+        String selectedName = null;
+        List<GalleryItem> oldFolders = selectedDisplayFolders.getValue();
+        if (oldFolders != null) {
+            for (GalleryItem folder : oldFolders) {
+                if (folder.getFiles() == currentFolderImages.getValue()) {
+                    selectedName = folder.getDisplayName();
+                    break;
+                }
+            }
+        }
+        final String folderName = selectedName;
+        loader.execute(() -> {
+            try {
+                List<GalleryItem> folders = readFolders();
+                main.post(() -> {
+                    if (request != generation) return;
+                    publishFolders(folders);
+                    GalleryItem selected = allSelectedImagesFolder.getValue();
+                    for (GalleryItem folder : folders) {
+                        if (folder.getDisplayName().equals(folderName)) { selected = folder; break; }
+                    }
+                    setCurrentFolderImages(selected);
+                });
+            } catch (RuntimeException e) {
+                Log.e("GalleryViewModel", "Cannot refresh reprocessed image", e);
+            }
+        });
     }
 
     private List<GalleryItem> readFolders() {

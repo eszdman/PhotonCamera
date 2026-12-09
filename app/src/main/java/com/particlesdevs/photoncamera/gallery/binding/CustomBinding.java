@@ -74,6 +74,9 @@ public class CustomBinding {
                             .signature(new ObjectKey(galleryItem.getFile().getDisplayName() + galleryItem.getFile().getLastModified()))
                             .override(200, 200)
                             .centerCrop()
+                            // The colour backdrop samples tile pixels, so the thumbnails must be
+                            // readable software bitmaps rather than opaque hardware bitmaps.
+                            .disallowHardwareConfig()
                     )
                     .into(imageView);
         } else {
