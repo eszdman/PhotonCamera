@@ -37,6 +37,7 @@ final class NativePost {
 
     NativePost(PostPipeline pipeline, Parameters p, boolean wideAspect) {
         Settings settings = PhotonCamera.getSettings();
+        dngNoiseMultiplier = 1;
         this.wideAspect = wideAspect;
         width = p.rawSize.x;
         height = p.rawSize.y;
@@ -101,6 +102,50 @@ final class NativePost {
         }
         preferences = prefs.toArray(new String[0]);
     }
+
+    // Camera-independent snapshot: all sensor metadata is supplied by the DNG.
+    final float dngNoiseMultiplier;
+
+    NativePost() {
+        width = height = rotation = cfa = 0;
+        sensorMode = 0; // A live camera's CFA override must not reinterpret another sensor's DNG.
+        mapWidth = mapHeight = 1;
+        mirror = false;
+        wideAspect = PreferenceKeys.getBool(PreferenceKeys.Key.KEY_WIDE169);
+        denoise = PreferenceKeys.isHdrxNrOn();
+        hdr = PreferenceKeys.isUltraHdrOn();
+        noiseS = noiseO = kernelSigma = 0;
+        dngNoiseMultiplier = (float) Math.pow(2, PreferenceKeys.getFloat(PreferenceKeys.Key.KEY_NOISESTR_SEEKBAR));
+        saturation = (float) PreferenceKeys.getSaturationValue();
+        contrast = (float) PreferenceKeys.getContrastValue();
+        shadows = PreferenceKeys.getFloat(PreferenceKeys.Key.KEY_SHADOWS_SEEKBAR);
+        sharpness = PreferenceKeys.getSharpnessValue();
+        whitePoint = new float[]{1, 1, 1};
+        blackLevel = new float[4];
+        gainMap = new float[]{1, 1, 1, 1};
+        sensorMatrix = new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        displayMatrix = sensorMatrix.clone();
+        ArrayList<String> prefs = new ArrayList<>();
+        for (Map.Entry<String, ?> entry : PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll().entrySet()) {
+            if (entry.getKey().startsWith("pref_tunable_")) {
+                prefs.add(entry.getKey());
+                prefs.add(String.valueOf(entry.getValue()));
+            }
+        }
+        preferences = prefs.toArray(new String[0]);
+    }
+
+    void runDng(File input, NativeFrame frame) throws java.io.IOException {
+        File watermark = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
+        File lut = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
+        ImageNoiseEstimator.ensureLoaded();
+        renderDng(pathBytes(input), PhotonCamera.getAppContext().getAssets(),
+                PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
+                lut == null ? null : pathBytes(lut), frame);
+    }
+
+    private native void renderDng(byte[] input, android.content.res.AssetManager assets,
+                                  byte[] watermark, byte[] lut, NativeFrame frame) throws java.io.IOException;
 
     void run(ByteBuffer raw, ShortBuffer kernels, NativeFrame frame) {
         long start = android.os.SystemClock.elapsedRealtimeNanos();

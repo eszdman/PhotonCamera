@@ -1,6 +1,7 @@
 #include "KernelSupportOwner.hpp"
 #include "halfConvert.h"
 #include "NativeFrame.hpp"
+#include "DngInput.hpp"
 #include "postpipeline/PostPipeline.hpp"
 #include <algorithm>
 #include <android/asset_manager_jni.h>
@@ -170,22 +171,37 @@ SdrImage readTexture(JNIEnv* env, jobject assets, jbyteArray filename) {
 }
 } // namespace
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
-    JNIEnv *env, jobject self, jobject raw, jobject kernels, jobject assets, jbyteArray watermark, jbyteArray lut, jobject output) {
+static void render(
+    JNIEnv *env, jobject self, jobject raw, jobject kernels, jobject assets, jbyteArray watermark, jbyteArray lut, jobject output,
+    jbyteArray dng = nullptr) {
     try {
         photon::CaptureTimings wall, gpu;
         Shot shot{env, self, env->GetObjectClass(self)};
-        const Size size{shot.integer("width"), shot.integer("height")};
-        const int64_t pixels = int64_t(size.x) * size.y;
-        if (size.x <= 0 || size.y <= 0 || pixels > INT32_MAX / 2 || !raw)
-            throw std::invalid_argument("Invalid capture dimensions");
-        const auto bytes = env->GetDirectBufferCapacity(raw);
-        const bool rgb = bytes == pixels * 6;
-        auto *input = static_cast<const uint16_t *>(env->GetDirectBufferAddress(raw));
-        if (!input || (!rgb && bytes != pixels * 2))
-            throw std::invalid_argument("Invalid FP16 capture buffer");
-        auto p = captureSettings(shot, rgb);
+        Size size{shot.integer("width"), shot.integer("height")};
+        jlong bytes = 0;
+        const uint16_t* input = nullptr;
+        auto p = captureSettings(shot, false);
+        DngInput decoded;
+        if (dng) {
+            std::string path(env->GetArrayLength(dng), '\0');
+            env->GetByteArrayRegion(dng, 0, path.size(), reinterpret_cast<jbyte*>(path.data()));
+            check(env);
+            if (path.empty() || path.find('\0') != std::string::npos)
+                throw std::invalid_argument("Invalid DNG path");
+            decoded = loadDng(path, p, shot.number("dngNoiseMultiplier"));
+            size = decoded.size;
+            input = decoded.pixels.data();
+            bytes = decoded.pixels.size() * 2;
+        } else {
+            const int64_t pixels = int64_t(size.x) * size.y;
+            if (size.x <= 0 || size.y <= 0 || pixels > INT32_MAX / 2 || !raw)
+                throw std::invalid_argument("Invalid capture dimensions");
+            bytes = env->GetDirectBufferCapacity(raw);
+            p.mergedRgb = bytes == pixels * 6;
+            input = static_cast<const uint16_t *>(env->GetDirectBufferAddress(raw));
+            if (!input || (!p.mergedRgb && bytes != pixels * 2))
+                throw std::invalid_argument("Invalid FP16 capture buffer");
+        }
         p.timings = &wall;
         p.gpuTimings = &gpu;
         if (kernels) {
@@ -241,6 +257,27 @@ Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
         frame.release();
     } catch (const std::exception &e) {
         if (!env->ExceptionCheck())
-            env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
+            env->ThrowNew(env->FindClass(dng ? "java/io/IOException" : "java/lang/IllegalStateException"), e.what());
+    } catch (...) {
+        if (!env->ExceptionCheck())
+            env->ThrowNew(env->FindClass(dng ? "java/io/IOException" : "java/lang/IllegalStateException"), "Unknown native postprocessing failure");
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
+    JNIEnv* env, jobject self, jobject raw, jobject kernels, jobject assets,
+    jbyteArray watermark, jbyteArray lut, jobject output) {
+    render(env, self, raw, kernels, assets, watermark, lut, output);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_renderDng(
+    JNIEnv* env, jobject self, jbyteArray path, jobject assets,
+    jbyteArray watermark, jbyteArray lut, jobject output) {
+    if (!path) {
+        env->ThrowNew(env->FindClass("java/io/IOException"), "Missing DNG path");
+        return;
+    }
+    render(env, self, nullptr, nullptr, assets, watermark, lut, output, path);
 }

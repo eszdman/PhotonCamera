@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_reprocess_raw">Reprocess RAW</string>
+    <string name="gallery_reprocessing_raw">Reprocessing RAW…</string>
+    <string name="gallery_reprocess_saved">Saved: %1$s</string>
+    <string name="gallery_reprocess_failed">Could not reprocess this RAW image.</string>
+    <string name="gallery_reprocess_queue_progress">Reprocessing RAW %1$d of %2$d</string>
+    <string name="gallery_reprocess_queue_result">RAW queue finished: %1$d saved, %2$d failed.</string>
+</resources>

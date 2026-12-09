@@ -1,0 +1,29 @@
+#include "android/DngInput.hpp"
+#include "halfConvert.h"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+int main(int argc,char**argv) try {
+    check(argc>=2,"usage: dng_check FIXTURE_DIRECTORY [REAL_DNG ...]");
+    const std::string fixtures=argv[1];
+    using namespace photon::post;
+    const int rotation[]{0,0,180,180,0,90,90,270,270};
+    for(int o=1;o<=8;++o) for(auto endian:{"le","be"}) {
+        PostPipelineSettings p;
+        auto d=loadDng(fixtures+"/test-"+std::to_string(o)+"-"+endian+".dng",p,1);
+        check(d.size.x==16&&d.size.y==16,"crop dimensions");check(p.bayer.cfaPattern==3,"odd crop CFA phase");
+        check(d.pixels[0]==f32ToF16((512.f-3.5f)/(1023.f-3.5f)),"fractional black (first sample)");
+        check(d.pixels[1]==f32ToF16((512.f-2.5f)/(1023.f-2.5f)),"fractional black (second sample)");
+        check(p.display.rotationDegrees==rotation[o],"orientation rotation");
+        check(p.display.mirror==(o==2||o==4||o==5||o==7),"orientation mirror");
+        check(p.linear.whitePoint[0]==.5f&&p.linear.whitePoint[1]==1.f&&p.linear.whitePoint[2]==.75f,"white balance");
+        float xyz[3]{},rgb[3]{};
+        for(int y=0;y<3;++y)for(int x=0;x<3;++x)xyz[y]+=p.tone.sensorToIntermediate[y*3+x]*p.linear.whitePoint[x];
+        for(int y=0;y<3;++y)for(int x=0;x<3;++x)rgb[y]+=p.tone.intermediateToSRGB[y*3+x]*xyz[x];
+        for(float v:rgb)check(std::abs(v-1.f)<.001f,"neutral transforms to neutral sRGB");
+    }
+    bool failed=false;try{PostPipelineSettings p;loadDng(fixtures+"/invalid.dng",p,1);}catch(const std::exception&){failed=true;}check(failed,"invalid file rejection");
+    std::cout<<"16 endian/orientation fixtures passed: fractional black, odd crop CFA, white balance, neutral color; invalid input rejected\n";
+    for(int i=2;i<argc;++i){PostPipelineSettings p;auto d=loadDng(argv[i],p,1);std::cout<<argv[i]<<": "<<d.size.x<<"x"<<d.size.y<<" CFA="<<p.bayer.cfaPattern<<" rotation="<<p.display.rotationDegrees<<" samples="<<d.pixels.size()<<"\n";}
+} catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}
