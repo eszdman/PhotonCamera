@@ -71,6 +71,7 @@ struct MergeFramesSettings {
 #include "esd4d/MergeQueue.hpp"
 #include <algorithm>
 #include <cmath>
+#include <thread>
 #include <utility>
 
 namespace photon::esd4d {
@@ -159,7 +160,7 @@ void MergeFrames::run(BurstState& state) {
         std::all_of(state.frames.begin(), state.frames.end(), [&](const BurstFrame& f) {
             return f.layerMultiplier == state.frames.front().layerMultiplier;
         });
-    MergeQueue queue(state.context, geometry, std::exchange(state.reference.quads, {}),
+    auto queue = std::make_shared<MergeQueue>(state.context, geometry, std::exchange(state.reference.quads, {}),
                      state.result.kernelMap, mode, settings.mappedBayerInput, track, bool(options.inspectMerge));
     state.mark("referenceUpload");
     alignment.releaseReferenceForMerge();
@@ -171,7 +172,7 @@ void MergeFrames::run(BurstState& state) {
     while (auto matched = alignment.awaitNextFrame()) {
         state.mark("alignmentWait");
         const auto& frame = matched->frame;
-        queue.packBayer(options.sensor, frame.pixels, frame.format, state.reference.exposure, options.timings);
+        queue->packBayer(options.sensor, frame.pixels, frame.format, state.reference.exposure, options.timings);
         auto& field = matched->warp;
         if (state.useHalide) {
             field.sampling = settings.halideMergeSampling;
@@ -186,7 +187,7 @@ void MergeFrames::run(BurstState& state) {
         field.sensorNoiseO = float(noise.o);
         const float exposure = frame.exposure();
         if (options.inspectMotion) options.inspectMotion(matched->index, field);
-        auto gpu = queue.beginFrame(&field, noiseS, noiseO, exposure, options.mergeGpuTimings);
+        auto gpu = queue->beginFrame(&field, noiseS, noiseO, exposure, options.mergeGpuTimings);
 
         // warp.comp projects the alternate into the reference CFA coordinates.
         gpu.mark("warp");
@@ -204,9 +205,9 @@ void MergeFrames::run(BurstState& state) {
                            CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap))
                .writeTo(CombineShader::Output(gpu.next));
         const float weight = 1.f / gpu.exposureCount;
-        queue.submit(gpu);
+        queue->submit(gpu);
         if (options.inspectMerge) {
-            queue.wait();
+            queue->wait();
             std::vector<std::shared_ptr<kp::Memory>> planes{gpu.previous, gpu.aligned, gpu.next};
             auto readback = gpu.gpu.sequence();
             readback->record<kp::OpMemoryBarrier>(planes, vk::AccessFlagBits::eShaderWrite,
@@ -221,7 +222,7 @@ void MergeFrames::run(BurstState& state) {
         state.mark("releaseFrame");
     }
     state.mark("alignmentWait");
-    state.result.normalizedBayer = queue.normalizedBayer(options.timings);
+    state.result.normalizedBayer = queue->normalizedBayer(options.timings);
     state.mark("unpackOutput");
     if (track) {
         auto info = std::make_shared<DenoiseSupport>();
@@ -229,9 +230,16 @@ void MergeFrames::run(BurstState& state) {
         info->height = geometry.rawHalfHeight + geometry.shiftY;
         info->frames = int(state.frames.size());
         info->singleFrameNoise = {float(noise.s), float(noise.o)};
-        info->effective = queue.effectiveCounts();
+        info->effective = queue->effectiveCounts();
         state.result.denoiseSupport = std::move(info);
         state.mark("exportDenoiseSupport");
+    }
+    // Destroying the queue waits slot fences and frees its tensors. The
+    // merged output is already read back above, so do that off the burst
+    // critical path instead of stalling the next stages on teardown.
+    try {
+        std::thread([owned = std::move(queue)]() mutable {}).detach();
+    } catch (...) {
     }
 }
 
