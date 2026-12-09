@@ -7,6 +7,8 @@
 #include "framework/kompute/ShaderProgram.hpp"
 #include "framework/kompute/ImageWorkgroup.hpp"
 #include <kompute/Kompute.hpp>
+#include <map>
+#include <mutex>
 #include <algorithm>
 #include <array>
 #include <type_traits>
@@ -93,9 +95,47 @@ template <class Shader, class... Outputs> constexpr void checkOutputs() {
                   "writeTo requires writable ports from this shader");
 }
 
+// Process-wide pass cache shared across shots on the same device. Entries
+// are keyed by shader, workgroup shape and buffer identities; pooled planes
+// recur across shots, so pipelines/descriptor sets are created once instead
+// of per segment. Retention is bounded by unique-buffer bytes with
+// clear-all eviction.
+struct PassCacheKey {
+    const char* shader;
+    std::array<uint32_t, 3> groups;
+    std::vector<kp::Memory*> buffers;
+    bool tileVariant = false;
+    HalfStorage storage = HalfStorage::packedBuffer;
+    bool operator<(const PassCacheKey& o) const {
+        if (shader != o.shader) return shader < o.shader;
+        if (groups != o.groups) return groups < o.groups;
+        if (tileVariant != o.tileVariant) return tileVariant < o.tileVariant;
+        if (storage != o.storage) return storage < o.storage;
+        return buffers < o.buffers;
+    }
+};
+struct CachedPass {
+    Resources buffers;
+    std::shared_ptr<kp::Algorithm> algorithm;
+};
+struct PassCacheState {
+    std::mutex mutex;
+    std::map<PassCacheKey, std::shared_ptr<CachedPass>> entries;
+    std::map<kp::Memory*, size_t> retainedBytesByBuffer;
+    size_t retainedBytes = 0;
+};
+std::shared_ptr<PassCacheState> passCacheFor(kp::Manager& gpu);
+std::shared_ptr<CachedPass> passCacheFind(const std::shared_ptr<PassCacheState>& cache,
+                                          const PassCacheKey& key);
+std::shared_ptr<CachedPass> passCacheInsert(const std::shared_ptr<PassCacheState>& cache,
+                                            PassCacheKey key, std::shared_ptr<CachedPass> pass);
+PassCacheKey passCacheKey(const char* shader, const std::array<uint32_t, 3>& groups,
+                          const Resources& buffers, bool tileVariant, HalfStorage storage);
+
 class FramePasses {
   public:
-    FramePasses(kp::Manager& gpu, kp::Sequence& sequence) : storage(postStorage(gpu)), gpu_(gpu), sequence_(&sequence) {}
+    FramePasses(kp::Manager& gpu, kp::Sequence& sequence)
+        : storage(postStorage(gpu)), gpu_(gpu), sequence_(&sequence), cache_(passCacheFor(gpu)) {}
     HalfStorage storage;
 
     // Chunked submission swaps the recording sequence between segments; the
@@ -160,38 +200,33 @@ class FramePasses {
             computeBarrier(*sequence_, buffers);
             sequence_->record<kp::OpAlgoDispatch>(pass);
         } else {
-            // Iterations and equal-sized bands reuse the same pipeline and descriptors.
-            auto match = std::find_if(cache_.begin(), cache_.end(), [&](const Prepared& e) {
-                return e.shader == Shader::asset && e.groups == groups && e.buffers == buffers;
-            });
-            if (match != cache_.end()) {
-                pass = match->algorithm;
+            // Iterations, equal-sized bands and later shots on this device
+            // reuse the same pipeline and descriptors.
+            const auto key = passCacheKey(Shader::asset, groups, buffers, false, storage);
+            if (auto cached = passCacheFind(cache_, key)) {
+                pass = cached->algorithm;
             } else {
                 pass = postAlgorithm(gpu_, buffers, shaderWords(storage, Shader::asset), groups,
                                      std::vector{params}, Shader::halfTexels(), storage);
-                cache_.push_back({Shader::asset, groups, buffers, pass});
+                passCacheInsert(cache_, key, std::make_shared<CachedPass>(CachedPass{buffers, pass}));
             }
             computeBarrier(*sequence_, buffers);
             sequence_->record<kp::OpAlgoDispatch>(pass, std::vector<typename Shader::Parameters>{params});
         }
     }
-    void clear() { cache_.clear(); }
+    // The cache is process-wide now; segment boundaries no longer clear it.
+    void clear() {}
 
   private:
-    struct Prepared {
-        const char* shader;
-        std::array<uint32_t, 3> groups;
-        Resources buffers;
-        std::shared_ptr<kp::Algorithm> algorithm;
-    };
-    std::vector<Prepared> cache_;
+    std::shared_ptr<PassCacheState> cache_;
     kp::Manager& gpu_;
     kp::Sequence* sequence_;
 };
 
 class TilePasses {
   public:
-    TilePasses(kp::Manager& gpu, HalfStorage storage) : gpu_(gpu), storage_(storage) {}
+    TilePasses(kp::Manager& gpu, HalfStorage storage)
+        : gpu_(gpu), storage_(storage), cache_(passCacheFor(gpu)) {}
 
     struct GridRecorder {
         TilePasses& passes;
@@ -216,13 +251,10 @@ class TilePasses {
     void record(kp::Sequence& sequence, const Tile& tile) const;
 
   private:
-    struct Pass {
-        Resources buffers;
-        std::shared_ptr<kp::Algorithm> algorithm;
-    };
     void prepare(const char* shader, const kp::Workgroup& groups, Resources buffers, const HalfTexels& texels);
     kp::Manager& gpu_;
     HalfStorage storage_;
-    std::vector<Pass> passes_;
+    std::shared_ptr<PassCacheState> cache_;
+    std::vector<std::shared_ptr<CachedPass>> passes_;
 };
 } // namespace photon::post
