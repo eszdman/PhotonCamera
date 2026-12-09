@@ -59,7 +59,7 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
                 // Unpack into private storage. The verifier may still be reading
                 // the original packed bytes or normalized plane until get().
                 std::vector<std::uint16_t> decoded;
-                if (!frame.packedRaw10.empty()) decoded = frame.unpackRaw10(options.sensor);
+                if (frame.hasPacked()) decoded = frame.unpackRaw10(options.sensor);
                 std::optional<Warp> early;
                 if (preview.repairs.valid()) {
                     decodeTime += CaptureTimings::Clock::now() - decodeStart;

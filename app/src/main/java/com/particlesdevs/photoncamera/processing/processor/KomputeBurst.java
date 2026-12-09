@@ -97,12 +97,14 @@ final class KomputeBurst {
 
     private void collect(long burst, boolean useGyro) {
         ImageFrame ref = frames.get(0);
+        // Packed10 frames are borrowed by native code as spans (zero-copy);
+        // their buffers must stay alive until the burst finishes, so collect
+        // never closes frames -- merge()'s finally block does.
         for (ImageFrame frame : frames) {
             float[] h = useGyro && frame != ref ? GyroAlignment.between(ref, frame, params) : null;
             add(burst, frame.buffer, frame.packedBits, frame.fp16, frame.pair.layerMpy,
                     frame.pair.iso, frame.pair.exposure, frame.cropOriginX, frame.cropOriginY, frame.binned,
                     h == null ? null : GyroAlignment.columnMajor(h));
-            frame.close();
         }
     }
 

@@ -42,9 +42,10 @@ void NormalizeFrames::run(BurstState& state) {
         if (!std::isfinite(frame.layerMultiplier) || frame.layerMultiplier <= 0 ||
             !std::isfinite(frame.exposure()))
             throw std::invalid_argument("Invalid exposure multiplier");
-        if (!frame.packedRaw10.empty()) {
+        if (frame.hasPacked()) {
             // The detector and alignment worker can read the same packed alternates.
-            if (frame.packedRaw10.size() < (uint64_t(options.sensor.width) * options.sensor.height * 10 + 7) / 8)
+            const size_t packedBytes = frame.packedSpan != nullptr ? frame.packedSpanBytes : frame.packedRaw10.size();
+            if (packedBytes < (uint64_t(options.sensor.width) * options.sensor.height * 10 + 7) / 8)
                 throw std::invalid_argument("Invalid packed RAW10 plane");
             if (!streamAlternates || &frame == &frames.front()) frame.useDecodedRaw10(frame.unpackRaw10(options.sensor));
         } else {
