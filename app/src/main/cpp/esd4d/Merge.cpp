@@ -32,7 +32,7 @@ struct RobustMerge::Replay {
 };
 
 RobustMerge::RobustMerge(Geometry geometry, const PackedQuads& reference, const PackedQuads& kernelMap, bool robust)
-    : RobustMerge(std::make_shared<gpu::ComputeContext>(), geometry, reference, kernelMap, robust) {}
+    : RobustMerge(gpu::ComputeContext::shared(), geometry, reference, kernelMap, robust) {}
 
 RobustMerge::RobustMerge(std::shared_ptr<gpu::ComputeContext> context, Geometry geometry, const PackedQuads& reference,
                          const PackedQuads& kernelMap, bool robust, bool mappedInput, bool coverage) {

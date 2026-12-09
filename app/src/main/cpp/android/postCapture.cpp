@@ -217,7 +217,7 @@ Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
             stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
         using photon::gpu::ComputeContext;
         wall.mark("metadataAndAssets");
-        auto ctx = std::make_unique<ComputeContext>(cache, ComputeContext::QueuePriority::background);
+        auto ctx = ComputeContext::shared(cache, ComputeContext::QueuePriority::background);
         wall.mark("createContext");
         SdrImage gain{};
         auto readback = renderPostReadback(*ctx, size, input, bytes / 2, p, shot.flag("hdr") ? &gain : nullptr, gainScale);

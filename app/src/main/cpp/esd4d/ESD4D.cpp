@@ -50,7 +50,7 @@ bool usesHalideAlignment(const BurstOptions& options, std::size_t frameCount) {
 }
 
 BurstResult processBurst(const BurstOptions& options, std::vector<BurstFrame> frames) {
-    return processBurst(options, std::move(frames), std::make_shared<gpu::ComputeContext>(options.pipelineCacheDirectory));
+    return processBurst(options, std::move(frames), gpu::ComputeContext::shared(options.pipelineCacheDirectory));
 }
 
 BurstResult processBurst(const BurstOptions& options, std::vector<BurstFrame> frames,

@@ -5,13 +5,13 @@
 namespace photon::android {
 // The context owns the Vulkan device. Release the mapped readback before it.
 struct NativeFrame {
-    std::unique_ptr<gpu::ComputeContext> context;
+    std::shared_ptr<gpu::ComputeContext> context;
     post::SdrReadback base;
     post::SdrImage gain;
     float gainScale;
     float gainMax = 0;
 
-    NativeFrame(std::unique_ptr<gpu::ComputeContext> ctx, post::SdrReadback pixels,
+    NativeFrame(std::shared_ptr<gpu::ComputeContext> ctx, post::SdrReadback pixels,
                post::SdrImage gainMap, float scale)
         : context(std::move(ctx)), base(std::move(pixels)), gain(std::move(gainMap)), gainScale(scale) {}
     void writeBase(int fd, int quality, const std::vector<uint8_t>& app1) const;

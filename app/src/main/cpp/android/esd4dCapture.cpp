@@ -138,7 +138,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
         env->ReleaseStringUTFChars(cache, path);
         if (opt.tunables.alignerSelect == AlignerSelect::flownet && !opt.tunables.gyroOnly)
             opt.motion = makeFlowNetMotion(opt.sensor, AAssetManager_fromJava(env, assets));
-        auto ctx = std::make_shared<photon::gpu::ComputeContext>(opt.pipelineCacheDirectory);
+        auto ctx = photon::gpu::ComputeContext::shared(opt.pipelineCacheDirectory);
         checkMergeLimits(*ctx, geometry, opt.tunables.mergeType == MergeType::cfaCoverage);
         auto cls = env->GetObjectClass(self);
         auto method = [&](const char* name, const char* signature) {
