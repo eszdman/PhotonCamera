@@ -154,7 +154,8 @@ std::vector<std::uint16_t> unpackNormalizedRaw10(const Sensor& s, const std::uin
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
     // Four samples end at a byte boundary. Other even widths can start a row mid-byte.
     if (s.width % 4 == 0) {
-        for (int y = 0; y < s.height; ++y) {
+        parallelRowBands(s.height, [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; ++y) {
             const auto* black = s.black.data() + 2 * (y & 1);
             const float a = photon::inverseRawRange(s.white, black[0]);
             const float b = photon::inverseRawRange(s.white, black[1]);
@@ -172,6 +173,7 @@ std::vector<std::uint16_t> unpackNormalizedRaw10(const Sensor& s, const std::uin
             for (int x = bulk; x < s.width; ++x)
                 dst[x] = photon::normalizeSample(dst[x], black[x & 1], (x & 1) ? b : a);
         }
+        });
         return output;
     }
 #endif
@@ -262,7 +264,8 @@ std::vector<std::uint16_t> unpackBayer(const Geometry& g, const std::uint32_t* p
     const int width = 2 * g.rawHalfWidth, height = 2 * g.rawHalfHeight;
     const int pitch = g.rawHalfWidth + g.shiftX;
     std::vector<std::uint16_t> out(std::size_t(width) * height);
-    for (int y = 0; y < height; ++y) {
+    parallelRowBands(height, [&](int yBegin, int yEnd) {
+    for (int y = yBegin; y < yEnd; ++y) {
         const int sy = y + g.shiftY;
         const int rowInQuad = sy % 2;
         const auto* quad = packed + std::size_t(sy / 2) * pitch * 2;
@@ -293,6 +296,7 @@ std::vector<std::uint16_t> unpackBayer(const Geometry& g, const std::uint32_t* p
         }
         if (g.shiftX) *dst = clampHalf(std::uint16_t(quad[rowInQuad]));
     }
+    });
     return out;
 }
 
@@ -328,7 +332,8 @@ std::vector<float> kernelLuma(const Geometry& g, const PackedQuads& image) {
     validatePacked(g, image.size());
     int w = g.rawHalfWidth + g.shiftX, h = g.rawHalfHeight + g.shiftY, pitch = kernelLumaWidth(g);
     std::vector<float> out(std::size_t(pitch) * h);
-    for (int y = 0; y < h; ++y) {
+    parallelRowBands(h, [&](int yBegin, int yEnd) {
+    for (int y = yBegin; y < yEnd; ++y) {
         const auto* row = image.data() + std::size_t(y) * w * 2;
         auto* dst = out.data() + std::size_t(y) * pitch;
         int x = 0;
@@ -347,6 +352,7 @@ std::vector<float> kernelLuma(const Geometry& g, const PackedQuads& image) {
         }
         std::fill(dst + w, dst + pitch, dst[w - 1]);
     }
+    });
     return out;
 }
 } // namespace photon::esd4d

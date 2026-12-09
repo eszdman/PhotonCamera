@@ -5,6 +5,8 @@
 #pragma once
 #include "halfConvert.h"
 #include <cstddef>
+#include <thread>
+#include <vector>
 
 namespace photon {
 // Input and output may alias. Each vector load precedes its corresponding stores.
@@ -33,6 +35,26 @@ inline uint16x8_t normalizeRaw8(uint16x8_t samples, float32x4_t black, float32x4
 }
 #endif
 
+// Runs fn(begin, end) over row bands of [0, rows) across threads; bands
+// write disjoint rows with identical per-row math (bit-identical results).
+template <class Fn>
+inline void parallelNormalizeBands(int rows, Fn&& fn) {
+    constexpr int threads = 4;
+    if (rows < 64) {
+        fn(0, rows);
+        return;
+    }
+    std::vector<std::thread> pool;
+    pool.reserve(threads - 1);
+    for (int t = 1; t < threads; ++t) {
+        const int begin = rows * t / threads;
+        const int end = rows * (t + 1) / threads;
+        pool.emplace_back([begin, end, &fn]() { fn(begin, end); });
+    }
+    fn(0, rows / threads);
+    for (auto& thread : pool) thread.join();
+}
+
 inline void normalizeRawPlane(const uint16_t* src, uint16_t* dst, int width, int height, float whiteLevel,
                               const float blackLevel[4]) {
     // Per-site inverse scale; guard against broken metadata (wl <= bl).
@@ -41,7 +63,8 @@ inline void normalizeRawPlane(const uint16_t* src, uint16_t* dst, int width, int
         invScale[c] = inverseRawRange(whiteLevel, blackLevel[c]);
     }
 
-    for (int row = 0; row < height; row++) {
+    parallelNormalizeBands(height, [&](int rowBegin, int rowEnd) {
+    for (int row = rowBegin; row < rowEnd; row++) {
         const int siteRow = (row & 1) * 2;
         const uint16_t* srcRow = src + (size_t)row * width;
         uint16_t* dstRow = dst + (size_t)row * width;
@@ -70,6 +93,7 @@ inline void normalizeRawPlane(const uint16_t* src, uint16_t* dst, int width, int
         }
 #endif
     }
+    });
 }
 
 } // namespace photon
