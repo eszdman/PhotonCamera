@@ -13,95 +13,74 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
     std::vector<std::promise<Warp>> slots(order_.size());
     for (auto& slot : slots) fields_.push_back(slot.get_future());
 
-    // Decode alternates on their own thread, at most a small window ahead of
-    // the matcher, so scalar raw10 unpacking overlaps Halide matching (and
-    // the reference pyramid build) instead of serializing with it. Frames are
-    // still decoded, matched, and merged in the same order with the same
-    // kernels; only the scheduling changes.
-    constexpr size_t decodeWindow = 2;
-    decoder_ = std::thread([this, &options = state.options]() {
-        try {
-            for (size_t i = 0; i < order_.size(); ++i) {
-                {
-                    std::unique_lock lock(gateMutex_);
-                    gateCv_.wait(lock, [&] { return i < matchDone_ + decodeWindow || stop_.load(); });
-                    if (stop_.load()) return;
-                }
-                auto& frame = frames_[order_[i]];
-                if (frame.hasPacked()) {
-                    const auto start = CaptureTimings::Clock::now();
-                    frame.decodeRaw10(options.sensor);
-                    decodeNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        CaptureTimings::Clock::now() - start).count();
-                }
-                {
-                    std::lock_guard lock(gateMutex_);
-                    decodeReady_ = i + 1;
-                }
-                gateCv_.notify_all();
-            }
-        } catch (...) {
-            {
-                std::lock_guard lock(gateMutex_);
-                decodeError_ = std::current_exception();
-            }
-            gateCv_.notify_all();
-        }
-    });
+    const auto& options = state.options;
+    auto noise = state.result.appliedNoise;
+    noise.s *= options.alignmentNoiseScale;
+    noise.o *= options.alignmentNoiseScale;
+    alignmentTimings_ = options.alignmentWorkerTimings;
+    const auto buildStart = CaptureTimings::Clock::now();
+    // One shared matcher: the reference pyramid is built once here (which
+    // also initializes the Halide runtime serially) and estimate() only
+    // reads it, so workers can match concurrently.
+    matcher_ = std::make_unique<PreciseAlignment>(options, frames_.front().pixels, noise);
+    pyramidNanos_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        CaptureTimings::Clock::now() - buildStart).count();
 
-    worker_ = std::async(std::launch::async, [this, &options = state.options, noise = state.result.appliedNoise,
-                         reference = std::move(frames_.front().pixels), slots = std::move(slots)]() mutable {
-        std::size_t i = 0;
-        try {
-            noise.s *= options.alignmentNoiseScale;
-            noise.o *= options.alignmentNoiseScale;
-            const auto start = CaptureTimings::Clock::now();
-            PreciseAlignment matcher(options, reference, noise);
-            std::vector<std::uint16_t>().swap(reference);
-            const auto ready = CaptureTimings::Clock::now();
-            CaptureTimings::Duration matchTime{};
-            for (; i < order_.size() && !stop_.load(); ++i) {
-                {
-                    std::unique_lock lock(gateMutex_);
-                    gateCv_.wait(lock, [&] {
-                        return decodeReady_ > i || stop_.load() || decodeError_ != nullptr;
-                    });
-                    if (decodeError_) std::rethrow_exception(decodeError_);
-                    if (stop_.load()) break;
-                }
+    // Matching is per-frame independent given the reference, and the AOT
+    // alignburst schedules make no parallel-runtime calls, so run a small
+    // worker pool: each worker decodes its claimed frame and estimates it.
+    // refineNet's shared network object is not assumed reentrant, so that
+    // configuration stays serial.
+    const size_t workerCount = options.tunables.refineNet ? 1 : 3;
+    auto sharedSlots = std::make_shared<std::vector<std::promise<Warp>>>(std::move(slots));
+    for (size_t w = 0; w < workerCount; ++w) {
+        workers_.emplace_back([this, &options, noise, sharedSlots]() {
+            auto& slots = *sharedSlots;
+            while (!stop_.load()) {
+                const size_t i = nextClaim_.fetch_add(1);
+                if (i >= order_.size()) break;
                 auto& frame = frames_[order_[i]];
-                const auto matchStart = CaptureTimings::Clock::now();
-                // Publishing the field hands the Bayer frame over to the merge thread.
-                slots[i].set_value(matcher.estimate(frame, options, noise));
-                matchTime += CaptureTimings::Clock::now() - matchStart;
-                {
-                    std::lock_guard lock(gateMutex_);
-                    matchDone_ = i + 1;
+                bool published = false;
+                try {
+                    if (frame.hasPacked()) {
+                        const auto start = CaptureTimings::Clock::now();
+                        frame.decodeRaw10(options.sensor);
+                        decodeNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            CaptureTimings::Clock::now() - start).count();
+                    }
+                    const auto start = CaptureTimings::Clock::now();
+                    Warp warp = matcher_->estimate(frame, options, noise);
+                    matchNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        CaptureTimings::Clock::now() - start).count();
+                    slots[i].set_value(std::move(warp));
+                    published = true;
+                } catch (...) {
+                    if (!published) {
+                        try {
+                            slots[i].set_exception(std::current_exception());
+                        } catch (...) {
+                        }
+                    }
+                    stop_.store(true);
+                    break;
                 }
-                gateCv_.notify_all();
             }
-            if (auto* timings = options.alignmentWorkerTimings) {
-                const auto done = CaptureTimings::Clock::now();
-                timings->add("referencePyramid", ready - start);
-                timings->add("decodeRaw10",
-                             CaptureTimings::Duration(decodeNanos_.load()));
-                timings->add("matchFrames", matchTime);
-                (void)done;
-            }
-        } catch (...) {
-            if (i == slots.size()) throw;
-            slots[i].set_exception(std::current_exception());
-        }
-    });
+        });
+    }
 #endif
 }
 
 BurstAlignment::~BurstAlignment() {
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
     stop_.store(true);
-    gateCv_.notify_all();
-    if (worker_.valid()) worker_.wait();
-    if (decoder_.joinable()) decoder_.join();
+    for (auto& worker : workers_) {
+        if (worker.joinable()) worker.join();
+    }
+    if (alignmentTimings_) {
+        alignmentTimings_->add("referencePyramid", CaptureTimings::Duration(pyramidNanos_));
+        alignmentTimings_->add("decodeRaw10", CaptureTimings::Duration(decodeNanos_.load()));
+        alignmentTimings_->add("matchFrames", CaptureTimings::Duration(matchNanos_.load()));
+    }
 #endif
 }
 
@@ -117,7 +96,7 @@ std::optional<MatchedFrame> BurstAlignment::awaitNextFrame() {
     Warp warp;
     if (motion_) warp = motion_(index, frames_.front(), frame);
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
-    else if (worker_.valid()) warp = fields_[nextPosition_].get();
+    else if (!workers_.empty()) warp = fields_[nextPosition_].get();
 #endif
     ++nextPosition_;
     return MatchedFrame{index, std::move(frame), std::move(warp)};
