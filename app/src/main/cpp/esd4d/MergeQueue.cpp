@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <thread>
 
 namespace photon::esd4d {
 namespace {
@@ -220,7 +221,24 @@ std::vector<float> MergeQueue::effectiveCounts() {
     }
     const auto* mass = support->data();
     std::vector<float> effective(count);
-    for (size_t i = 0; i < count; ++i) effective[i] = mass[i] * mass[i] / mass[count + i];
+    // Per-element derive is independent per row; split rows across threads.
+    const size_t width = size_t(geometry.rawHalfWidth + geometry.shiftX);
+    const size_t rows = count / width;
+    auto compute = [&](size_t begin, size_t end) {
+        for (size_t i = begin * width; i < end * width; ++i)
+            effective[i] = mass[i] * mass[i] / mass[count + i];
+    };
+    if (rows < 64) {
+        compute(0, rows);
+    } else {
+        std::vector<std::thread> pool;
+        for (int t = 1; t < 4; ++t) {
+            const size_t begin = rows * t / 4, end = rows * (t + 1) / 4;
+            pool.emplace_back([begin, end, &compute]() { compute(begin, end); });
+        }
+        compute(0, rows / 4);
+        for (auto& thread : pool) thread.join();
+    }
     return effective;
 }
 

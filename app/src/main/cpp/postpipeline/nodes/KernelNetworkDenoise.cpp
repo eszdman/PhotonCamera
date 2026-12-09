@@ -62,9 +62,16 @@ void KernelNetworkDenoise::run(PostState& s) {
     const auto* support = s.validDenoiseSupport();
     const auto noise = support ? support->singleFrameNoise : mergedNoise;
     const auto host = kp::Memory::MemoryTypes::eHost;
-    const Plane<Format::words> counts = support
-        ? Plane<Format::words>{s.gpu.tensorT(support->effective, host), {support->width, support->height}}
-        : Plane<Format::words>{s.gpu.tensorT(std::vector<float>{1.f}, host), {1,1}};
+    Plane<Format::words> counts;
+    if (support) {
+        auto pooled = std::static_pointer_cast<kp::TensorT<float>>(
+            gpu::pooledHostFloats(s.gpu, support->effective.size()));
+        std::memcpy(pooled->data(), support->effective.data(),
+                    support->effective.size() * sizeof(float));
+        counts = {pooled, {support->width, support->height}};
+    } else {
+        counts = {s.gpu.tensorT(std::vector<float>{1.f}, host), {1, 1}};
+    }
     const auto gains = s.settings.sensorGains();
 
     const auto source = pyramid<4>(s, s.rgb);
