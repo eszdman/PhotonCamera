@@ -57,7 +57,8 @@ void RenderGainMap::run(PostState& s) {
     program.setVar(hdr_gainmap::uLuma, displayP3_
             ? std::array<float, 3>{0.2289746f, 0.6917385f, 0.0792869f}
             : std::array<float, 3>{0.2126f, 0.7152f, 0.0722f});
-    auto output = s.gpu.tensorT<uint32_t>(size_t(base.size.x) * base.size.y);
+    auto output = std::static_pointer_cast<kp::TensorT<uint32_t>>(
+        gpu::pooledDeviceWords(s.gpu, size_t(base.size.x) * base.size.y));
     program.bindInputs(hdr_gainmap::InputBuffer(base), hdr_gainmap::LBuffer(s.sceneLuma))
         .writeTo(Sdr{output, base.size});
     s.download({output});
