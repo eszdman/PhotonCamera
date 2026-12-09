@@ -109,17 +109,18 @@ final class KomputeBurst {
     private void collect(long burst, boolean useGyro) {
         ImageFrame ref = frames.get(0);
         int count = frames.size();
+        // Packed10 frames are borrowed by native code as spans (zero-copy);
+        // their buffers must stay alive until the burst finishes, so collect
+        // never closes frames -- merge()'s finally block does.
         if (count <= 2) {
             for (int i = 0; i < count; i++) {
                 ImageFrame frame = frames.get(i);
                 addFrame(burst, i, ref, frame, useGyro);
-                frame.close();
             }
             return;
         }
-        // Each native add copies tens of MB; run the copies concurrently into
-        // indexed slots so frame order (and the reference at index 0) is
-        // preserved. Frames are closed only after every task has finished.
+        // Register frames concurrently into indexed slots so frame order
+        // (and the reference at index 0) is preserved.
         List<Future<?>> tasks = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             final int index = i;
@@ -142,7 +143,6 @@ final class KomputeBurst {
                 if (failure == null) failure = e.getCause();
             }
         }
-        for (ImageFrame frame : frames) frame.close();
         if (interrupted) Thread.currentThread().interrupt();
         if (failure != null) {
             if (failure instanceof RuntimeException) throw (RuntimeException) failure;

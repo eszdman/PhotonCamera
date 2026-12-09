@@ -28,7 +28,7 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
                     if (stop_.load()) return;
                 }
                 auto& frame = frames_[order_[i]];
-                if (!frame.packedRaw10.empty()) {
+                if (frame.hasPacked()) {
                     const auto start = CaptureTimings::Clock::now();
                     frame.decodeRaw10(options.sensor);
                     decodeNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(

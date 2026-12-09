@@ -77,7 +77,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             size_t bytes = (uint64_t(count) * bits + 7) / 8;
             const auto* data = static_cast<const uint8_t*>(buffer(env, raw, bytes));
             if (bits == 10) {
-                frame.packedRaw10.assign(data, data + bytes);
+                // Zero-copy: borrow the caller's buffer. Java keeps it alive
+                // until the burst has been processed (merge() finally-close).
+                frame.packedSpan = data;
+                frame.packedSpanBytes = bytes;
             } else {
                 frame.pixels = unpackSensorBits(sensor, data, bytes, bits);
             }

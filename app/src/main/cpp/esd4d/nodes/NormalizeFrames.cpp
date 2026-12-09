@@ -40,7 +40,7 @@ void NormalizeFrames::run(BurstState& state) {
         if (!std::isfinite(frame.layerMultiplier) || frame.layerMultiplier <= 0 ||
             !std::isfinite(frame.exposure()))
             throw std::invalid_argument("Invalid exposure multiplier");
-        if (!frame.packedRaw10.empty()) {
+        if (frame.hasPacked()) {
             if (!streamAlternates || &frame == &frames.front()) frame.decodeRaw10(options.sensor);
         } else {
             normalizeBayer(options.sensor, frame.pixels, frame.format);

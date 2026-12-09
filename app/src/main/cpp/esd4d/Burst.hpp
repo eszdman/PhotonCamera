@@ -23,9 +23,21 @@ struct BurstFrame {
     std::optional<std::array<float, 9>> homography;
     // Owned until the first consumer needs a normalized Bayer plane.
     std::vector<std::uint8_t> packedRaw10;
+    // Borrowed packed10 span into the caller's buffer (zero-copy collect).
+    // Valid only until decodeRaw10 consumes it; the caller must keep the
+    // backing buffer alive until the burst finishes (KomputeBurst does).
+    const std::uint8_t* packedSpan = nullptr;
+    size_t packedSpanBytes = 0;
+    bool hasPacked() const { return packedSpan != nullptr || !packedRaw10.empty(); }
     float exposure() const { return 1.f / layerMultiplier; }
     void decodeRaw10(const Sensor& sensor) {
-        pixels = unpackNormalizedRaw10(sensor, packedRaw10.data(), packedRaw10.size());
+        if (packedSpan) {
+            pixels = unpackNormalizedRaw10(sensor, packedSpan, packedSpanBytes);
+            packedSpan = nullptr;
+            packedSpanBytes = 0;
+        } else {
+            pixels = unpackNormalizedRaw10(sensor, packedRaw10.data(), packedRaw10.size());
+        }
         format = SampleFormat::NormalizedF16;
         std::vector<std::uint8_t>().swap(packedRaw10);
     }
