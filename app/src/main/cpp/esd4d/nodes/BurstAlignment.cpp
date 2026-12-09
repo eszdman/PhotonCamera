@@ -7,24 +7,30 @@
 
 namespace photon::esd4d {
 
-BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order)
+BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order, bool launchBuilderNow)
     : motion_(state.options.motion), frames_(state.frames), order_(std::move(order)) {
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
     if (!state.useHalide) return;
 
     std::vector<std::promise<Warp>> slots(order_.size());
     for (auto& slot : slots) fields_.push_back(slot.get_future());
+    sharedSlots_ = std::make_shared<std::vector<std::promise<Warp>>>(std::move(slots));
+    alignmentTimings_ = state.options.alignmentWorkerTimings;
+    if (launchBuilderNow) launchBuilder(state.options, state.result.appliedNoise);
+#endif
+}
 
-    const auto& options = state.options;
-    auto noise = state.result.appliedNoise;
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+void BurstAlignment::launchBuilder(const BurstOptions& options, NoiseModel noise) {
+    if (builderLaunched_.exchange(true)) return;
     noise.s *= options.alignmentNoiseScale;
     noise.o *= options.alignmentNoiseScale;
-    alignmentTimings_ = options.alignmentWorkerTimings;
     // Build the shared matcher (reference pyramid) on a builder thread so it
-    // overlaps the main thread's GenerateKernelMap instead of blocking the
-    // constructor; workers decode their claimed frame first, then wait for
-    // the matcher before estimating. Building here also initializes the
-    // Halide runtime serially before any concurrent estimate() calls.
+    // overlaps later main-thread stages instead of blocking construction;
+    // workers decode their claimed frame first, then wait for the matcher
+    // before estimating. Building on one thread also initializes the Halide
+    // runtime serially before any concurrent estimate() calls. The reference
+    // copy is taken here, before releaseReferenceForMerge can clear it.
     builder_ = std::thread([this, &options, noise, reference = frames_.front().pixels]() mutable {
         const auto buildStart = CaptureTimings::Clock::now();
         try {
@@ -41,6 +47,16 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
         }
         readyCv_.notify_all();
     });
+}
+#endif
+
+void BurstAlignment::startWorkers(const BurstOptions& options, NoiseModel noise) {
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+    if (workersLaunched_ || !sharedSlots_) return;
+    workersLaunched_ = true;
+    launchBuilder(options, noise);
+    noise.s *= options.alignmentNoiseScale;
+    noise.o *= options.alignmentNoiseScale;
 
     // Matching is per-frame independent given the reference, and the AOT
     // alignburst schedules make no parallel-runtime calls, so run a small
@@ -48,9 +64,8 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
     // refineNet's shared network object is not assumed reentrant, so that
     // configuration stays serial.
     const size_t workerCount = options.tunables.refineNet ? 1 : 4;
-    auto sharedSlots = std::make_shared<std::vector<std::promise<Warp>>>(std::move(slots));
     for (size_t w = 0; w < workerCount; ++w) {
-        workers_.emplace_back([this, &options, noise, sharedSlots]() {
+        workers_.emplace_back([this, &options, noise, sharedSlots = sharedSlots_]() {
             // Workers already parallelize across frames; row-parallel decode
             // inside each worker would oversubscribe the cores.
             normalizeRowThreads() = 1;
@@ -96,6 +111,9 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
             }
         });
     }
+#else
+    (void)options;
+    (void)noise;
 #endif
 }
 

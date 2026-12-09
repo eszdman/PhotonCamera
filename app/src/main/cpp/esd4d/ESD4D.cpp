@@ -61,6 +61,7 @@ BurstResult processBurst(const BurstOptions& options, std::vector<BurstFrame> fr
 
     BurstGraph nodes;
     nodes.add(node::NormalizeFrames);
+    nodes.add(node::PrebuildPyramid);
     nodes.add(node::PackReference);
     if (options.tunables.enableAdaptiveNoise) nodes.add(node::EstimateNoise);
     if (options.tunables.enableHotPixelCorrection) nodes.add(node::RepairHotPixels);

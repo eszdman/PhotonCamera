@@ -30,7 +30,10 @@ struct MatchedFrame {
 // outlive this object, including while the Halide producer is joining.
 class BurstAlignment {
   public:
-    BurstAlignment(BurstState&, std::vector<std::size_t> order);
+    // launchBuilderNow starts only the pyramid builder thread (early path);
+    // workers always start via startWorkers() with the final noise model.
+    BurstAlignment(BurstState&, std::vector<std::size_t> order, bool launchBuilderNow = false);
+    void startWorkers(const BurstOptions& options, NoiseModel noise);
     ~BurstAlignment();
     BurstAlignment(const BurstAlignment&) = delete;
     BurstAlignment& operator=(const BurstAlignment&) = delete;
@@ -53,6 +56,10 @@ class BurstAlignment {
     std::atomic<bool> stop_{false};
     std::vector<std::future<Warp>> fields_;
     std::unique_ptr<PreciseAlignment> matcher_;
+    std::shared_ptr<std::vector<std::promise<Warp>>> sharedSlots_;
+    std::atomic<bool> builderLaunched_{false};
+    bool workersLaunched_ = false;
+    void launchBuilder(const BurstOptions& options, NoiseModel noise);
     std::thread builder_;
     std::mutex readyMutex_;
     std::condition_variable readyCv_;
