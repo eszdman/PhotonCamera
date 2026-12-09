@@ -34,7 +34,10 @@ class ComputeContext {
 std::shared_ptr<kp::Memory> pooledHalfImage(kp::Manager& gpu, int width, int height, int channels);
 std::shared_ptr<kp::Memory> pooledTensorWords(kp::Manager& gpu, size_t elements);
 std::shared_ptr<kp::Memory> pooledTensorFloats(kp::Manager& gpu, size_t elements);
+// Device+host words (CPU-readable mapped storage, e.g. merge accumulators).
+std::shared_ptr<kp::Memory> pooledDeviceWords(kp::Manager& gpu, size_t elements);
 // Host-visible staging variants (separately capped retention).
 std::shared_ptr<kp::Memory> pooledHostWords(kp::Manager& gpu, size_t elements);
 std::shared_ptr<kp::Memory> pooledHostHalfs(kp::Manager& gpu, size_t elements);
+std::shared_ptr<kp::Memory> pooledHostFloats(kp::Manager& gpu, size_t elements);
 } // namespace photon::gpu

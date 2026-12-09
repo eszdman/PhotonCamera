@@ -34,15 +34,28 @@ MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQua
     // FP32 site totals alongside the original per-quad robust support.
     // Uploads are staged async: host tensors are filled now, copies are
     // recorded and submitted, and beginFrame awaits them before first use.
-    accumulator[0] = gpu.tensorT<std::uint32_t>(base.size(), kp::Memory::MemoryTypes::eStorage);
-    accumulator[1] = gpu.tensorT<std::uint32_t>(base.size());
-    aligned = gpu.tensorT<std::uint32_t>(base.size() * (coverage ? 2 : 1),
-        readAligned ? kp::Memory::MemoryTypes::eDevice : kp::Memory::MemoryTypes::eStorage);
+    // Accumulators must stay CPU-readable (normalizedBayer unpacks on CPU),
+    // so pool them as eDevice tensors, matching the original memory type.
+    accumulator[0] = std::static_pointer_cast<kp::TensorT<std::uint32_t>>(
+        gpu::pooledDeviceWords(gpu, base.size()));
+    accumulator[1] = std::static_pointer_cast<kp::TensorT<std::uint32_t>>(
+        gpu::pooledDeviceWords(gpu, base.size()));
+    aligned = readAligned
+        ? gpu.tensorT<std::uint32_t>(base.size() * (coverage ? 2 : 1), kp::Memory::MemoryTypes::eDevice)
+        : std::static_pointer_cast<kp::TensorT<std::uint32_t>>(
+              gpu::pooledTensorWords(gpu, base.size() * (coverage ? 2 : 1)));
     const auto supportMemory = !trackDenoiseSupport ? kp::Memory::MemoryTypes::eStorage :
         gpu.getDeviceProperties().deviceType == vk::PhysicalDeviceType::eIntegratedGpu
             ? kp::Memory::MemoryTypes::eHost : kp::Memory::MemoryTypes::eDevice;
-    support = gpu.tensorT<float>(quads * (coverage ? 5 : trackDenoiseSupport ? 2 : 1), supportMemory);
-    kernelMap = gpu.tensorT<std::uint32_t>(kernels.size(), kp::Memory::MemoryTypes::eStorage);
+    support = supportMemory == kp::Memory::MemoryTypes::eHost
+        ? std::static_pointer_cast<kp::TensorT<float>>(
+              gpu::pooledHostFloats(gpu, quads * (coverage ? 5 : trackDenoiseSupport ? 2 : 1)))
+        : supportMemory == kp::Memory::MemoryTypes::eStorage
+            ? std::static_pointer_cast<kp::TensorT<float>>(
+                  gpu::pooledTensorFloats(gpu, quads * (coverage ? 5 : trackDenoiseSupport ? 2 : 1)))
+            : gpu.tensorT<float>(quads * (coverage ? 5 : trackDenoiseSupport ? 2 : 1), supportMemory);
+    kernelMap = std::static_pointer_cast<kp::TensorT<std::uint32_t>>(
+        gpu::pooledTensorWords(gpu, kernels.size()));
     {
         auto baseStaging = gpu.tensorT(base, kp::Memory::MemoryTypes::eHost);
         auto kernelStaging = gpu.tensorT(kernels, kp::Memory::MemoryTypes::eHost);

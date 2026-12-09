@@ -153,6 +153,24 @@ std::shared_ptr<kp::Memory> pooledHostHalfs(kp::Manager& gpu, size_t elements) {
                       gpu.tensorT<uint16_t>(elements, kp::Memory::MemoryTypes::eHost));
 }
 
+std::shared_ptr<kp::Memory> pooledHostFloats(kp::Manager& gpu, size_t elements) {
+    auto pool = poolFor(gpu);
+    const std::array<uint64_t, 3> key{6, uint64_t(elements), 0};
+    const size_t bytes = elements * sizeof(float);
+    if (auto memory = checkout(pool, key)) return wrapPooled(pool, key, bytes, memory);
+    return wrapPooled(pool, key, bytes,
+                      gpu.tensorT<float>(elements, kp::Memory::MemoryTypes::eHost));
+}
+
+std::shared_ptr<kp::Memory> pooledDeviceWords(kp::Manager& gpu, size_t elements) {
+    auto pool = poolFor(gpu);
+    const std::array<uint64_t, 3> key{7, uint64_t(elements), 0};
+    const size_t bytes = elements * sizeof(uint32_t);
+    if (auto memory = checkout(pool, key)) return wrapPooled(pool, key, bytes, memory);
+    return wrapPooled(pool, key, bytes,
+                      gpu.tensorT<uint32_t>(elements, kp::Memory::MemoryTypes::eDevice));
+}
+
 std::shared_ptr<kp::Memory> pooledTensorFloats(kp::Manager& gpu, size_t elements) {
     auto pool = poolFor(gpu);
     const std::array<uint64_t, 3> key{3, uint64_t(elements), 0};
