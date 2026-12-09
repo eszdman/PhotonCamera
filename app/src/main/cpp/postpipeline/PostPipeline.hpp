@@ -24,7 +24,7 @@ enum class Demosaicing { amaze, legacy, quad, monochrome, mergedRgb };
 
 struct LinearParameters {
     settings::ABLC blackLevels;
-    int tileSize = 1024;
+    int tileSize = 2048;
     float noiseS = 0, noiseO = 0, quadGradSize = 1.5f;
     std::array<float, 3> whitePoint{1, 1, 1};
     std::array<float, 4> monoBlackLevel{};
