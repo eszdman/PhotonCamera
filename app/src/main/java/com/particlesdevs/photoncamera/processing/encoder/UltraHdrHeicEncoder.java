@@ -58,14 +58,42 @@ public final class UltraHdrHeicEncoder {
         File gainTmp = null;
         try {
             gainTmp = File.createTempFile("uhdr_heic_gain_", ".heic");
-            // Base: Exif is injected by the merge.
-            StillHeicEncoder.encodeToFile(baseTmp.toPath(), sdr,
-                    width, height, null, false, displayP3, baseTenBit);
-
-            // Gain: full size, same depth as the base, so the declared tmap
-            // pixi matches the stream.
-            StillHeicEncoder.encodeToFile(gainTmp.toPath(), gain,
-                    gainWidth, gainHeight, null, false);
+            final Path gainPath = gainTmp.toPath();
+            // The gain encode is independent of the base encode (separate
+            // codec instance and temp file), so run it concurrently: the
+            // total encode time is the slower of the two instead of the sum.
+            final Throwable[] gainError = new Throwable[1];
+            Thread gainThread = new Thread(() -> {
+                try {
+                    StillHeicEncoder.encodeToFile(gainPath, gain,
+                            gainWidth, gainHeight, null, false);
+                } catch (Throwable t) {
+                    gainError[0] = t;
+                }
+            }, "UhdrGainEncode");
+            gainThread.start();
+            Throwable baseError = null;
+            try {
+                // Base: Exif is injected by the merge.
+                StillHeicEncoder.encodeToFile(baseTmp.toPath(), sdr,
+                        width, height, null, false, displayP3, baseTenBit);
+            } catch (Throwable t) {
+                baseError = t;
+            }
+            try {
+                gainThread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            }
+            if (baseError != null) {
+                if (baseError instanceof Exception) throw (Exception) baseError;
+                throw new Exception("base HEIC encode failed", baseError);
+            }
+            if (gainError[0] != null) {
+                if (gainError[0] instanceof Exception) throw (Exception) gainError[0];
+                throw new Exception("gain HEIC encode failed", gainError[0]);
+            }
 
             byte[] baseBytes = Files.readAllBytes(baseTmp.toPath());
             byte[] gainBytes = Files.readAllBytes(gainTmp.toPath());
