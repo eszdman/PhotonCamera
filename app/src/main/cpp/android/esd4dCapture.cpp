@@ -9,6 +9,7 @@
 #include "framework/kompute/ComputeContext.hpp"
 #include <cstring>
 #include <jni.h>
+#include <mutex>
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include "halide/refineNet/refine_net.h"
 #endif
@@ -22,6 +23,9 @@ namespace {
 struct Capture {
     BurstOptions options;
     std::vector<BurstFrame> frames;
+    // Guards indexed slot assignment during concurrent Java collect(); the
+    // per-frame copies themselves happen outside this lock.
+    std::mutex mutex;
 };
 Capture& capture(jlong handle) {
     if (!handle)
@@ -51,7 +55,7 @@ void* buffer(JNIEnv* env, jobject object, std::size_t bytes) {
 #endif
 
 extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_processor_KomputeBurst_add(
-    JNIEnv* env, jclass, jlong handle, jobject raw, jint bits, jboolean fp16, jfloat exposure, jint iso,
+    JNIEnv* env, jclass, jlong handle, jint index, jobject raw, jint bits, jboolean fp16, jfloat exposure, jint iso,
     jint x, jint y, jboolean binned, jfloatArray matrix) {
     try {
         auto& shot = capture(handle);
@@ -84,7 +88,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             if (fp16)
                 frame.format = SampleFormat::NormalizedF16;
         }
-        shot.frames.push_back(std::move(frame));
+        {
+            std::lock_guard lock(shot.mutex);
+            if (index < 0 || size_t(index) >= shot.frames.size()) shot.frames.resize(size_t(index) + 1);
+            shot.frames[index] = std::move(frame);
+        }
     } catch (const std::exception& e) {
         report(env, e);
     }

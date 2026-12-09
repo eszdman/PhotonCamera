@@ -20,6 +20,11 @@ import com.particlesdevs.photoncamera.util.Log;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 // One synchronous capture. JNI borrows the direct buffers only for the duration of each call.
 @Keep
@@ -28,6 +33,11 @@ final class KomputeBurst {
     private final Parameters params;
     ByteBuffer bayer;
     private ByteBuffer kernels;
+    private static final ExecutorService COLLECT_POOL = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "FrameCollect");
+        t.setDaemon(true);
+        return t;
+    });
     private Point kernelSize;
     private float kernelSigma;
 
@@ -86,17 +96,57 @@ final class KomputeBurst {
 
     private native String mergeWithTunables(int w, int h, int cfa, int white, float[] black, double s, double o,
             boolean binned, float strength, double[] tunables, String cache, AssetManager assets, Object replayDiagnostics);
-    private static native void add(long burst, ByteBuffer raw, int bits, boolean fp16, float exposure,
+    private static native void add(long burst, int index, ByteBuffer raw, int bits, boolean fp16, float exposure,
             int iso, int x, int y, boolean binned, float[] homography);
+
+    private void addFrame(long burst, int index, ImageFrame ref, ImageFrame frame, boolean useGyro) {
+        float[] h = useGyro && frame != ref ? GyroAlignment.between(ref, frame, params) : null;
+        add(burst, index, frame.buffer, frame.packedBits, frame.fp16, frame.pair.layerMpy,
+                frame.pair.iso, frame.cropOriginX, frame.cropOriginY, frame.binned,
+                h == null ? null : GyroAlignment.columnMajor(h));
+    }
 
     private void collect(long burst, boolean useGyro) {
         ImageFrame ref = frames.get(0);
-        for (ImageFrame frame : frames) {
-            float[] h = useGyro && frame != ref ? GyroAlignment.between(ref, frame, params) : null;
-            add(burst, frame.buffer, frame.packedBits, frame.fp16, frame.pair.layerMpy,
-                    frame.pair.iso, frame.cropOriginX, frame.cropOriginY, frame.binned,
-                    h == null ? null : GyroAlignment.columnMajor(h));
-            frame.close();
+        int count = frames.size();
+        if (count <= 2) {
+            for (int i = 0; i < count; i++) {
+                ImageFrame frame = frames.get(i);
+                addFrame(burst, i, ref, frame, useGyro);
+                frame.close();
+            }
+            return;
+        }
+        // Each native add copies tens of MB; run the copies concurrently into
+        // indexed slots so frame order (and the reference at index 0) is
+        // preserved. Frames are closed only after every task has finished.
+        List<Future<?>> tasks = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            final int index = i;
+            final ImageFrame frame = frames.get(i);
+            tasks.add(COLLECT_POOL.submit(() -> {
+                addFrame(burst, index, ref, frame, useGyro);
+                return null;
+            }));
+        }
+        Throwable failure = null;
+        boolean interrupted = false;
+        for (Future<?> task : tasks) {
+            try {
+                task.get();
+            } catch (InterruptedException e) {
+                interrupted = true;
+                Thread.interrupted();
+                if (failure == null) failure = e;
+            } catch (ExecutionException e) {
+                if (failure == null) failure = e.getCause();
+            }
+        }
+        for (ImageFrame frame : frames) frame.close();
+        if (interrupted) Thread.currentThread().interrupt();
+        if (failure != null) {
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            throw new IllegalStateException("Frame collect failed", failure);
         }
     }
 
