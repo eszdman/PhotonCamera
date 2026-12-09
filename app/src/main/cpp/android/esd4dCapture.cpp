@@ -10,6 +10,7 @@
 #include <cstring>
 #include <jni.h>
 #include <mutex>
+#include <thread>
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include "halide/refineNet/refine_net.h"
 #endif
@@ -215,6 +216,14 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
                 env->CallVoidMethod(self, noise, result.appliedNoise.s, result.appliedNoise.o);
             checkJava(env);
             timing.mark("copyKernelOutput");
+            // Freeing the result vectors (normalized Bayer + kernel map)
+            // costs ~100 ms in allocator teardown on this thread; the data
+            // is already copied out, so destroy it on a detached thread
+            // instead of blocking the capture path.
+            try {
+                std::thread([owned = std::move(result)]() mutable {}).detach();
+            } catch (...) {
+            }
         }
         timing.mark("releaseNativeOutput");
         auto summary = timing.summary();
