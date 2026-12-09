@@ -4,6 +4,10 @@ import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
+import android.opengl.GLES30;
+import android.opengl.GLUtils;
+
+import com.particlesdevs.photoncamera.util.Log;
 
 import static android.opengl.EGL14.EGL_HEIGHT;
 import static android.opengl.EGL14.EGL_NONE;
@@ -19,24 +23,12 @@ import static android.opengl.EGL14.eglGetDisplay;
 import static android.opengl.EGL14.eglInitialize;
 import static android.opengl.EGL14.eglMakeCurrent;
 import static android.opengl.EGL14.eglTerminate;
-import static android.opengl.GLES20.GL_COLOR_ATTACHMENT0;
-import static android.opengl.GLES20.GL_RENDERBUFFER;
-import static android.opengl.GLES20.glBindFramebuffer;
-import static android.opengl.GLES20.glBindRenderbuffer;
-import static android.opengl.GLES20.glFramebufferRenderbuffer;
-import static android.opengl.GLES20.glGenFramebuffers;
-import static android.opengl.GLES20.glGenRenderbuffers;
-import static android.opengl.GLES20.glRenderbufferStorage;
-import static android.opengl.GLES30.GL_DRAW_FRAMEBUFFER;
-import static android.opengl.GLES30.GL_RGBA8;
 
 public class GLContext implements AutoCloseable {
     private EGLDisplay mDisplay;
     private EGLContext mContext;
     private EGLSurface mSurface;
     public GLProg mProgram;
-    public final int[] bindFB = new int[1];
-    public final int[] bindRB = new int[1];
 
     public GLContext(int surfaceWidth, int surfaceHeight) {
         createContext(surfaceWidth,surfaceHeight);
@@ -71,6 +63,11 @@ public class GLContext implements AutoCloseable {
         }, 0);
         eglMakeCurrent(mDisplay, mSurface, mSurface, mContext);
         mProgram = new GLProg();
+    }
+
+    static void checkEglError(String operation) {
+        int error = GLES30.glGetError();
+        if (error != GLES30.GL_NO_ERROR) Log.v("GLContext", operation + ": " + GLUtils.getEGLErrorString(error));
     }
 
     @Override

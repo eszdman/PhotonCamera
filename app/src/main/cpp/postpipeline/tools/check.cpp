@@ -124,6 +124,20 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
         }
         require(state.rgbHistogram(bins, {1, 1, 1}) == expected, "RGB histogram bin counts");
     }
+    SdrImage bitmap{size, {}};
+    std::vector<uint32_t> expected(3 * 256);
+    for (int y = 0; y < size.y; ++y) {
+        for (int x = 0; x < size.x; ++x) {
+            unsigned r = (x + 3 * y) % 256, g = (x * y) % 256, b = (255 - y);
+            bitmap.pixels.push_back(r | (g << 8) | (b << 16) | 0xff000000u);
+            if (x % 3 == 0 && y % 3 == 0) {
+                ++expected[r];
+                ++expected[256 + g];
+                ++expected[512 + b];
+            }
+        }
+    }
+    require(rgbHistogram(context, bitmap, 256) == expected, "RGBA8 gallery histogram bin counts");
 }
 void checkTunables() {
     PostPipelineSettings shot;

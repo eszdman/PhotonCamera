@@ -9,7 +9,6 @@ import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Point;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.net.Uri;
@@ -23,44 +22,23 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.particlesdevs.photoncamera.processing.opengl.GLFormat;
-import com.particlesdevs.photoncamera.processing.opengl.GLImage;
-import com.particlesdevs.photoncamera.processing.opengl.GLTexture;
-import com.particlesdevs.photoncamera.processing.opengl.scripts.GLHistogram;
+import com.particlesdevs.photoncamera.processing.postpipeline.VulkanHistogram;
 
 import java.io.InputStream;
-import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/**
- * Gallery histogram view and computer.
- *
- * <p>The analysis runs on one long-lived worker thread that owns a single GL
- * context and a single {@link GLHistogram} for the whole gallery session, and
- * the decoded model is delivered on the main thread. Reusing one context keeps
- * the app's EGL slot count flat and removes the per-image GL setup; nothing is
- * ever computed on the UI thread.
- */
+/** Gallery RGB histogram, computed on a dedicated worker and delivered on the main thread. */
 public class Histogram extends View {
     private static final String TAG = "Histogram";
-    /** Bins of the histogram (matches the GL shader's HISTSIZE). */
     private static final int HISTOGRAM_SIZE = 256;
-    /**
-     * Longest side the histogram source is decoded to. This is the previous
-     * Glide decode's target ({@code override(800)} + fitCenter): the GL
-     * shader samples a lattice of the source, so the sample count - and with it
-     * how smooth the bars look - scales with this. Shrinking it makes the
-     * histogram visibly noisy.
-     */
+    /** Longest decoded side. The histogram samples every third pixel on each axis. */
     private static final int SOURCE_SIZE = 800;
 
     private final Paint wallPaint;
     private final PorterDuffXfermode porterDuffXfermode = new PorterDuffXfermode(PorterDuff.Mode.ADD);
     private HistogramModel histogramModel;
     private final Path wallPath = new Path();
-    /** Owned by the worker thread once created; null while idle/unused. */
-    GLHistogram glHistogram;
     private ExecutorService histogramExecutor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean closed;
@@ -82,30 +60,24 @@ public class Histogram extends View {
 
     /**
      * Decodes a small source for {@code uri} and computes its histogram on the
-     * dedicated worker, then delivers the model on the main thread. Safe to
-     * call repeatedly (the GL context and buffers are reused); the worker's
-     * queue preserves the order in which requests were made.
+     * dedicated worker, then delivers the model on the main thread in request order.
      */
-    public void analyzeAsync(@NonNull ContentResolver resolver, @NonNull Uri uri,
-                             @NonNull HistogramResultListener listener) {
-        final ExecutorService executor;
-        synchronized (this) {
-            if (closed) return;
-            if (histogramExecutor == null || histogramExecutor.isShutdown()) {
-                histogramExecutor = Executors.newSingleThreadExecutor(r -> {
-                    Thread thread = new Thread(r, "HistogramThread");
-                    thread.setPriority(Thread.MIN_PRIORITY);
-                    return thread;
-                });
-            }
-            executor = histogramExecutor;
+    public synchronized void analyzeAsync(@NonNull ContentResolver resolver, @NonNull Uri uri,
+                                          @NonNull HistogramResultListener listener) {
+        if (closed) return;
+        if (histogramExecutor == null) {
+            histogramExecutor = Executors.newSingleThreadExecutor(r -> {
+                Thread thread = new Thread(r, "HistogramThread");
+                thread.setPriority(Thread.MIN_PRIORITY);
+                return thread;
+            });
         }
-        executor.execute(() -> {
+        histogramExecutor.execute(() -> {
             HistogramModel model = null;
             Bitmap source = null;
             try {
                 source = decodeSource(resolver, uri, SOURCE_SIZE);
-                if (source != null) model = computeModel(source);
+                if (source != null) model = buildModel(VulkanHistogram.compute(source, HISTOGRAM_SIZE));
             } catch (Throwable t) {
                 Log.d(TAG, "Histogram computation failed " + Log.getStackTraceString(t));
             } finally {
@@ -123,70 +95,23 @@ public class Histogram extends View {
         });
     }
 
-    @Nullable
-    private HistogramModel computeModel(Bitmap source) {
-        if (glHistogram == null) glHistogram = new GLHistogram(HISTOGRAM_SIZE);
-        glHistogram.Ac = false;
-        ByteBuffer pixels = ByteBuffer.allocateDirect(source.getByteCount());
-        source.copyPixelsToBuffer(pixels);
-        pixels.rewind();
-        Point size = new Point(source.getWidth(), source.getHeight());
-        GLFormat format = new GLFormat(GLFormat.DataType.SIMPLE_8, source.getByteCount() / (size.x * size.y));
-        GLImage glImage = new GLImage(size, format, pixels);
-        try {
-            GLTexture texture = new GLTexture(glImage);
-            try {
-                return buildModel(glHistogram.Compute(texture));
-            } finally {
-                // Compute(GLTexture) leaves the source texture alive;
-                // with the reused context it must be deleted here or
-                // every analysis leaks an RGBA8 texture (and its FBO).
-                texture.close();
-            }
-        } finally {
-            glImage.close();
-        }
-    }
-
-    /** Stops the worker and releases its GL context. Idempotent. */
-    public void close() {
-        final ExecutorService executor;
-        synchronized (this) {
-            if (closed) return;
-            closed = true;
-            executor = histogramExecutor;
-            histogramExecutor = null;
-        }
-        if (executor == null) return;
-        try {
-            // Destroy the GL objects on the thread that created them.
-            executor.execute(() -> {
-                GLHistogram histogram = glHistogram;
-                glHistogram = null;
-                if (histogram != null) {
-                    try {
-                        histogram.close();
-                    } catch (Throwable ignored) {
-                    }
-                }
-            });
-        } catch (Throwable ignored) {
-        }
-        executor.shutdown();
+    public synchronized void close() {
+        closed = true;
+        if (histogramExecutor != null) histogramExecutor.shutdown();
     }
 
     @Nullable
     private Bitmap decodeSource(ContentResolver resolver, Uri uri, int maxSize) {
-        // BitmapFactory first: inPreferredConfig ARGB_8888 is the pixel format
-        // the GL pipeline requires (the histogram uploads 4 normalized bytes per
-        // pixel). This is
-        // also what the previous (Glide) decode produced, so the bars match it.
         Bitmap decoded = decodeWithBitmapFactory(resolver, uri, maxSize);
-        if (decoded != null) return decoded;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            return decodeWithImageDecoder(resolver, uri, maxSize);
+        if (decoded == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            decoded = decodeWithImageDecoder(resolver, uri, maxSize);
         }
-        return null;
+        if (decoded == null || decoded.getConfig() == Bitmap.Config.ARGB_8888) return decoded;
+        try {
+            return decoded.copy(Bitmap.Config.ARGB_8888, false);
+        } finally {
+            decoded.recycle();
+        }
     }
 
     /**
@@ -226,17 +151,11 @@ public class Histogram extends View {
         }
     }
 
-    /**
-     * Fallback for sources BitmapFactory cannot open (HEIC before API 28,
-     * rejected subsampling). ImageDecoder may hand back HDR/wide-gamut pixel
-     * formats - RGBA_F16, or RGBA_1010102 packed into four bytes - which the GL
-     * pipeline would misread, so decode into sRGB and convert anything that is
-     * not ARGB_8888.
-     */
+    /** Fallback for sources BitmapFactory cannot open. */
     private Bitmap decodeWithImageDecoder(ContentResolver resolver, Uri uri, int maxSize) {
         try {
             ImageDecoder.Source src = ImageDecoder.createSource(resolver, uri);
-            Bitmap decoded = ImageDecoder.decodeBitmap(src, (decoder, info, source) -> {
+            return ImageDecoder.decodeBitmap(src, (decoder, info, source) -> {
                 int w = info.getSize().getWidth();
                 int h = info.getSize().getHeight();
                 int max = Math.max(w, h);
@@ -249,36 +168,17 @@ public class Histogram extends View {
                 decoder.setUnpremultipliedRequired(false);
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
             });
-            if (decoded == null) return null;
-            if (decoded.getConfig() == Bitmap.Config.ARGB_8888) return decoded;
-            Bitmap converted = decoded.copy(Bitmap.Config.ARGB_8888, false);
-            if (converted == null) return decoded;
-            if (converted != decoded) decoded.recycle();
-            return converted;
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    /**
-     * Builds an owned model from the GL bins. The copy is required: the
-     * GLHistogram reuses its output array for the next compute, so a published
-     * model must not alias it.
-     */
-    @Nullable
-    private HistogramModel buildModel(int[][] bins) {
-        if (bins == null || bins.length < 3) return null;
+    private HistogramModel buildModel(int[] bins) {
         int[][] colorsMap = new int[4][HISTOGRAM_SIZE];
-        for (int channel = 0; channel < 4; channel++) {
-            int[] from = bins[channel];
-            int length = from == null ? 0 : Math.min(HISTOGRAM_SIZE, from.length);
-            if (length > 0) System.arraycopy(from, 0, colorsMap[channel], 0, length);
-        }
-        // Convert to sqrt space
-        for (int i = 0; i < HISTOGRAM_SIZE; i++) {
-            colorsMap[0][i] = (int) Math.sqrt(colorsMap[0][i]);
-            colorsMap[1][i] = (int) Math.sqrt(colorsMap[1][i]);
-            colorsMap[2][i] = (int) Math.sqrt(colorsMap[2][i]);
+        for (int channel = 0; channel < 3; channel++) {
+            for (int i = 0; i < HISTOGRAM_SIZE; i++) {
+                colorsMap[channel][i] = (int) Math.sqrt(bins[channel * HISTOGRAM_SIZE + i]);
+            }
         }
         // Find max
         int maxY = 0;

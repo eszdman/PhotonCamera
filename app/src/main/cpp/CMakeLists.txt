@@ -315,7 +315,7 @@ add_subdirectory(esd4d)
 add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)
 target_compile_features(image_noise_jni PRIVATE cxx_std_17)
 add_library(esd4d_jni OBJECT android/tunableMetadata.cpp android/esd4dStartup.cpp android/postCapture.cpp
-        android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp)
+        android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp android/galleryHistogram.cpp)
 set_property(SOURCE android/UnlimitedRaw.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 if(TARGET burstreplay)
     target_compile_definitions(esd4d_jni PRIVATE PHOTON_BURST_REPLAY)

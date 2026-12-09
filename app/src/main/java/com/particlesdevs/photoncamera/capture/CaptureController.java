@@ -3738,7 +3738,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             if (null == mCameraDevice) {
                 return;
             }
-            Camera2ApiAutoFix.applyEnergySaving();
             captures = new ArrayList<>();
 
             int frameCount = 1;
@@ -4069,7 +4068,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     captureBuilder.addTarget(surface);
                 }
             }
-            Camera2ApiAutoFix.applyEnergySaving();
             cameraRotation = PhotonCamera.getGravity().getCameraRotation(mSensorOrientation);
 
             //captureBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);

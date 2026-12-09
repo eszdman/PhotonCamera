@@ -20,11 +20,10 @@ import java.util.List;
 import java.util.Map;
 
 import static android.opengl.GLES31.*;
-import static com.particlesdevs.photoncamera.processing.opengl.GLCoreBlockProcessing.checkEglError;
+import static com.particlesdevs.photoncamera.processing.opengl.GLContext.checkEglError;
 
 public class GLProg implements AutoCloseable {
     private static final String TAG = "GLProgram";
-    private final ByteBuffer mFlushBuffer = ByteBuffer.allocateDirect(4 * 4 * 4096);
     private final List<Integer> mPrograms = new ArrayList<>();
     private final Map<String, Integer> mProgramCache = new HashMap<>();
     // Asset compute passes without defines can reuse their linked program and reflected bindings.
@@ -39,7 +38,6 @@ public class GLProg implements AutoCloseable {
     }
     private final Map<String, ComputeAsset> computeAssets = new HashMap<>();
     private int vertexShader;
-    private final GLSquareModel mSquare = new GLSquareModel();
     public int mCurrentProgramActive;
     private final Map<String, Integer> mTextureBinds = new HashMap<>();
     private int mUniformCacheProgram = 0;
@@ -173,9 +171,6 @@ public class GLProg implements AutoCloseable {
             "gl_Position = vPosition;\n" +
             "}\n";
 
-    public GLProg() {
-        mFlushBuffer.mark();
-    }
     boolean changedDef = false;
     ArrayList<String[]> Defines = new ArrayList<>();
 
@@ -387,13 +382,6 @@ public class GLProg implements AutoCloseable {
         return programHandle;
     }
 
-    private int vPosition() {
-        return glGetAttribLocation(mCurrentProgramActive, "vPosition");
-    }
-
-    public void setLayout(Point layoutSize, int z){
-
-    }
     public void computeAuto(Point size, int z) {
         if(!isCompute) {
             new Exception("Program must be compute!").printStackTrace();
@@ -433,75 +421,6 @@ public class GLProg implements AutoCloseable {
     }
 
 
-    public void draw() {
-        mSquare.draw(vPosition());
-        glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
-        glMemoryBarrier(GL_ALL_SHADER_BITS);
-        glFlush();
-    }
-
-    public void drawBlocks(GLTexture glTexture,Point drawsize) {
-        glTexture.BufferLoad();
-        drawBlocks(drawsize.x, drawsize.y);
-    }
-    public void drawBlocks(GLTexture glTexture) {
-        glTexture.BufferLoad();
-        drawBlocks(glTexture.mSize.x, glTexture.mSize.y);
-        // No finish: per-block draws already flush, barriers order the GPU
-        // work, and no caller reads results back on the CPU here.
-    }
-
-    public void drawBlocks(int w, int h) {
-        GLBlockDivider divider = new GLBlockDivider(h, GLDrawParams.TileSize);
-        int[] row = new int[2];
-        while (divider.nextBlock(row)) {
-            glViewport(0, row[0], w, row[1]);
-            draw();
-        }
-    }
-
-    public void drawBlocks(GLTexture texture, int bh) {
-        drawBlocks(texture, bh, false);
-    }
-
-    public void drawBlocks(GLTexture texture, boolean forceFlush) {
-        if(!forceFlush) {
-            drawBlocks(texture);
-            return;
-        }
-        texture.BufferLoad();
-        drawBlocks(texture.mSize.x, texture.mSize.y, GLDrawParams.TileSize, -1, texture.mFormat.getGLType());
-    }
-    public void drawBlocks(GLTexture texture, int bh, boolean forceFlush) {
-        texture.BufferLoad();
-        drawBlocks(texture.mSize.x, texture.mSize.y, bh, -1, forceFlush ? texture.mFormat.mFormat.mID : -1);
-    }
-
-    public void drawBlocks(int w, int h, int bh, int flushFormat, int flushType) {
-        mFlushBuffer.reset();
-        if (flushFormat == -1) {
-            flushFormat = flushType == GL_FLOAT ? GL_RGBA : GL_RGBA_INTEGER;
-        }
-
-        GLBlockDivider divider = new GLBlockDivider(h, bh);
-        int[] row = new int[2];
-        while (divider.nextBlock(row)) {
-            glViewport(0, row[0], w, row[1]);
-            mSquare.draw(vPosition());
-
-            // Force flush.
-            glFlush();
-            if (flushType != -1) {
-                glReadPixels(0, row[0], 1, 1, flushFormat, flushType, mFlushBuffer);
-                int glError = glGetError();
-                if (glError != 0) {
-                    Log.d("GLPrograms", "GLError: " + glError);
-                }
-            }
-        }
-    }
-
-
     public void setTexture(String var,GLTexture tex) {
         if(tex == null) {
             new Exception("Wrong Texture:" + var).printStackTrace();
@@ -517,17 +436,6 @@ public class GLProg implements AutoCloseable {
         }
         setVar(var, textureId);
         tex.bind(GL_TEXTURE0 + textureId);
-    }
-    public void setBufferCompute(String var,GLBuffer buff){
-        setBufferCompute(var,buff,GL_SHADER_STORAGE_BUFFER);
-    }
-    public void setBufferCompute(String var,GLBuffer buff,int type){
-        GLComputeLayout computeLayout = mComputeLayouts.get(var);
-        if(computeLayout == null){
-            new Exception("Wrong computeLayout:"+var).printStackTrace();
-            return;
-        }
-        buff.BindBase(computeLayout.binding,type);
     }
     public void setTextureCompute(String var,GLTexture tex,boolean write){
         int access = GL_READ_ONLY;

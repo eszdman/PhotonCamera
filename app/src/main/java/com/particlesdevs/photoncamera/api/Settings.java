@@ -14,7 +14,6 @@ public class Settings {
     public int chromaCount;
     public boolean enhancedProcess;
     public boolean watermark;
-    public boolean energySaving;
     public boolean aspect169;
     public boolean binning;
     public boolean DebugData;
@@ -60,7 +59,6 @@ public class Settings {
         chromaCount = PreferenceKeys.getChromaNrValue();
         enhancedProcess = PreferenceKeys.isEnhancedProcessionOn();
         watermark = PreferenceKeys.isShowWatermarkOn();
-        energySaving = PreferenceKeys.getBool(PreferenceKeys.Key.KEY_ENERGY_SAVING);
         aspect169 = PreferenceKeys.getBool(PreferenceKeys.Key.KEY_WIDE169);
         binning = PreferenceKeys.isBinningOn();
         Allocator.binning = binning;

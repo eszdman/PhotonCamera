@@ -38,7 +38,7 @@ public class Allocator{
     /**
      * Converts a packed uint16 raw frame (width*height, sensor site order
      * (x&1)+(y&1)*2) into a NEW direct ByteBuffer of white/black-level
-     * normalized fp16 samples, ready for FLOAT_16 GL texture upload.
+     * normalized fp16 samples.
      * Implemented by the RawF16 class (rawF16.cpp, NEON-vectorized); free
      * with {@link #free}.
      */
@@ -143,11 +143,8 @@ public class Allocator{
     /**
      * Logs whole-process memory truth with a pipeline-stage label: device-wide
      * free/low-memory state plus the Dalvik/native/other PSS split from
-     * Debug.getMemoryInfo. Also tracks a self-measured high-water proxy (max
-     * over samples of native heap + dalvik heap + live GPU textures +
-     * renderbuffers) — monotonic within the process, missing only opaque
-     * codec/mmap residents. Context comes from the app singleton; everything
-     * is guarded and never throws. Logging only; zero behavior change.
+     * Debug.getMemoryInfo. The high-water estimate is the largest sampled
+     * sum of the native and Dalvik heaps.
      *
      * <p>Deliberately not /proc/self/status: modern SELinux policies deny
      * procfs reads to apps, so those fields would log garbage forever.
@@ -187,15 +184,8 @@ public class Allocator{
             oPss = mi.otherPrivateDirty;
         } catch (Throwable ignored) {
         }
-        long gpu = 0;
-        try {
-            gpu = com.particlesdevs.photoncamera.processing.opengl.GLTexture.liveBytes()
-                    + com.particlesdevs.photoncamera.processing.opengl.GLCoreBlockProcessing.liveRenderBytes();
-        } catch (Throwable ignored) {
-        }
         long hwmSample = Debug.getNativeHeapAllocatedSize()
-                + (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory())
-                + gpu;
+                + (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory());
         synchronized (Allocator.class) {
             if (hwmSample > sHwmProxy) {
                 sHwmProxy = hwmSample;

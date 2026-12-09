@@ -210,6 +210,7 @@ post_fragment(mask_rgb "${shared_shaders}/Bayer2Float/opposedmask.glsl" --comput
 post_fragment(accum_rgb "${shared_shaders}/Bayer2Float/opposedaccum.glsl" --compute 64 1 --define RGBLAYOUT=1)
 post_fragment(dilate "${shared_shaders}/Bayer2Float/opposeddilate.glsl" --compute 8 8)
 post_fragment(rgb_histogram "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/rgb_histogram.glsl" --compute 8 8)
+post_fragment(sdr_histogram "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/rgb_histogram.glsl" --compute 8 8 --unorm InputBuffer)
 post_fragment(levelcorrection "${shared_shaders}/ABLC/levelcorrection.glsl")
 set(llf "${shared_shaders}/local_laplacian2")
 post_fragment(down_rgb "${llf}/downsample.glsl" --define INPUT_RGB=1 --scalar Output)

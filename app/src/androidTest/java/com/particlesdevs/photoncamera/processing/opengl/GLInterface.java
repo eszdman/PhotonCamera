@@ -1,9 +1,6 @@
 package com.particlesdevs.photoncamera.processing.opengl;
 
-import com.particlesdevs.photoncamera.util.Log;
-
 import com.particlesdevs.photoncamera.app.PhotonCamera;
-import com.particlesdevs.photoncamera.processing.render.Parameters;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -15,22 +12,6 @@ import java.util.Map;
 import static com.particlesdevs.photoncamera.processing.opengl.GLProg.glVersion;
 
 public class GLInterface {
-    public final GLProg glProgram;
-    public Parameters parameters;
-    public GLCoreBlockProcessing glProcessing;
-    public GLContext glContext;
-    public GLUtils glUtils;
-
-    public GLInterface(GLCoreBlockProcessing processing) {
-        glProcessing = processing;
-        glProgram = glProcessing.mProgram;
-        glUtils = new GLUtils(glProcessing);
-    }
-
-    public GLInterface(GLContext context) {
-        glContext = context;
-        glProgram = glContext.mProgram;
-    }
     public static String loadShader(String code){
         return loadShader(code,null);
     }

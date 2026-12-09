@@ -13,7 +13,6 @@ import android.util.Size;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.capture.CaptureController;
-import com.particlesdevs.photoncamera.processing.opengl.GLDrawParams;
 import com.particlesdevs.photoncamera.processing.parameters.ExposureIndex;
 
 import java.lang.reflect.Field;
@@ -312,14 +311,6 @@ public class Camera2ApiAutoFix {
                 level[i] = ptr.getOffsetForIndex(i % 2, i / 2);
             }
             CameraReflectionApi.set(SENSOR_DYNAMIC_BLACK_LEVEL, level);
-        }
-    }
-
-    public static void applyEnergySaving() {
-        if (PhotonCamera.getSettings().energySaving) {
-            GLDrawParams.TileSize = 8;
-        } else {
-            GLDrawParams.TileSize = 256;
         }
     }
 
