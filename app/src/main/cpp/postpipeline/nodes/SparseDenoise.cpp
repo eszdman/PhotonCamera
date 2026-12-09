@@ -14,21 +14,32 @@ std::vector<Size> sparseTiles(const DenoiseSupport& info, Size image, Size shift
     const int tilesY = (image.y + tileSize - 1) / tileSize;
     std::vector<uint8_t> active(size_t(tilesX) * tilesY);
     const float cutoff = .70f * info.frames;
+    // Per-axis tile ranges are position-only; precompute them once instead
+    // of clamping/dividing per support sample. The shader clamps its
+    // support fetches at the raw boundary, mirrored by the edge cases here.
+    std::vector<int> tileX0(info.width), tileX1(info.width), tileY0(info.height), tileY1(info.height);
+    for (int x = 0; x < info.width; ++x) {
+        const int px = 2 * x - shift.x;
+        const int left = x == 0 ? 0 : std::max(0, px - 4);
+        const int right = x + 1 == info.width ? image.x - 1 : std::min(image.x - 1, px + 5);
+        tileX0[x] = left / tileSize;
+        tileX1[x] = right / tileSize;
+    }
+    for (int y = 0; y < info.height; ++y) {
+        const int py = 2 * y - shift.y;
+        const int top = y == 0 ? 0 : std::max(0, py - 4);
+        const int bottom = y + 1 == info.height ? image.y - 1 : std::min(image.y - 1, py + 5);
+        tileY0[y] = top / tileSize;
+        tileY1[y] = bottom / tileSize;
+    }
     for (int y = 0; y < info.height; ++y) {
         const float* row = info.effective.data() + size_t(y) * info.width;
         for (int x = 0; x < info.width; ++x) {
             if (row[x] >= cutoff) continue;
-            const int px = 2 * x - shift.x;
-            const int py = 2 * y - shift.y;
-            // The shader clamps its support fetches at the raw boundary.
-            const int left = x == 0 ? 0 : std::max(0, px - 4);
-            const int right = x + 1 == info.width ? image.x - 1 : std::min(image.x - 1, px + 5);
-            const int top = y == 0 ? 0 : std::max(0, py - 4);
-            const int bottom = y + 1 == info.height ? image.y - 1 : std::min(image.y - 1, py + 5);
-            if (left > right || top > bottom) continue;
-            for (int ty = top / tileSize; ty <= bottom / tileSize; ++ty) {
-                for (int tx = left / tileSize; tx <= right / tileSize; ++tx)
-                    active[size_t(ty) * tilesX + tx] = 1;
+            if (tileX0[x] > tileX1[x] || tileY0[y] > tileY1[y]) continue;
+            for (int ty = tileY0[y]; ty <= tileY1[y]; ++ty) {
+                uint8_t* tileRow = &active[size_t(ty) * tilesX];
+                for (int tx = tileX0[x]; tx <= tileX1[x]; ++tx) tileRow[tx] = 1;
             }
         }
     }
