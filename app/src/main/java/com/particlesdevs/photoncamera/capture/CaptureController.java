@@ -523,10 +523,10 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     maybeFinishZslOnDemandBurst();
                     return;
                 }
-                if (mZslCapturing) {
-                    img.close();
-                    return;
-                }
+                // Keep filling the ring while a shot processes: frames are
+                // bounded by maxFrames eviction below, and discarding them
+                // here only starved the next tap (refill took ~25 frames at
+                // preview rate after every shot).
                 synchronized (mZslBufferLock) {
                     mZslRingBuffer.addLast(img);
                     int maxFrames = Math.min(PhotonCamera.getSettings().getActiveFrameCount(), 37);
