@@ -7,7 +7,11 @@
 #include "Burst.hpp"
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include <atomic>
+#include <condition_variable>
+#include <exception>
 #include <future>
+#include <mutex>
+#include <thread>
 #endif
 
 namespace photon::esd4d {
@@ -43,6 +47,15 @@ class BurstAlignment {
     std::atomic<bool> stop_{false};
     std::vector<std::future<Warp>> fields_;
     std::future<void> worker_;
+    // Decode pipeline: the decoder thread unpacks raw10 alternates ahead of
+    // the matcher, bounded to a small window of decoded-but-unmatched frames.
+    std::thread decoder_;
+    std::mutex gateMutex_;
+    std::condition_variable gateCv_;
+    size_t decodeReady_ = 0;
+    size_t matchDone_ = 0;
+    std::exception_ptr decodeError_;
+    std::atomic<int64_t> decodeNanos_{0};
 #endif
 };
 
