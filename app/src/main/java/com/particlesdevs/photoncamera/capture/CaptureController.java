@@ -125,7 +125,9 @@ import java.util.Map;
 import java.util.Objects;
 import android.media.Image;
 import java.util.ArrayDeque;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -162,6 +164,13 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     private static final String TAG = CaptureController.class.getSimpleName();
     public List<Future<?>> taskResults = new ArrayList<>();
     private final ExecutorService processExecutor;
+    // Bounded pool for the shutter-thread ZSL copy/pack loop: frames copy
+    // concurrently into indexed slots, preserving burst order.
+    private static final ExecutorService ZSL_COPY_POOL = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "ZslCopy");
+        t.setDaemon(true);
+        return t;
+    });
     /**
      * Camera state: Showing camera preview.
      */
@@ -4239,6 +4248,60 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      */
     private void processZslFrames(List<Image> rawImages, CaptureResult captureResult,
                                   CaptureRequest captureRequest, boolean exposuresFromPreview) {
+        // Keep the shutter (tap) thread responsive: it only hands the drained
+        // burst to the process executor. Copying/packing frames and running
+        // the saver happen there, serialized per shot by mZslCapturing.
+        processExecutor.execute(() -> processZslFramesInternal(rawImages, captureResult,
+                captureRequest, exposuresFromPreview));
+    }
+
+    private ImageFrame copyZslFrame(Image img, ZoomController.CropRegion cropRegion,
+                                    boolean doZoomCrop, boolean doBinning2, int take) {
+        int rowStride = img.getPlanes()[0].getRowStride();
+        int pixelStride = img.getPlanes()[0].getPixelStride();
+        int width = img.getWidth();
+        int height = img.getHeight();
+        int bufCapacity = Math.multiplyExact(rowStride, height);
+        int offset = 0;
+        ImageFrame frame;
+        if (doZoomCrop) {
+            frame = ImageFrame.fromCrop(
+                    img.getPlanes()[0].getBuffer(), img.getFormat(),
+                    img.getWidth(), img.getHeight(), rowStride, pixelStride,
+                    cropRegion, PhotonCamera.getSettings().binning,
+                    ImageFrame.cfaPatternFromSensor());
+            if (frame == null) {
+                img.close();
+                return null;
+            }
+            frame.timestamp = img.getTimestamp();
+            img.close();
+            if (take > 1) packZslBurstFrame(frame);
+            return frame;
+        }
+        if (PhotonCamera.getSettings().aspect169 && width > height) {
+            height = width * 9 / 16;
+            int offsetH = (img.getHeight() - height) / 2;
+            offsetH -= offsetH % 2;
+            offset = rowStride * offsetH;
+            bufCapacity = rowStride * height;
+        }
+        frame = new ImageFrame(img.getPlanes()[0].getBuffer(), img.getFormat(), width, rowStride, offset, bufCapacity,
+                ImageFrame.cfaPatternFromSensor(), doBinning2);
+        frame.timestamp = img.getTimestamp();
+        frame.width = width;
+        frame.height = height;
+        if (doBinning2) {
+            frame.width /= 2;
+            frame.height /= 2;
+        }
+        img.close();
+        if (take > 1) packZslBurstFrame(frame);
+        return frame;
+    }
+
+    private void processZslFramesInternal(List<Image> rawImages, CaptureResult captureResult,
+                                          CaptureRequest captureRequest, boolean exposuresFromPreview) {
         int frameCount = FrameNumberSelector.getFrames();
         if (exposuresFromPreview && frameCount > 0 && rawImages.size() > frameCount) {
             int skip = rawImages.size() - frameCount;
@@ -4248,7 +4311,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             rawImages = rawImages.subList(skip, rawImages.size());
         }
         int take = rawImages.size();
-
         // Exposure metadata: continuous ZSL frames share the preview exposure;
         // on-demand frames carry their own AE exposure per timestamp.
         double previewExpTime = 1.0;
@@ -4265,59 +4327,55 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         }
         final double exposureVal = previewExpTime * previewISO;
         boolean doZoomCrop = zoomController.isZoomed();
-        // Copy selected Images to ImageFrames only now (on shutter press)
+        boolean doBinning2 = PhotonCamera.getSettings().binning;
+        ZoomController.CropRegion cropRegion = null;
+        if (doZoomCrop && take > 0) {
+            Image first = rawImages.get(0);
+            cropRegion = zoomController.computeCropRegion(first.getWidth(), first.getHeight());
+        }
+        // Copy + pack frames concurrently into indexed slots (order
+        // preserved); exposures are merged afterwards on this thread.
+        final ZoomController.CropRegion crop = cropRegion;
+        ImageFrame[] slots = new ImageFrame[take];
+        List<Future<?>> copyTasks = new ArrayList<>(take);
+        for (int i = 0; i < take; i++) {
+            final int index = i;
+            final Image img = rawImages.get(index);
+            copyTasks.add(ZSL_COPY_POOL.submit(() -> {
+                slots[index] = copyZslFrame(img, crop, doZoomCrop, doBinning2, take);
+                return null;
+            }));
+        }
+        Throwable failure = null;
+        boolean interrupted = false;
+        for (Future<?> task : copyTasks) {
+            try {
+                task.get();
+            } catch (InterruptedException e) {
+                interrupted = true;
+                Thread.interrupted();
+                if (failure == null) failure = e;
+            } catch (ExecutionException e) {
+                if (failure == null) failure = e.getCause();
+            }
+        }
+        if (failure != null) {
+            for (Image img : rawImages) {
+                try {
+                    img.close();
+                } catch (Exception ignored) {
+                }
+            }
+            mZslCapturing = false;
+            if (interrupted) Thread.currentThread().interrupt();
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            throw new IllegalStateException("ZSL frame copy failed", failure);
+        }
+        if (interrupted) Thread.currentThread().interrupt();
         List<ImageFrame> selected = new ArrayList<>();
-        for (Image img : rawImages) {
-            int rowStride = img.getPlanes()[0].getRowStride();
-            int pixelStride = img.getPlanes()[0].getPixelStride();
-            int width = img.getWidth();
-            int height = img.getHeight();
-            int bufCapacity = Math.multiplyExact(rowStride, height);
-            int offset = 0;
-
-            // Digital zoom crop (crops both JPEG and RAW/DNG on the ZSL path).
-            ImageFrame frame;
-            if (doZoomCrop) {
-                int logicalW = img.getWidth();
-                int logicalH = img.getHeight();
-                frame = ImageFrame.fromCrop(
-                        img.getPlanes()[0].getBuffer(), img.getFormat(),
-                        logicalW, logicalH, rowStride, pixelStride,
-                        zoomController.computeCropRegion(logicalW, logicalH),
-                        PhotonCamera.getSettings().binning,
-                        ImageFrame.cfaPatternFromSensor());
-                if (frame == null) { img.close(); continue; }
-                frame.timestamp = img.getTimestamp();
-                img.close();
-                if (exposuresFromPreview) mExposures.put(frame.timestamp, exposureVal);
-                if (take > 1) packZslBurstFrame(frame);
-                selected.add(frame);
-                continue;
-            }
-
-            if (PhotonCamera.getSettings().aspect169 && width > height) {
-                height = width * 9 / 16;
-                int offsetH = (img.getHeight() - height) / 2;
-                offsetH -= offsetH % 2;
-                offset = rowStride * offsetH;
-                bufCapacity = rowStride * height;
-            }
-            boolean doBinning2 = PhotonCamera.getSettings().binning;
-            synchronized (com.particlesdevs.photoncamera.util.Allocator.class) {
-                Allocator.binning = doBinning2;
-                frame = new ImageFrame(img.getPlanes()[0].getBuffer(), img.getFormat(), width, rowStride, offset, bufCapacity,
-                        ImageFrame.cfaPatternFromSensor());
-            }
-            frame.timestamp = img.getTimestamp();
-            frame.width = width;
-            frame.height = height;
-            if(doBinning2) {
-                frame.width/= 2;
-                frame.height/= 2;
-            }
-            img.close();
+        for (ImageFrame frame : slots) {
+            if (frame == null) continue;
             if (exposuresFromPreview) mExposures.put(frame.timestamp, exposureVal);
-            if (take > 1) packZslBurstFrame(frame);
             selected.add(frame);
         }
         int actualCount = selected.size();
@@ -4386,7 +4444,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
         });
     }
-
     private void captureStillPicture() {
         try {
             if (null == mCameraDevice) {
