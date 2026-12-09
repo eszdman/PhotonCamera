@@ -313,7 +313,8 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
     auto nodes = buildDefaultPipeline(&linear, nullptr, nullptr);
     nodes.runAll(state);
     if (state.passes.storage == HalfStorage::image) {
-        auto staging = gpu.tensorT<uint16_t>(4 * cfa.size(), kp::Memory::MemoryTypes::eHost);
+        auto staging = std::static_pointer_cast<kp::TensorT<uint16_t>>(
+            gpu::pooledHostHalfs(gpu, 4 * cfa.size()));
         state.sequence->record<kp::OpMemoryBarrier>(Resources{output.memory}, vk::AccessFlagBits::eShaderWrite,
             vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
         state.sequence->record<kp::OpCopy>(Resources{output.memory, staging});

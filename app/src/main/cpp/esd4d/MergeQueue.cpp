@@ -84,7 +84,8 @@ std::uint32_t* MergeQueue::inputData(CaptureTimings* timings) {
     slot.wait();
     if (timings) timings->mark("reuseSlotWait");
     if (!slot.upload)
-        slot.upload = gpu.tensorT<std::uint32_t>(accumulator.front()->size(), kp::Memory::MemoryTypes::eHost);
+        slot.upload = std::static_pointer_cast<kp::TensorT<std::uint32_t>>(
+            gpu::pooledHostWords(gpu, accumulator.front()->size()));
     return slot.upload->data();
 }
 

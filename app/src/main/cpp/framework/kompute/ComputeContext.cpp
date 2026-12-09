@@ -29,7 +29,10 @@ struct PlanePool {
     std::mutex mutex;
     std::map<std::array<uint64_t, 3>, std::vector<Entry>> freePlanes;
     size_t retainedBytes = 0;
+    size_t retainedHostBytes = 0;
 };
+
+constexpr size_t maxRetainedHostBytes = 128ull * 1024 * 1024;
 
 constexpr size_t maxRetainedBytes = 256ull * 1024 * 1024;
 constexpr size_t maxPerKey = 4;
@@ -52,13 +55,16 @@ std::shared_ptr<kp::Memory> wrapPooled(std::shared_ptr<PlanePool> pool,
                                        std::array<uint64_t, 3> key, size_t bytes,
                                        std::shared_ptr<kp::Memory> memory) {
     if (!pool) return memory;
+    const bool host = key[0] >= 4;
     return std::shared_ptr<kp::Memory>(memory.get(),
-        [pool, key, bytes, memory](kp::Memory*) mutable {
+        [pool, key, bytes, memory, host](kp::Memory*) mutable {
             std::lock_guard lock(pool->mutex);
             auto& planes = pool->freePlanes[key];
-            if (pool->retainedBytes + bytes <= maxRetainedBytes && planes.size() < maxPerKey) {
+            size_t& retained = host ? pool->retainedHostBytes : pool->retainedBytes;
+            const size_t limit = host ? maxRetainedHostBytes : maxRetainedBytes;
+            if (retained + bytes <= limit && planes.size() < maxPerKey) {
                 planes.push_back({memory, bytes});
-                pool->retainedBytes += bytes;
+                retained += bytes;
             }
         });
 }
@@ -71,7 +77,8 @@ std::shared_ptr<kp::Memory> checkout(const std::shared_ptr<PlanePool>& pool,
     if (it == pool->freePlanes.end() || it->second.empty()) return nullptr;
     auto entry = it->second.back();
     it->second.pop_back();
-    pool->retainedBytes -= entry.bytes;
+    if (key[0] >= 4) pool->retainedHostBytes -= entry.bytes;
+    else pool->retainedBytes -= entry.bytes;
     return entry.memory;
 }
 
@@ -126,6 +133,24 @@ std::shared_ptr<kp::Memory> pooledTensorWords(kp::Manager& gpu, size_t elements)
     if (auto memory = checkout(pool, key)) return wrapPooled(pool, key, bytes, memory);
     return wrapPooled(pool, key, bytes,
                       gpu.tensorT<uint32_t>(elements, kp::Memory::MemoryTypes::eStorage));
+}
+
+std::shared_ptr<kp::Memory> pooledHostWords(kp::Manager& gpu, size_t elements) {
+    auto pool = poolFor(gpu);
+    const std::array<uint64_t, 3> key{4, uint64_t(elements), 0};
+    const size_t bytes = elements * sizeof(uint32_t);
+    if (auto memory = checkout(pool, key)) return wrapPooled(pool, key, bytes, memory);
+    return wrapPooled(pool, key, bytes,
+                      gpu.tensorT<uint32_t>(elements, kp::Memory::MemoryTypes::eHost));
+}
+
+std::shared_ptr<kp::Memory> pooledHostHalfs(kp::Manager& gpu, size_t elements) {
+    auto pool = poolFor(gpu);
+    const std::array<uint64_t, 3> key{5, uint64_t(elements), 0};
+    const size_t bytes = elements * sizeof(uint16_t);
+    if (auto memory = checkout(pool, key)) return wrapPooled(pool, key, bytes, memory);
+    return wrapPooled(pool, key, bytes,
+                      gpu.tensorT<uint16_t>(elements, kp::Memory::MemoryTypes::eHost));
 }
 
 std::shared_ptr<kp::Memory> pooledTensorFloats(kp::Manager& gpu, size_t elements) {

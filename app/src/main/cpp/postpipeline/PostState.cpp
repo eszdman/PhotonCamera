@@ -19,7 +19,8 @@ std::shared_ptr<kp::Memory> PostState::uploadHalf(const void* data, Size size, u
     const size_t elements = size_t(size.x) * size.y * channels;
     const auto host = kp::Memory::MemoryTypes::eHost;
     if (passes.storage == HalfStorage::image) {
-        auto staging = gpu.tensorT<uint16_t>(elements, host);
+        auto staging = std::static_pointer_cast<kp::TensorT<uint16_t>>(
+            gpu::pooledHostHalfs(gpu, elements));
         std::memcpy(staging->data(), data, elements * sizeof(uint16_t));
         auto image = gpu.halfImage(size.x, size.y, channels);
         sequence->record<kp::OpCopy>(Resources{staging, image});
