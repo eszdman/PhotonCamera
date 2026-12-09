@@ -18,13 +18,27 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
     noise.s *= options.alignmentNoiseScale;
     noise.o *= options.alignmentNoiseScale;
     alignmentTimings_ = options.alignmentWorkerTimings;
-    const auto buildStart = CaptureTimings::Clock::now();
-    // One shared matcher: the reference pyramid is built once here (which
-    // also initializes the Halide runtime serially) and estimate() only
-    // reads it, so workers can match concurrently.
-    matcher_ = std::make_unique<PreciseAlignment>(options, frames_.front().pixels, noise);
-    pyramidNanos_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        CaptureTimings::Clock::now() - buildStart).count();
+    // Build the shared matcher (reference pyramid) on a builder thread so it
+    // overlaps the main thread's GenerateKernelMap instead of blocking the
+    // constructor; workers decode their claimed frame first, then wait for
+    // the matcher before estimating. Building here also initializes the
+    // Halide runtime serially before any concurrent estimate() calls.
+    builder_ = std::thread([this, &options, noise, reference = frames_.front().pixels]() mutable {
+        const auto buildStart = CaptureTimings::Clock::now();
+        try {
+            matcher_ = std::make_unique<PreciseAlignment>(options, reference, noise);
+        } catch (...) {
+            std::lock_guard lock(readyMutex_);
+            buildError_ = std::current_exception();
+        }
+        pyramidNanos_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            CaptureTimings::Clock::now() - buildStart).count();
+        {
+            std::lock_guard lock(readyMutex_);
+            matcherReady_ = true;
+        }
+        readyCv_.notify_all();
+    });
 
     // Matching is per-frame independent given the reference, and the AOT
     // alignburst schedules make no parallel-runtime calls, so run a small
@@ -49,6 +63,11 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
                             CaptureTimings::Clock::now() - start).count();
                     }
                     const auto start = CaptureTimings::Clock::now();
+                    {
+                        std::unique_lock lock(readyMutex_);
+                        readyCv_.wait(lock, [&] { return matcherReady_ || stop_.load(); });
+                        if (buildError_ || !matcher_) break;
+                    }
                     Warp warp = matcher_->estimate(frame, options, noise);
                     matchNanos_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
                         CaptureTimings::Clock::now() - start).count();
@@ -73,6 +92,8 @@ BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order
 BurstAlignment::~BurstAlignment() {
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
     stop_.store(true);
+    readyCv_.notify_all();
+    if (builder_.joinable()) builder_.join();
     for (auto& worker : workers_) {
         if (worker.joinable()) worker.join();
     }

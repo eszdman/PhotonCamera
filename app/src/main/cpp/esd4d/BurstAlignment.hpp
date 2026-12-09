@@ -7,7 +7,10 @@
 #include "Burst.hpp"
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include <atomic>
+#include <condition_variable>
+#include <exception>
 #include <future>
+#include <mutex>
 #include <thread>
 #endif
 
@@ -45,6 +48,11 @@ class BurstAlignment {
     std::atomic<bool> stop_{false};
     std::vector<std::future<Warp>> fields_;
     std::unique_ptr<PreciseAlignment> matcher_;
+    std::thread builder_;
+    std::mutex readyMutex_;
+    std::condition_variable readyCv_;
+    bool matcherReady_ = false;
+    std::exception_ptr buildError_;
     std::vector<std::thread> workers_;
     std::atomic<size_t> nextClaim_{0};
     std::atomic<int64_t> decodeNanos_{0};
