@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <memory>
 
-namespace kp { class Manager; }
+namespace kp { class Manager; class Memory; }
 
 namespace photon::gpu {
 class ComputeContext {
@@ -23,8 +23,15 @@ class ComputeContext {
     // pipeline cache persist, avoiding per-shot create/teardown cost.
     static std::shared_ptr<ComputeContext> shared(const std::filesystem::path& pipelineCacheDirectory = {},
                                                   QueuePriority priority = QueuePriority::normal);
-
   private:
     std::unique_ptr<kp::Manager> manager_;
 };
+
+// Scratch-plane factories backed by a bounded per-context pool (see
+// ComputeContext.cpp). Planes are returned to the pool on release instead
+// of being destroyed, avoiding create/destroy churn for large images.
+// Falls back to plain allocation for managers without a registered pool.
+std::shared_ptr<kp::Memory> pooledHalfImage(kp::Manager& gpu, int width, int height, int channels);
+std::shared_ptr<kp::Memory> pooledTensorWords(kp::Manager& gpu, size_t elements);
+std::shared_ptr<kp::Memory> pooledTensorFloats(kp::Manager& gpu, size_t elements);
 } // namespace photon::gpu

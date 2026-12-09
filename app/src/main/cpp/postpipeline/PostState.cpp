@@ -106,6 +106,28 @@ void PostState::awaitChunks() {
     outstandingChunks.clear();
 }
 
+Scalar PostState::scalar(Size size) const {
+    if (passes.storage == HalfStorage::image)
+        return {gpu::pooledHalfImage(gpu, size.x, size.y, 1), size};
+    return {floatScratch(size).memory, size};
+}
+
+Plane<Format::r32f> PostState::floatScratch(Size size) const {
+    return {gpu::pooledTensorFloats(gpu, size_t(size.x) * size.y), size};
+}
+
+Plane<Format::rg16f> PostState::rg(Size size) const {
+    if (passes.storage == HalfStorage::image)
+        return {gpu::pooledHalfImage(gpu, size.x, size.y, 2), size};
+    return {gpu::pooledTensorWords(gpu, size_t(size.x) * size.y), size};
+}
+
+Rgba PostState::rgba(Size size) const {
+    if (passes.storage == HalfStorage::image)
+        return {gpu::pooledHalfImage(gpu, size.x, size.y, 4), size};
+    return {gpu::pooledTensorWords(gpu, size_t(size.x) * size.y * 2), size};
+}
+
 void PostState::download(const Resources& buffers, bool resumeStage) {
     sequence->record<kp::OpMemoryBarrier>(
         buffers, vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead,

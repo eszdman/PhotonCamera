@@ -102,20 +102,11 @@ struct PostState {
         return alternate;
     }
 
-    Scalar scalar(Size size) const {
-        if (passes.storage == HalfStorage::image) return {gpu.halfImage(size.x, size.y, 1), size};
-        return {floatScratch(size).memory, size};
-    }
-    Plane<Format::r32f> floatScratch(Size size) const {
-        return {gpu.tensorT<float>(std::size_t(size.x) * size.y, kp::Memory::MemoryTypes::eStorage), size};
-    }
-    Plane<Format::rg16f> rg(Size size) const {
-        if (passes.storage == HalfStorage::image) return {gpu.halfImage(size.x, size.y, 2), size};
-        return {gpu.tensorT<uint32_t>(std::size_t(size.x) * size.y, kp::Memory::MemoryTypes::eStorage), size};
-    }
-    Rgba rgba(Size size) const {
-        if (passes.storage == HalfStorage::image) return {gpu.halfImage(size.x, size.y, 4), size};
-        return {gpu.tensorT<uint32_t>(std::size_t(size.x) * size.y * 2, kp::Memory::MemoryTypes::eStorage), size};
-    }
+    // Scratch planes come from the context plane pool when available (see
+    // ComputeContext.cpp); the pool is keyed by storage kind and size.
+    Scalar scalar(Size size) const;
+    Plane<Format::r32f> floatScratch(Size size) const;
+    Plane<Format::rg16f> rg(Size size) const;
+    Rgba rgba(Size size) const;
 };
 } // namespace photon::post
