@@ -9,7 +9,9 @@
 #include "packedRaw.hpp"
 #include "android/KernelSupportOwner.hpp"
 #include <mutex>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 
 namespace photon {
 namespace {
@@ -29,6 +31,34 @@ std::shared_ptr<const DenoiseSupport> kernelSupportFor(const void* buffer) {
 }
 
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, "Allocator", __VA_ARGS__)
+
+// Runs fn(r) for r = 0, step, 2*step, ... < rows, splitting row bands across
+// threads. Used by the tile converters below, whose rows are independent
+// and pure integer math, so results are bit-identical to the serial loops.
+template <class Fn>
+void parallelRows(int rows, int step, Fn&& fn) {
+    constexpr int threads = 4;
+    const int units = (rows + step - 1) / step;
+    if (units <= threads * 8) {
+        for (int r = 0; r < rows; r += step) fn(r);
+        return;
+    }
+    std::vector<std::thread> pool;
+    pool.reserve(threads);
+    for (int t = 0; t < threads; ++t) {
+        const int begin = units * t / threads;
+        const int end = units * (t + 1) / threads;
+        pool.emplace_back([begin, end, rows, step, &fn]() {
+            for (int u = begin; u < end; ++u) {
+                const int r = u * step;
+                if (r < rows) fn(r);
+            }
+        });
+    }
+    for (auto& thread : pool) thread.join();
+}
+
+
 
 long memoryCount = 0;
 
@@ -659,7 +689,7 @@ Java_com_particlesdevs_photoncamera_util_Allocator_rgbaToYuv420Tile(
     auto clampCoord = [](int v, int max) { return v < max ? v : max - 1; };
     auto clamp8 = [](int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); };
 
-    for (int r = 0; r < tileHeight; r++) {
+    parallelRows(tileHeight, 1, [&](int r) {
         const int sy = clampCoord(tileY + r, fullHeight);
         const uint8_t *row = src + (size_t) sy * fullWidth * 4;
         uint8_t *yRow = yPlane + (size_t) r * yRowStride;
@@ -670,9 +700,9 @@ Java_com_particlesdevs_photoncamera_util_Allocator_rgbaToYuv420Tile(
             const int Y = (54 * R + 183 * G + 18 * B + 128) >> 8;
             yRow[(size_t) c * yPixelStride] = (uint8_t) clamp8(Y);
         }
-    }
+    });
 
-    for (int r = 0; r < tileHeight; r += 2) {
+    parallelRows(tileHeight, 2, [&](int r) {
         const int sy0 = clampCoord(tileY + r, fullHeight);
         const int sy1 = clampCoord(tileY + r + 1, fullHeight);
         const uint8_t *row0 = src + (size_t) sy0 * fullWidth * 4;
@@ -695,7 +725,7 @@ Java_com_particlesdevs_photoncamera_util_Allocator_rgbaToYuv420Tile(
             vPlane[(size_t) cy * vRowStride + (size_t) cc * vPixelStride] =
                     (uint8_t) clamp8(Cr);
         }
-    }
+    });
 }
 
 // Converts one tile of tightly packed RGBA8888 or RGBA1010102 into 10-bit
@@ -744,7 +774,7 @@ Java_com_particlesdevs_photoncamera_util_Allocator_rgbaToP010Tile(
         }
     };
 
-    for (int r = 0; r < tileHeight; r++) {
+    parallelRows(tileHeight, 1, [&](int r) {
         const int sy = clampCoord(tileY + r, fullHeight);
         const uint8_t *row = src + (size_t) sy * fullWidth * 4;
         uint8_t *yRow = yPlane + (size_t) r * yRowStride;
@@ -757,9 +787,9 @@ Java_com_particlesdevs_photoncamera_util_Allocator_rgbaToP010Tile(
                     yRow + (size_t) c * yPixelStride);
             out[0] = (uint16_t) ((clamp10(Y)) << 6);
         }
-    }
+    });
 
-    for (int r = 0; r < tileHeight; r += 2) {
+    parallelRows(tileHeight, 2, [&](int r) {
         const int sy0 = clampCoord(tileY + r, fullHeight);
         const int sy1 = clampCoord(tileY + r + 1, fullHeight);
         const uint8_t *row0 = src + (size_t) sy0 * fullWidth * 4;
@@ -786,5 +816,5 @@ Java_com_particlesdevs_photoncamera_util_Allocator_rgbaToP010Tile(
             u[0] = (uint16_t) ((clamp10(Cb)) << 6);
             v[0] = (uint16_t) ((clamp10(Cr)) << 6);
         }
-    }
+    });
 }
