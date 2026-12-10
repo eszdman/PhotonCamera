@@ -96,7 +96,9 @@ lint/tmp/
 # ZCode agent workspace
 .zcode/
 
-# Python tooling artifacts (tools/)
+# Local testing tools
+/tools/
+
+# Python tooling artifacts
 __pycache__/
 .venv/
-tools/alignment-bench/data/

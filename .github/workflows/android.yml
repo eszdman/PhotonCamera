@@ -54,7 +54,7 @@ jobs:
           keystore=$(mktemp "$RUNNER_TEMP/photoncamera.XXXXXXXX")
           trap 'rm -f "$keystore"' EXIT
           printf '%s' "$SIGNING_KEY" | base64 --decode > "$keystore"
-          tools/sign-release.sh "$keystore" app/build/outputs/apk/{release,lite}/*.apk
+          .github/sign-release.sh "$keystore" app/build/outputs/apk/{release,lite}/*.apk
 
       - name: Check IzzyOnDroid lite APK
         shell: python

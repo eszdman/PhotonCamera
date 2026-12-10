@@ -1,7 +1,0 @@
-.venv/
-data/
-reference/
-outputs/
-__pycache__/
-*.nbc
-*.nbi
