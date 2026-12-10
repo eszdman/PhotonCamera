@@ -173,8 +173,11 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private static final String PENDING_DELETE_URI = "pending_delete_uri";
     private String pendingDeleteUri;
     private TextView deleteFeedback;
+    // Use the same queue to schedule and cancel the fade, even after the view detaches.
+    private final Handler deleteFeedbackHandler = new Handler(Looper.getMainLooper());
     private final Runnable hideDeleteFeedback = () -> {
         TextView bubble = deleteFeedback;
+        if (bubble == null) return;
         bubble.animate().alpha(0f).setDuration(Motion.durationShort2(bubble.getContext()))
                 .withEndAction(() -> bubble.setVisibility(View.GONE)).start();
     };
@@ -237,9 +240,11 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     @Override
     public void onDestroyView() {
-        deleteFeedback.removeCallbacks(hideDeleteFeedback);
-        deleteFeedback.animate().cancel();
-        deleteFeedback = null;
+        deleteFeedbackHandler.removeCallbacks(hideDeleteFeedback);
+        if (deleteFeedback != null) {
+            deleteFeedback.animate().cancel();
+            deleteFeedback = null;
+        }
         clearLaunchPreview();
         super.onDestroyView();
         if (viewPager != null) {
@@ -1190,15 +1195,18 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private boolean isCompareMode() { return mode != null && mode.equalsIgnoreCase(Constants.COMPARE); }
 
-    private void showDeleteFeedback(String message) {
-        deleteFeedback.removeCallbacks(hideDeleteFeedback);
-        deleteFeedback.animate().cancel();
-        if (deleteFeedback.getVisibility() != View.VISIBLE) deleteFeedback.setAlpha(0f);
-        deleteFeedback.setVisibility(View.VISIBLE);
-        deleteFeedback.setText(message);
-        deleteFeedback.animate().alpha(1f).setDuration(Motion.durationShort3(requireContext()))
-                .setInterpolator(Motion.emphasized(requireContext())).start();
-        deleteFeedback.postDelayed(hideDeleteFeedback, DeleteFeedback.durationMillis(requireContext()));
+    void showDeleteFeedback(String message) {
+        TextView bubble = deleteFeedback;
+        if (bubble == null) return;
+        Context context = bubble.getContext();
+        deleteFeedbackHandler.removeCallbacks(hideDeleteFeedback);
+        bubble.animate().cancel();
+        if (bubble.getVisibility() != View.VISIBLE) bubble.setAlpha(0f);
+        bubble.setVisibility(View.VISIBLE);
+        bubble.setText(message);
+        bubble.animate().alpha(1f).setDuration(Motion.durationShort3(context))
+                .setInterpolator(Motion.emphasized(context)).start();
+        deleteFeedbackHandler.postDelayed(hideDeleteFeedback, DeleteFeedback.durationMillis(context));
     }
 
     public void handleImagesDeletedCallback(boolean isDeleted) {
