@@ -22,6 +22,29 @@ struct Collector {
     MergedDngProfile profile{};
     BurstOptions options{};
     std::vector<BurstFrame> frames;
+    photon::CaptureTimings crawInput;
+    uint64_t crawDecodeTotalNs = 0, crawDecodeMaxNs = 0;
+    size_t crawFrames = 0;
+
+    void recordCrawTiming(const photon::crawstill::FrameTiming& t) {
+        using Ns = photon::CaptureTimings::Duration;
+        crawInput.add("readFrameBytes", Ns(t.readNs));
+        crawInput.add("verifyFrameChunks", Ns(t.checksumNs));
+        crawInput.add("decodeFrames", Ns(t.decodeNs));
+        crawDecodeTotalNs += t.decodeNs;
+        crawDecodeMaxNs = std::max(crawDecodeMaxNs, t.decodeNs);
+        ++crawFrames;
+    }
+
+    std::string crawStages() const {
+        if (crawFrames == 0) return {};
+        using Ns = photon::CaptureTimings::Duration;
+        photon::CaptureTimings frames;
+        frames.add("average", Ns(crawDecodeTotalNs / crawFrames));
+        frames.add("max", Ns(crawDecodeMaxNs));
+        return "\n CrawInputWallMs=" + crawInput.summary() + "\n CrawDecodeFrameMs=" + frames.summary();
+    }
+
     void append(std::vector<uint16_t> pixels, SampleFormat format, int iso, float layer) {
         if(iso<=0 || !(layer>0) || !std::isfinite(layer)) throw std::runtime_error("Invalid burst exposure");
         BurstFrame f; f.pixels=std::move(pixels); f.format=format; f.iso=iso; f.layerMultiplier=layer;
@@ -129,6 +152,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
                 if (std::isfinite(v[4]) && v[4]>0) c.profile.focalLength=v[4];
             }
             c.append(std::move(f.pixels),SampleFormat::SensorU16,int(v[0]),float(v[1]));
+        },[&](const photon::crawstill::FrameTiming& timing){
+            c.recordCrawTiming(timing);
         });
     } catch(const std::exception& e) { report(env,e); }
 }
@@ -182,13 +207,14 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     wall.mark("finishMerge");
     const auto mergeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - mergeStart).count();
     auto metadataMethod = env->GetMethodID(cls, "mergedMetadata",
-            "(IJJDLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)[[B"); check(env);
+            "(IJJDLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[[B"); check(env);
     auto wallText = env->NewStringUTF(wall.summary().c_str()); check(env);
     auto gpuText = env->NewStringUTF(gpu.summary().c_str()); check(env);
     auto alignmentText = env->NewStringUTF(alignment.summary().c_str()); check(env);
+    auto crawInputText = env->NewStringUTF(c.crawStages().c_str()); check(env);
     auto meta = static_cast<jobjectArray>(env->CallObjectMethod(archive, metadataMethod,
             jint(frameCount), jlong(mergeNs), jlong(archiveNs), jdouble(c.profile.focalLength),
-            wallText, gpuText, alignmentText)); check(env);
+            wallText, gpuText, alignmentText, crawInputText)); check(env);
     if (!c.outputPath.empty()) {
         auto readBytes = [&](int index) {
             auto array = static_cast<jbyteArray>(env->GetObjectArrayElement(meta, index)); check(env);

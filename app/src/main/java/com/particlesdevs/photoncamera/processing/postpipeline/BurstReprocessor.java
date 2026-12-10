@@ -34,7 +34,7 @@ public final class BurstReprocessor {
     private Boolean hasGainMap;
     private double focalLength = Double.NaN;
     long mergeNs;
-    String mergeStages = "";
+    String mergeStages = "", crawInputStages = "";
 
     String describe(String timings) {
         return descriptionSettings.format(hasGainMap, frameCount, cameraId, focalLength,
@@ -47,8 +47,9 @@ public final class BurstReprocessor {
 
     // Called from native after merge, before writing the pre-tone-map DNG.
     private byte[][] mergedMetadata(int count, long mergeNs, long archiveReadNs, double focalLength,
-                                    String wall, String gpu, String alignment) {
+                                    String wall, String gpu, String alignment, String crawInput) {
         frameCount = count;
+        crawInputStages = crawInput;
         this.mergeNs = mergeNs;
         this.archiveReadNs = archiveReadNs;
         if (focalLength > 0) this.focalLength = focalLength;
@@ -59,7 +60,7 @@ public final class BurstReprocessor {
         String timings = ProcessingDescription.timingSummary(archiveReadNs + mergeNs, archiveReadNs, mergeNs, 0);
         String description = "PhotonCamera merged burst\n\n" + describe(timings);
         String packet = ProcessingXmp.packet(ProcessingXmp.rdfDescription(
-                mergeStages + "\n ReplayWallMs=" + archiveReadStage()));
+                mergeStages + "\n ReplayWallMs=" + archiveReadStage() + crawInputStages));
         return new byte[][]{description.getBytes(StandardCharsets.UTF_8), packet.getBytes(StandardCharsets.UTF_8)};
     }
 

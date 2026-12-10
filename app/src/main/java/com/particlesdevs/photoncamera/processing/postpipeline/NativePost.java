@@ -171,7 +171,7 @@ final class NativePost {
         String stages = (archive == null ? "" : archive.mergeStages)
                 + String.format(Locale.ROOT, "\n ReplayWallMs= prepareAssets=%.1f rawInput=%.1f total=%.1f",
                         prepareAssetsNs / 1e6, rawInputNs / 1e6, elapsed / 1e6)
-                + (archive == null ? "" : archive.archiveReadStage())
+                + (archive == null ? "" : archive.archiveReadStage() + archive.crawInputStages)
                 + "\n VulkanPostWallMs=" + wallStages;
         if (!gpuStages.isEmpty()) stages += "\n VulkanPostGpuMs=" + gpuStages;
         frame.setReplayProcessing(description, stages);

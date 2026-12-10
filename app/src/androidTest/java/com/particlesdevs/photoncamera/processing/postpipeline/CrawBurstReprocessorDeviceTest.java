@@ -249,6 +249,13 @@ public class CrawBurstReprocessorDeviceTest {
             assertFalse("Merged RAW has not been through the post pipeline", mergedXmp.contains("VulkanPostWallMs"));
             assertArchiveReadTiming(photoXmp);
             assertArchiveReadTiming(mergedXmp);
+            for (String packet : new String[]{photoXmp, mergedXmp}) {
+                assertTrue(packet.contains("photon:Group=\"CrawInputWallMs\" photon:Stage=\"readFrameBytes\""));
+                assertTrue(packet.contains("photon:Group=\"CrawInputWallMs\" photon:Stage=\"verifyFrameChunks\""));
+                assertTrue(packet.contains("photon:Group=\"CrawInputWallMs\" photon:Stage=\"decodeFrames\""));
+                assertTrue(packet.contains("photon:Group=\"CrawDecodeFrameMs\" photon:Stage=\"average\""));
+                assertTrue(packet.contains("photon:Group=\"CrawDecodeFrameMs\" photon:Stage=\"max\""));
+            }
             try (NativeFrame rendered = DngReprocessor.render(dng)) {
                 assertEquals(bounds.outWidth, rendered.width());
                 assertEquals(bounds.outHeight, rendered.height());

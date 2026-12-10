@@ -1,116 +1,75 @@
 #include "StillReader.hpp"
-#include "Crc32c.h"
+#include "CrawChecksum.hpp"
+#include <craw/Decoder.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
+#include <thread>
 
 namespace photon::crawstill {
 namespace {
 void require(bool value, const char* why) { if (!value) throw std::runtime_error(why); }
 uint32_t le16(const uint8_t* p) { return p[0] | uint32_t(p[1]) << 8; }
-uint32_t le32(const uint8_t* p) { return le16(p) | le16(p+2) << 16; }
+uint32_t le32(const uint8_t* p) { return le16(p) | uint32_t(le16(p+2)) << 16; }
 uint64_t le64(const uint8_t* p) { return le32(p) | uint64_t(le32(p+4)) << 32; }
-struct Bits {
-    const uint8_t* p; size_t limit, bit = 0;
-    unsigned get(int n) {
-        require(size_t(n) <= limit-bit,"Truncated CRAW tile");
-        unsigned v=0;
-        while (n) {
-            int take=std::min(n, 8-int(bit%8));
-            v=(v<<take) | ((p[bit/8]>>(8-bit%8-take)) & ((1u<<take)-1));
-            bit+=take; n-=take;
-        }
-        return v;
-    }
-    unsigned rice(int k) {
-        unsigned q=0;
-        while(!get(1)) require(++q<=24,"Invalid CRAW Rice code");
-        return q==24 ? get(24) : (q<<k) | get(k);
-    }
-};
-void tile(const uint8_t* p, size_t size, Frame& f, int tx, int ty, int w, int h, int depth, int riceInit) {
-    constexpr int layout[4][4]={{1,2,0,3},{0,3,1,2},{0,3,2,1},{1,2,3,0}};
-    require(size && p[0]<=1,"Unsupported CRAW tile");
-    bool stored=p[0]==1;
-    if (stored) require(size==1+size_t(w)*h*8,"Invalid CRAW stored tile size");
-    Bits bits{p+1,(size-1)*8};
-    std::vector<int> plane(size_t(w)*h), green;
-    const int max=(1<<depth)-1, blocks=(w+15)/16;
-    for(int c=0;c<4;++c) {
-        std::vector<int64_t> above(blocks, -1);
-        const int cell=layout[f.cfa][c];
-        for(int y=0;y<h;++y) {
-            int64_t left=-1;
-            for(int b=0;b<blocks;++b) {
-                int n=std::min(16,w-b*16);
-                int64_t up=above[b]>=0 ? above[b]*16/n : -1;
-                int64_t sum=left>=0 ? (up>=0 ? left+up : 2*left) : (up>=0 ? 2*up : riceInit*32);
-                unsigned mean=unsigned((sum*11)>>9)+1;
-                int k=std::min(16,31-__builtin_clz(mean));
-                sum=0;
-                for(int x=b*16;x<b*16+n;++x) {
-                    int i=y*w+x, sample;
-                    if(stored) sample=le16(p+1+2*(size_t(c)*w*h+i));
-                    else {
-                        int l=x ? plane[i-1] : 0, u=y ? plane[i-w] : 0;
-                        int pred=!x&&!y ? (c==0 ? 1<<(depth-1) : 0) : !y ? l : !x ? u :
-                              std::clamp(l+u-plane[i-w-1],std::min(l,u),std::max(l,u));
-                        unsigned z=bits.rice(k); sum+=z;
-                        plane[i]=pred+((z&1) ? -int(z/2)-1 : int(z/2));
-                        sample=plane[i]+(c ? green[i] : 0);
-                    }
-                    require(sample>=0 && sample<=max,"CRAW sample exceeds bit depth");
-                    f.pixels[size_t(2*(ty+y)+cell/2)*f.width+2*(tx+x)+cell%2]=uint16_t(sample);
-                }
-                above[b]=left=sum;
-            }
-        }
-        if(c==0 && !stored) green=plane;
-    }
-    if(!stored) require(bits.limit-bits.bit<8 && bits.get(int(bits.limit-bits.bit))==0,"Trailing CRAW tile data");
-}
-Frame decode(const uint8_t* p,size_t len,size_t remainingPixels) {
-    require(len>=32 && p[0]==1 && p[1]>=1 && p[1]<=16 && p[2]<4 && p[3]<=1,"Unsupported still CRAW codec header");
-    uint32_t w=le32(p+4),h=le32(p+8),t=le16(p+12),count=le32(p+20);
-    require(w>=16 && h>=16 && w<=65536 && h<=65536 && !(w%2 || h%2) && uint64_t(w)*h<=100000000 && uint64_t(w)*h<=remainingPixels && t && t<=1024,"Invalid or oversized CRAW frame");
-    unsigned nx=(w/2+t-1)/t, ny=(h/2+t-1)/t;
-    uint64_t base=28+uint64_t(count)*4;
-    require(count==nx*ny && base<=len && !le32(p+24) && le32(p+base-4)==len-base,"Invalid CRAW tile index");
-    Frame f{int(w),int(h),p[2],std::vector<uint16_t>(size_t(w)*h)};
-    for(unsigned i=0;i<count;++i) {
-        size_t begin=le32(p+24+4*i), end=le32(p+28+4*i);
-        require(begin<end && end<=len-base,"Invalid CRAW tile bounds");
-        unsigned x=i%nx*t,y=i/nx*t;
-        tile(p+base+begin,end-begin,f,x,y,std::min(t,w/2-x),std::min(t,h/2-y),p[1],le16(p+14));
-    }
-    if(!p[3]) require(craw::detail::crc32c(f.pixels.data(),f.pixels.size()*2)==le32(p+16),"CRAW pixel checksum mismatch");
-    return f;
+
+Frame decodeStill(const uint8_t* pixels, size_t size, size_t remainingPixels) {
+    const auto info = craw::probeFrame(pixels, size);
+    const uint64_t samples = uint64_t(info.width) * info.height;
+    // Limit allocations before handing this archive's payload to the generic codec.
+    require(info.codec == 1 && static_cast<unsigned>(info.cfa) < 4 && pixels[3] <= 1,
+            "Unsupported PhotonCamera still CRAW codec");
+    require(info.width >= 16 && info.height >= 16 && info.tile <= 1024 &&
+            samples <= 100000000 && samples <= remainingPixels, "Invalid or oversized CRAW frame");
+    const unsigned workers = std::min({8u, std::max(1u, std::thread::hardware_concurrency()),
+                                       1u + unsigned((samples - 1) / 262144)});
+    Frame frame{int(info.width), int(info.height), int(info.cfa), {}};
+    craw::decodeFrame(pixels, size, frame.pixels, workers);
+    return frame;
 }
 }
+
 void read(const std::string& path,const std::function<void(const std::string&)>& metadata,
-          const std::function<void(const std::string&, Frame&&)>& frame) {
+          const std::function<void(const std::string&, Frame&&)>& frame,
+          const std::function<void(const FrameTiming&)>& timing) {
+    using Clock = std::chrono::steady_clock;
+    auto ns = [](auto a, auto b) { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(b-a).count()); };
     std::ifstream in(path,std::ios::binary|std::ios::ate);
     require(bool(in),"Cannot open CRAW");
     auto length=in.tellg(); require(length>=52,"Truncated CRAW"); in.seekg(0);
     std::array<uint8_t,16> header{};
-    auto get=[&](void* dst,size_t n){require(bool(in.read(static_cast<char*>(dst),n)),"Truncated CRAW");};
+    auto get=[&](void* dst,size_t n){if (n) require(bool(in.read(static_cast<char*>(dst),n)),"Truncated CRAW");};
     get(header.data(),16);
     require(!std::memcmp(header.data(),"CRAW\0\0\2\0",8),"Unsupported CRAW version");
     bool meta=false; size_t frames=0,pixels=0; std::vector<uint64_t> offsets;
+    std::vector<uint8_t> payload;
     while(true) {
+        auto readStart=Clock::now();
         uint64_t pos=in.tellg(); get(header.data(),16); uint64_t n=le64(header.data()+8);
         bool m=!std::memcmp(header.data(),"META",4), f=!std::memcmp(header.data(),"FRAM",4), idx=!std::memcmp(header.data(),"INDX",4);
         require((!meta && m) || (meta && (f || idx)),"Not a PhotonCamera still burst");
-        require(!le32(header.data()+4) && n<=uint64_t(length)-pos-16 && n<=(f ? 256u<<20 : 4u<<20),"Invalid CRAW chunk length");
-        std::vector<uint8_t> payload(n); get(payload.data(),n); uint8_t crc[4]; get(crc,4);
-        require(craw::detail::crc32c(payload.data(),n)==le32(crc),"CRAW chunk checksum mismatch");
+        require(uint64_t(length)-pos>=20 && !le32(header.data()+4) &&
+                n<=uint64_t(length)-pos-20 && n<=(f ? 256u<<20 : 4u<<20),"Invalid CRAW chunk length");
+        if (n > payload.capacity()) {
+            // Keep one compressed-frame buffer; don't double its capacity while decoded frames are retained.
+            constexpr size_t quantum = 1u << 20;
+            std::vector<uint8_t>().swap(payload);
+            payload.reserve((size_t(n) + quantum - 1) & ~(quantum - 1));
+        }
+        payload.resize(n); get(payload.data(),n); uint8_t crc[4]; get(crc,4);
+        auto checksumStart=Clock::now();
+        require(checksum(payload.data(),n)==le32(crc),"CRAW chunk checksum mismatch");
+        auto checksumEnd=Clock::now();
         if(m) { metadata(std::string(payload.begin(),payload.end())); meta=true; }
         else if(f) {
             require(frames<128 && n>=20 && le64(payload.data())==frames && le32(payload.data()+16)<=n-20,"Invalid CRAW frame sequence");
             size_t json=le32(payload.data()+16); require(json<=4u<<20,"Oversized CRAW frame metadata");
-            auto decoded=decode(payload.data()+20+json,n-20-json,384000000-pixels);
+            auto decodeStart=Clock::now();
+            auto decoded=decodeStill(payload.data()+20+json,n-20-json,384000000-pixels);
+            if (timing) timing({ns(readStart,checksumStart), ns(checksumStart,checksumEnd), ns(decodeStart,Clock::now())});
             pixels+=decoded.pixels.size(); offsets.push_back(pos); ++frames;
             frame(std::string(payload.begin()+20,payload.begin()+20+json),std::move(decoded));
         } else {

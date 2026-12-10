@@ -1,18 +1,22 @@
 # PhotonCamera CRAW integration
 
 Android and host tests fetch [CinematicRAWStudio-Encoder](https://github.com/matthew777777/CinematicRAWStudio-Encoder)
-at commit `9bc1f30f71fe45b19344033ecb58bb3cf5a6a399` through
+at commit `9bc1f30f71fe45b19344033ecb58bb3cf5a6a399` and
+[CinematicRAWStudio-Decoder](https://github.com/matthew777777/CinematicRAWStudio-Decoder)
+at commit `87319c4871acad1d801aa044470c6123c458d6a4` through
 [CMake FetchContent](../app/src/main/cpp/cmake/Craw.cmake). The first configure needs Git
 and network access; subsequent configurations can reuse the fetched source in the build directory.
-The upstream tools and tests are not built. The Apache-2.0 [license](../app/src/main/assets/licenses/craw/LICENSE)
-and [notice](../app/src/main/assets/licenses/craw/NOTICE) are included as Android assets.
+The upstream tools and tests are not built. The Apache-2.0 [license](../app/src/main/assets/licenses/craw/LICENSE),
+[encoder notice](../app/src/main/assets/licenses/craw/NOTICE), and
+[decoder notice](../app/src/main/assets/licenses/craw/NOTICE-decoder) are included as Android assets.
 
 A small [build-time patch](../app/src/main/cpp/cmake/craw-writer-fd.patch) makes the writer
 accept a POSIX file descriptor (duplicates it for SAF without reopening `/proc` or
 truncating again) and closes the stream if header/META construction fails. The codec is unmodified.
 The app labels codec 1 Fast and codec 3 Live (the pinned upstream calls codec 1 Balanced).
-PhotonCamera's [still-burst reader](../app/src/main/cpp/android/StillReader.cpp) is app-owned
-and uses the fetched dependency's CRC32C implementation.
+PhotonCamera's [still-burst adapter](../app/src/main/cpp/android/StillReader.cpp) streams bounded
+chunks, checks that the archive matches the app's still-burst layout, and passes
+compressed frame payloads to the official `CRAW::Decoder` library.
 
 RAW video defaults to CRAW Fast. The old MediaCinemaRAW recording selection migrates
 to CRAW Fast; existing recordings are not touched. CRAW Live, ZIP, and DNG folders
@@ -55,4 +59,8 @@ container metadata. ZIP bursts put the equivalent description and XMP in their
 DNG members. These are unmerged inputs, so their XMP identifies the source and
 frame count, not processing timings. Replaying an archive writes real merge
 timings into the merged DNG and real merge/post timings into the rendered
-JPEG or HEIC.
+JPEG or HEIC. CRAW replay XMP also separates frame reads, chunk checksums, and
+pixel decode, with the average and slowest frame decode reported separately.
+The `craw_still_bench` target prints those timings per frame for an existing
+still archive. Pass `--hash` to compare decoded pixels; hashing is outside the
+per-frame decode timer.
