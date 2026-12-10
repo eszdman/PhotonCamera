@@ -148,8 +148,14 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         mView.requestRender();
     }
 
-    /** Downscale factor of the blur render targets relative to the surface. */
-    private static final float BLUR_SCALE = 0.25f;
+    /**
+     * Downscale factor of the blur render targets relative to the surface.
+     * Both targets are created with GL_LINEAR filtering, so the blurred copy is
+     * upsampled smoothly wherever it is composited; an eighth-resolution copy is
+     * indistinguishable under the blur while quartering the target storage and
+     * the fullscreen blur passes' fragment work.
+     */
+    private static final float BLUR_SCALE = 0.125f;
 
     /** Frames between retries of a failed program build (~2s at 30fps). */
     private static final int PROGRAM_RETRY_FRAMES = 60;
