@@ -23,7 +23,9 @@ package com.particlesdevs.photoncamera.ui.camera.views.settingsbar;
 import android.content.Context;
 import android.util.TypedValue;
 import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -33,15 +35,13 @@ import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.ui.camera.model.SettingsBarButtonModel;
 import com.particlesdevs.photoncamera.ui.camera.model.SettingsBarEntryModel;
 
-import java.util.ArrayList;
-import java.util.List;
-
 import static android.view.Gravity.CENTER_VERTICAL;
 
 public class SettingsBarEntryView extends LinearLayout {
     private final TextView titleTextView;
     private final TextView stateTextView;
-    private final List<ImageButton> imageButtons = new ArrayList<>();
+    private final LinearLayout textContainer;
+    private final LinearLayout buttonStrip;
     private final Context context;
 
     public SettingsBarEntryView(Context context) {
@@ -51,8 +51,9 @@ public class SettingsBarEntryView extends LinearLayout {
         setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setOrientation(HORIZONTAL);
 
-        LinearLayout textContainer = new LinearLayout(context);
-        textContainer.setLayoutParams(new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        setGravity(CENTER_VERTICAL);
+        textContainer = new LinearLayout(context);
+        textContainer.setLayoutParams(new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         textContainer.setOrientation(VERTICAL);
 
         titleTextView = new TextView(context);
@@ -75,6 +76,31 @@ public class SettingsBarEntryView extends LinearLayout {
         textContainer.addView(stateTextView, textViewParam);
 
         addView(textContainer);
+
+        buttonStrip = new LinearLayout(context);
+        HorizontalScrollView options = new HorizontalScrollView(context);
+        options.addView(buttonStrip);
+        addView(options, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        // Compare intrinsic widths before LinearLayout distributes the remaining space.
+        // A long translation or a five-option row can otherwise leave a one-letter column.
+        int unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        textContainer.measure(unspecified, unspecified);
+        buttonStrip.measure(unspecified, unspecified);
+        int needed = getPaddingLeft() + textContainer.getMeasuredWidth()
+                + buttonStrip.getMeasuredWidth() + getPaddingRight();
+        boolean stack = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED
+                && needed > MeasureSpec.getSize(widthMeasureSpec);
+        int orientation = stack ? VERTICAL : HORIZONTAL;
+        if (getOrientation() != orientation) {
+            setOrientation(orientation);
+            textContainer.setLayoutParams(new LayoutParams(stack ? LayoutParams.MATCH_PARENT : 0,
+                    LayoutParams.WRAP_CONTENT, stack ? 0 : 1));
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }
 
     public void setSettingsBarEntryModel(SettingsBarEntryModel entryModel) {
@@ -84,7 +110,7 @@ public class SettingsBarEntryView extends LinearLayout {
             stateTextView.setText(entryModel.getStateTextStringId());
         }
 
-        imageButtons.clear();
+        buttonStrip.removeAllViews();
         if (entryModel.getSettingsBarButtonModels() != null) {
             for (SettingsBarButtonModel buttonModel : entryModel.getSettingsBarButtonModels()) {
                 ImageButton button = new ImageButton(context);
@@ -92,21 +118,13 @@ public class SettingsBarEntryView extends LinearLayout {
                 button.setImageResource(buttonModel.getButtonDrawableId());
                 button.setImageTintList(AppCompatResources.getColorStateList(context, R.color.cam_icon_tint));
                 button.setBackgroundResource(R.drawable.aux_button_background);
-                button.setCropToPadding(false);
+                button.setContentDescription(context.getText(buttonModel.getButtonStateNameStringId()));
+                button.setPadding(dp(8), dp(8), dp(8), dp(8));
+                button.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 button.setOnClickListener(buttonModel.getButtonClickListener());
                 button.setSelected(buttonModel.isSelected());
-                imageButtons.add(button);
-            }
-            addToLayout(imageButtons);
-        }
-    }
-
-    private void addToLayout(List<ImageButton> buttons) {
-        LayoutParams buttonParam = new LayoutParams(dp(40), dp(40));
-        buttonParam.setMargins(dp(5), dp(2), dp(5), dp(2));
-        if (buttons != null) {
-            for (ImageButton button : buttons) {
-                addView(button, buttonParam);
+                LayoutParams buttonParam = new LayoutParams(dp(48), dp(48));
+                buttonStrip.addView(button, buttonParam);
             }
         }
     }

@@ -63,7 +63,7 @@
                     app:layout_constraintVertical_bias="0.0" />
 
             <!--    Block 1.2-->
-            <!--    Dummy reference view with programmable aspect ratio. This acts as an anchor view for bottom buttons-->
+            <!-- Aspect-ratio reference for sizing the manual palette independently of the controls. -->
             <FrameLayout
                     android:id="@+id/dummy_reference_view"
                     android:layout_width="match_parent"
@@ -232,15 +232,15 @@
                     android:layout_marginTop="8dp" />
 
             <!--    Block 1.6-->
-            <!--    includes the Layout resource of BottomBar-->
+            <!-- Measure the shutter and mode rows first. A tall finder can extend
+                 behind them rather than squeezing them into the remaining strip. -->
             <include
                     android:id="@+id/layout_bottombar"
                     layout="@layout/layout_main_bottombar"
                     android:layout_width="0dp"
-                    android:layout_height="0dp"
+                    android:layout_height="wrap_content"
                     app:layout_constraintBottom_toBottomOf="parent"
                     app:layout_constraintEnd_toEndOf="parent"
-                    app:layout_constraintTop_toBottomOf="@id/dummy_reference_view"
                     app:layout_constraintStart_toStartOf="parent"
                     app:layout_constraintHorizontal_bias="0.0" />
 
