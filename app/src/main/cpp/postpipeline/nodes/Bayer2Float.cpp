@@ -46,18 +46,13 @@ class Bayer2Float final : public PostNode {
 };
 
 using Color = std::array<float, 3>;
-using Words = Plane<Format::words>;
 
 template <class Mask, class Accum, Format F>
 std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, Plane<F> input) {
     Size grid{s.image.x / 3, s.image.y / 3};
     if (!raw.hlInpaintOpposed || raw.cfaPattern == 4 || grid.x < 8 || grid.y < 8) return {};
     float clip = .987f * raw.hlClip;
-    auto maskPlane = [&] {
-        return Words{s.gpu.tensorT<uint32_t>(std::size_t(grid.x) * grid.y, kp::Memory::MemoryTypes::eStorage),
-                     grid};
-    };
-    auto mask = maskPlane();
+    auto mask = s.uintImage(grid);
     auto count = s.gpu.tensorT(std::vector<uint32_t>{0});
     s.upload({count});
     typename Mask::Parameters m;
@@ -77,7 +72,7 @@ std::optional<Color> opposedHighlights(PostState& s, const BayerSettings& raw, P
     s.download({count});
     if (count->data()[0] == 0) return {};
 
-    auto dilated = maskPlane();
+    auto dilated = s.uintImage(grid);
     dilate::Parameters d;
     d.u_msize = grid;
     auto dilateProgram = s.passes.useProgram<dilate>(grid);

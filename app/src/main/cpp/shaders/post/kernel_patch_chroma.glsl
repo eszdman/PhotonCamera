@@ -6,15 +6,14 @@ precision highp sampler2D;
 uniform sampler2D Result;
 uniform sampler2D Guide;
 uniform sampler2D Source;
+uniform sampler2D Counts;
 
 uniform vec2 Noise;
 uniform vec3 Gains;
 uniform ivec2 Shift;
-uniform ivec2 SupportSize;
-layout(std430, binding = 0) buffer Counts { float countValues[]; };
 float sampleCount(ivec2 p) {
-    ivec2 q = clamp((p + Shift) / 2, ivec2(0), SupportSize - 1);
-    return max(countValues[q.y * SupportSize.x + q.x], 1.);
+    ivec2 q = clamp((p + Shift) / 2, ivec2(0), textureSize(Counts, 0) - 1);
+    return max(texelFetch(Counts, q, 0).r, 1.);
 }
 
 layout(rgba16f, binding = 0) writeonly uniform image2D Output;

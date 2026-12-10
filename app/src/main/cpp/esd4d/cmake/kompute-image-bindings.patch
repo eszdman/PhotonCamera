@@ -1,0 +1,190 @@
+diff --git a/src/Algorithm.cpp b/src/Algorithm.cpp
+index 3faa9ca..e37ba40 100644
+--- a/src/Algorithm.cpp
++++ b/src/Algorithm.cpp
+@@ -132,7 +132,13 @@ Algorithm::createParameters()
+     std::vector<vk::DescriptorPoolSize> descriptorPoolSizes;
+     std::vector<vk::DescriptorType> types;
+     for (const auto& memory : mMemObjects) types.push_back(memory->getDescriptorType());
+-    for (const auto& binding : mTexelBindings) types.at(binding.slot) = binding.type;
++    for (const auto& binding : mImageBindings) {
++        if ((binding.type != vk::DescriptorType::eCombinedImageSampler &&
++             binding.type != vk::DescriptorType::eStorageImage) ||
++            mMemObjects.at(binding.slot)->type() != Memory::Type::eImage)
++            throw std::invalid_argument("Expected a sampled or storage image binding");
++        types[binding.slot] = binding.type;
++    }
+     for (const auto type : types) {
+         auto it = std::find_if(descriptorPoolSizes.begin(), descriptorPoolSizes.end(),
+           [type](const vk::DescriptorPoolSize& entry) { return entry.type == type; });
+@@ -194,19 +200,7 @@ Algorithm::createParameters()
+           this->mMemObjects[i]->constructDescriptorSet(*this->mDescriptorSet,
+                                                        i);
+ 
+-        vk::BufferView view;
+-        for (const auto& b : mTexelBindings) {
+-            if (b.slot != i) continue;
+-            descriptorSet.descriptorType = b.type;
+-            if (b.type == vk::DescriptorType::eCombinedImageSampler || b.type == vk::DescriptorType::eStorageImage) {
+-                if (!descriptorSet.pImageInfo) throw std::invalid_argument("Expected a formatted image");
+-                break;
+-            }
+-            view = std::static_pointer_cast<Tensor>(mMemObjects[i])->texelView(b.format);
+-            descriptorSet.pBufferInfo = nullptr;
+-            descriptorSet.pTexelBufferView = &view;
+-            break;
+-        }
++        descriptorSet.descriptorType = types[i];
+         computeWriteDescriptorSets.push_back(descriptorSet);
+ 
+         this->mDevice->updateDescriptorSets(computeWriteDescriptorSets,
+diff --git a/src/Manager.cpp b/src/Manager.cpp
+index f5ed218..1b74195 100644
+--- a/src/Manager.cpp
++++ b/src/Manager.cpp
+@@ -517,17 +517,8 @@ Manager::createDevice(const std::vector<uint32_t>& familyQueueIndices,
+                                           validExtensions.size(),
+                                           validExtensions.data());
+ 
+-    // Match the range of every storage buffer, including a one-component FP16 input.
+     const auto limits = physicalDevice.getProperties().limits;
+     vk::PhysicalDeviceFeatures enabled{};
+-    const auto sampled = vk::FormatFeatureFlagBits::eUniformTexelBuffer;
+-    const auto writable = sampled | vk::FormatFeatureFlagBits::eStorageTexelBuffer;
+-    auto features = [&](vk::Format format) { return physicalDevice.getFormatProperties(format).bufferFeatures; };
+-    mHalfTexelBuffers = physicalDevice.getFeatures().shaderStorageImageExtendedFormats &&
+-      uint64_t(limits.maxTexelBufferElements) * 2 >= limits.maxStorageBufferRange &&
+-      (features(vk::Format::eR16Sfloat) & sampled) == sampled &&
+-      (features(vk::Format::eR16G16Sfloat) & writable) == writable &&
+-      (features(vk::Format::eR16G16B16A16Sfloat) & writable) == writable;
+     const auto imageFlags = vk::FormatFeatureFlagBits::eSampledImage |
+       vk::FormatFeatureFlagBits::eStorageImage |
+       vk::FormatFeatureFlagBits::eTransferSrc | vk::FormatFeatureFlagBits::eTransferDst;
+@@ -538,7 +529,7 @@ Manager::createDevice(const std::vector<uint32_t>& familyQueueIndices,
+         mHalfImages &= (physicalDevice.getFormatProperties(format).optimalTilingFeatures & halfFlags) == halfFlags;
+     for (auto format : {vk::Format::eR32Uint, vk::Format::eR32Sfloat, vk::Format::eR32G32B32A32Sfloat})
+         mHalfImages &= (physicalDevice.getFormatProperties(format).optimalTilingFeatures & imageFlags) == imageFlags;
+-    if (mHalfTexelBuffers || mHalfImages) {
++    if (mHalfImages) {
+         enabled.shaderStorageImageExtendedFormats = VK_TRUE;
+         deviceCreateInfo.pEnabledFeatures = &enabled;
+     }
+diff --git a/src/Tensor.cpp b/src/Tensor.cpp
+index 11fcce9..95b898a 100644
+--- a/src/Tensor.cpp
++++ b/src/Tensor.cpp
+@@ -297,14 +297,12 @@ Tensor::getPrimaryBufferUsageFlags()
+         case MemoryTypes::eDevice:
+         case MemoryTypes::eHost:
+         case MemoryTypes::eDeviceAndHost:
+-            return vk::BufferUsageFlagBits::eUniformTexelBuffer |
+-                   vk::BufferUsageFlagBits::eStorageTexelBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
++            return vk::BufferUsageFlagBits::eStorageBuffer |
+                    vk::BufferUsageFlagBits::eTransferSrc |
+                    vk::BufferUsageFlagBits::eTransferDst;
+             break;
+         case MemoryTypes::eStorage:
+-            return vk::BufferUsageFlagBits::eUniformTexelBuffer |
+-                   vk::BufferUsageFlagBits::eStorageTexelBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
++            return vk::BufferUsageFlagBits::eStorageBuffer |
+                    // You can still copy buffers to/from storage memory
+                    // so set the transfer usage flags here.
+                    vk::BufferUsageFlagBits::eTransferSrc |
+@@ -446,27 +444,10 @@ Tensor::allocateBindMemory(std::shared_ptr<vk::Buffer> buffer,
+     this->mDevice->bindBufferMemory(*buffer, *memory, 0);
+ }
+ 
+-vk::BufferView
+-Tensor::texelView(vk::Format format)
+-{
+-    for (const auto& entry : mTexelViews)
+-        if (entry.first == format) return entry.second;
+-    const auto info = constructDescriptorBufferInfo();
+-    vk::BufferViewCreateInfo createInfo({}, info.buffer, format, info.offset, info.range);
+-    mTexelViews.emplace_back(format, vk::BufferView{});
+-    if (mDevice->createBufferView(&createInfo, nullptr, &mTexelViews.back().second) != vk::Result::eSuccess) {
+-        mTexelViews.pop_back();
+-        throw std::runtime_error("Could not create formatted tensor view");
+-    }
+-    return mTexelViews.back().second;
+-}
+-
+ void
+ Tensor::destroy()
+ {
+     KP_LOG_DEBUG("Kompute Tensor started destroy()");
+-    for (const auto& entry : mTexelViews) mDevice->destroyBufferView(entry.second);
+-    mTexelViews.clear();
+ 
+     if (!this->mDevice) {
+         KP_LOG_WARN(
+diff --git a/src/include/kompute/Algorithm.hpp b/src/include/kompute/Algorithm.hpp
+index 5214100..195a28c 100644
+--- a/src/include/kompute/Algorithm.hpp
++++ b/src/include/kompute/Algorithm.hpp
+@@ -21,13 +21,13 @@ namespace kp {
+ class Algorithm
+ {
+   public:
+-    struct TexelBinding {
++    struct ImageBinding {
+         uint32_t slot;
+         vk::Format format;
+         vk::DescriptorType type;
+     };
+-    // Set before rebuilding an algorithm to override selected storage-buffer bindings.
+-    void setTexelBindings(const std::vector<TexelBinding>& bindings) { mTexelBindings = bindings; }
++    // Set before rebuilding an algorithm to override selected image descriptor types.
++    void setImageBindings(const std::vector<ImageBinding>& bindings) { mImageBindings = bindings; }
+ 
+     /**
+      *  Main constructor for algorithm with configuration parameters to create
+@@ -323,7 +323,7 @@ class Algorithm
+     bool mFreePipeline = false;
+ 
+   private:
+-    std::vector<TexelBinding> mTexelBindings;
++    std::vector<ImageBinding> mImageBindings;
+     // -------------- ALWAYS OWNED RESOURCES
+     std::vector<uint32_t> mSpirv;
+     void* mSpecializationConstantsData = nullptr;
+diff --git a/src/include/kompute/Manager.hpp b/src/include/kompute/Manager.hpp
+index 10111ff..efb8344 100644
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -22,7 +22,6 @@ class Manager
+ {
+   public:
+     bool supportsHalfImages() const { return mHalfImages; }
+-    bool supportsHalfTexelBuffers() const { return mHalfTexelBuffers; }
+ 
+     /**
+         Base constructor and default used which creates the base resources
+@@ -584,7 +583,6 @@ class Manager
+ 
+   private:
+     bool mHalfImages = false;
+-    bool mHalfTexelBuffers = false;
+     // -------------- OPTIONALLY OWNED RESOURCES
+     std::shared_ptr<vk::Instance> mInstance = nullptr;
+     bool mFreeInstance = false;
+diff --git a/src/include/kompute/Tensor.hpp b/src/include/kompute/Tensor.hpp
+index a1f3b8a..3148aa7 100644
+--- a/src/include/kompute/Tensor.hpp
++++ b/src/include/kompute/Tensor.hpp
+@@ -174,7 +174,6 @@ class Tensor : public Memory
+       uint32_t binding) override;
+ 
+     std::shared_ptr<vk::Buffer> getPrimaryBuffer();
+-    vk::BufferView texelView(vk::Format format);
+ 
+     Type type() override { return Type::eTensor; }
+ 
+@@ -183,7 +182,6 @@ class Tensor : public Memory
+     vk::DescriptorBufferInfo mDescriptorBufferInfo;
+ 
+   private:
+-    std::vector<std::pair<vk::Format, vk::BufferView>> mTexelViews;
+     // -------------- OPTIONALLY OWNED RESOURCES
+     std::shared_ptr<vk::Buffer> mPrimaryBuffer;
+     bool mFreePrimaryBuffer = false;

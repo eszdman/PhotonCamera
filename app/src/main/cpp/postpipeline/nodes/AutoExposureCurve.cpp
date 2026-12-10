@@ -70,7 +70,6 @@ struct AutoExposureCurve {
 
 #ifndef PHOTON_DISCOVER_TUNABLES
 #include "PostNodes.hpp"
-#include "Bayer.hpp"
 #include "halfConvert.h"
 #include <algorithm>
 #include <numeric>
@@ -178,13 +177,7 @@ void AutoExposureCurve::run(PostState& s) {
         curve[i] = f32ToF16(std::clamp(v, 0.f, 1.f));
     }
     Size size{int(curve.size()), 1};
-    if (s.passes.storage == HalfStorage::image) {
-        s.exposureCurve = {s.uploadHalf(curve.data(), size, 1), size};
-    } else {
-        std::vector<float> values(curve.size());
-        std::transform(curve.begin(), curve.end(), values.begin(), esd4d::halfValue);
-        s.exposureCurve = s.uploadCalibrated(values, size);
-    }
+    s.exposureCurve = {s.uploadHalf(curve.data(), size, 1), size};
 }
 
 PHOTON_NODE(AutoExposureCurve, (const ToneSettings&));

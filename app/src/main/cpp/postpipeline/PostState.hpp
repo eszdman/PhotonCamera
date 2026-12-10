@@ -24,7 +24,7 @@ struct PostState {
     Scalar cfa;
     Rgba rgb;
     Rgba destination;
-    Plane<Format::packedR16f> mergedBayer{};
+    Scalar mergedBayer{};
     Rgba alternate{};
     FramePasses passes{gpu, sequence};
 
@@ -47,20 +47,28 @@ struct PostState {
     float adaptiveWhitePoint = 1, rawClipLevel = 1;
 
     // CPU-facing half data is tightly packed. Optimal-tiled images use a single transfer at the boundary.
-    std::shared_ptr<kp::Memory> uploadHalf(const void* data, Size size, unsigned channels) const;
+    std::shared_ptr<kp::Image> uploadHalf(const void* data, Size size, unsigned channels) const;
     Rgba uploadRgba(const RgbaImage& data) const {
         return {uploadHalf(data.pixels.data(), data.size, 4), data.size};
     }
     Scalar uploadCalibrated(const std::vector<float>& values, Size size) const;
+    Sdr sdr(Size size) const;
+    Sdr uploadSdr(const SdrImage& image) const;
+    Plane<Format::r32f> uploadR32f(const std::vector<float>& values, Size size) const;
+    Plane<Format::rgba32f> uploadRgba32f(const std::vector<float>& values, Size size) const;
+    Plane<Format::r32ui> uintImage(Size size) const;
+    Plane<Format::r32f> fullFloat(Size size) const;
     void upload(const Resources& buffers) const;
     SampledR16f uploadLinearR16f(const std::vector<uint16_t>& texels, Size size) const;
     void download(const Resources& buffers, bool resumeStage = true);
+    std::shared_ptr<kp::TensorT<uint32_t>> readbackSdr(const Sdr& plane, bool resumeStage = true);
+    std::vector<uint32_t> readbackRgba(const Rgba& plane);
 
     // Consecutive R, G, B bins sampled on a scale-3 lattice.
     std::vector<uint32_t> rgbHistogram(int bins, std::array<float, 3> exposure, float offset = 0);
     const DenoiseSupport* validDenoiseSupport() const;
     void sparseNlm(const DenoiseSupport& support, const std::array<float, 3>& gains,
-                   Plane<Format::words> counts, int iterations);
+                   Plane<Format::r32f> counts, int iterations);
 
     Rgba nextRgb() {
         if (rgb.memory != destination.memory) return destination;
@@ -68,20 +76,19 @@ struct PostState {
         return alternate;
     }
 
-    Scalar scalar(Size size) const {
-        if (passes.storage == HalfStorage::image) return {gpu.halfImage(size.x, size.y, 1), size};
-        return {floatScratch(size).memory, size};
+    Scalar scalar(Size size) const { return {postImage(size, 1), size}; }
+    Plane<Format::rg16f> rg(Size size) const { return {postImage(size, 2), size}; }
+    Rgba rgba(Size size) const { return {postImage(size, 4), size}; }
+
+  private:
+    std::shared_ptr<kp::Image> postImage(Size size, unsigned channels,
+        kp::Memory::DataTypes type = kp::Memory::DataTypes::eUnsignedShort) const;
+    template <class T> void uploadImage(const std::vector<T>& values, const std::shared_ptr<kp::Image>& image) const {
+        auto host = gpu.tensorT(values, kp::Memory::MemoryTypes::eHost);
+        sequence.record<kp::OpCopy>(Resources{host, image});
     }
-    Plane<Format::r32f> floatScratch(Size size) const {
-        return {gpu.tensorT<float>(std::size_t(size.x) * size.y, kp::Memory::MemoryTypes::eStorage), size};
-    }
-    Plane<Format::rg16f> rg(Size size) const {
-        if (passes.storage == HalfStorage::image) return {gpu.halfImage(size.x, size.y, 2), size};
-        return {gpu.tensorT<uint32_t>(std::size_t(size.x) * size.y, kp::Memory::MemoryTypes::eStorage), size};
-    }
-    Rgba rgba(Size size) const {
-        if (passes.storage == HalfStorage::image) return {gpu.halfImage(size.x, size.y, 4), size};
-        return {gpu.tensorT<uint32_t>(std::size_t(size.x) * size.y * 2, kp::Memory::MemoryTypes::eStorage), size};
-    }
+    template <class T> std::shared_ptr<kp::TensorT<T>> readbackImage(const std::shared_ptr<kp::Image>& image,
+                                                                   size_t elements, bool resumeStage);
+    void submitReadback(bool resumeStage);
 };
 } // namespace photon::post

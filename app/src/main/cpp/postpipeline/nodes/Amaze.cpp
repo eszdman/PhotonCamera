@@ -30,17 +30,16 @@ void Amaze::run(PostState& state) {
     const Size interior{window.x - 2 * amazeSkirt, window.y - 2 * amazeSkirt};
     const Size pairs{window.x / 2, window.y};
     // Each assignment reuses a plane after its final reader in the ordered tile passes below.
-    auto weights = state.floatScratch(pairs), nyquistTest = state.floatScratch(pairs);
-    auto nyquist = state.floatScratch(state.passes.storage == HalfStorage::image ? pairs : window);
+    auto weights = state.fullFloat(pairs), nyquistTest = state.fullFloat(pairs);
+    auto nyquist = state.fullFloat(pairs);
     auto greenWeights = nyquistTest;
     auto grad = state.rgba(window), cdA = state.rgba(window), cd2 = state.rgba(window);
     auto cdB = state.rg(window), refinedGreen = cdB;
     auto greenD = cdA, diagonal = cd2;
-    // Nyquist flags are dead after nyqref. An RG16F pair occupies one R32F slot.
-    auto rb = state.passes.storage == HalfStorage::image ? state.rg(window) : Plane<Format::rg16f>{nyquist.memory, window};
+    auto rb = state.rg(window);
     auto correctedGreen = diagonal, chromaD = grad;
 
-    TilePasses passes(state.gpu, state.passes.storage);
+    TilePasses passes(state.gpu);
     passes.useProgram<gradcd>(window)
         .bindInputs(gradcd::u_cfa(state.cfa))
         .writeTo(gradcd::img_grad(grad), gradcd::img_a(cdA), gradcd::img_b(cdB));

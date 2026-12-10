@@ -7,7 +7,7 @@ import argparse
 import re
 import subprocess
 from pathlib import Path
-from half_texels import FORMATS, binding_list, half_texel
+from image_bindings import binding_list, image_resource
 from shader_includes import expand, write_if_changed
 
 TYPES = {
@@ -53,8 +53,11 @@ def generate(args):
         body, matches = re.subn(rf'^\s*#define {key}\b[^\n]*', f'\n#define {key} {value}', body, flags=re.M)
         if matches != 1:
             raise ValueError(f"{args.source}: expected one definition of {key}")
+    preamble = '#version 310 es\n'
+    if args.word_image:
+        preamble += '#define PHOTON_POST_GENERATOR 1\n'
     result = subprocess.run([args.compiler, '-E', '-fshader-stage=' + ('comp' if args.compute else 'frag'), '-'], check=True,
-                            input='#version 310 es\n' + body, stdout=subprocess.PIPE, text=True)
+                            input=preamble + body, stdout=subprocess.PIPE, text=True)
     body = re.sub(r'^\s*#(?:version|line|extension)[^\n]*|\bprecision\s+\w+\s+\w+\s*;', '', result.stdout, flags=re.M)
     body = re.sub(r'\b(?:lowp|mediump|highp)\s+', '', body)
     if args.large:
@@ -83,7 +86,6 @@ def generate(args):
         raise ValueError(f"{args.source}: gather sampler must name an active sampler2D input")
     if not set(args.linear_sampler) <= set(inputs) - set(args.gather_sampler):
         raise ValueError(f"{args.source}: linear filtering requires an active half image sampler")
-    sampled_mask = sum(1 << inputs.index(name) for name in set(args.gather_sampler))
     n = len(resources)
     shader = args.name
     cpp = ['#pragma once', '#include "postpipeline/PostPass.hpp"', 'namespace photon::post::shaders {',
@@ -97,7 +99,6 @@ def generate(args):
     x, y = args.compute or (8, 8)
     cpp.insert(5, f'    static constexpr unsigned localX = {x}, localY = {y};')
     cpp.insert(5, f'    static constexpr bool parameterBuffer = {str(args.large).lower()};')
-    cpp.insert(5, f'    static constexpr unsigned sampledMask = {sampled_mask};')
     layout = f'layout(std430,binding={n}) readonly buffer' if args.large else 'layout(push_constant) uniform'
     gl = ['#version 450', f'layout(local_size_x={x}, local_size_y={y}) in;',
           f'{layout} Parameters {{ ivec2 sizes[{n}];']
@@ -111,66 +112,66 @@ def generate(args):
     if not args.large:
         cpp.append('    static_assert(sizeof(Parameters) <= 128);')
     gl += ['};','const int yOffset = 0;']
-    if args.packed_half:
-        half_storage = Path(__file__).resolve().parents[2] / 'shaders/post/half_storage.glsl'
-        dependencies.add(half_storage)
-        gl.append(half_storage.read_text())
-    texels = []
+    bindings = []
     fetch = []
     linear = []
+    word_images = dict(item.split(':') for item in args.word_image)
+    if not word_images.keys() <= blocks.keys() or any(mode not in ('read', 'write') for mode in word_images.values()):
+        raise ValueError(f'{args.source}: --word-image requires an active storage block and :read or :write')
+    if word_images:
+        # Shared GLES shaders still use the index; Vulkan uses the image coordinate.
+        gl += ['#define POST_WORD_LOAD(name, p, i) postWordLoad_ ## name(p)',
+               '#define POST_WORD_STORE(name, p, i, v) postWordStore_ ## name(p, v)']
     for i, key in enumerate(resources):
         if key in blocks:
-            gl.append(f'layout(std430,binding={i}) buffer {key} {{ {blocks[key]} }};')
-            cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::words, true> {key}{{}};')
+            writable = word_images.get(key) != 'read'
+            fmt = 'r32ui' if key in word_images else 'words'
+            if fmt == 'r32ui':
+                if not re.fullmatch(r'\s*uint\s+\w+\s*\[\s*\]\s*;\s*', blocks[key]):
+                    raise ValueError(f'{args.source}: {key} must contain one uint array')
+                declaration, binding = image_resource(i, fmt, writable, f'postWords{i}')
+                gl.append(declaration)
+                bindings.append(binding)
+                if writable:
+                    gl.append(f'void postWordStore_{key}(ivec2 p, uint v) {{ imageStore(postWords{i}, p, uvec4(v,0u,0u,0u)); }}')
+                else:
+                    gl.append(f'uint postWordLoad_{key}(ivec2 p) {{ return texelFetch(postWords{i}, p, 0).r; }}')
+            else:
+                gl.append(f'layout(std430,binding={i}) buffer {key} {{ {blocks[key]} }};')
+            cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}, {str(writable).lower()}> {key}{{}};')
             continue
         if key in args.gather_sampler:
             cpp.append(f'    static constexpr LinearSamplerBinding<{shader}, {i}> {key}{{}};')
-            gl.append(f'layout(binding={i}) uniform sampler2D {key};')
+            declaration, binding = image_resource(i, 'r16f', False, key)
+            gl.append(declaration)
+            bindings.append(binding)
             continue
-        scalar = key in args.scalar
-        packed_half = key in args.packed_half
-        pair = key in args.rg16f
         unorm = (args.unorm_output and key == output) or key in args.unorm
-        wide = key in args.float_image
-        fmt = 'rgba32f' if wide else 'rgba8' if unorm else 'r16f' if scalar else 'packedR16f' if packed_half else 'rg16f' if pair else 'rgba16f'
+        fmt = ('rgba32f' if key in args.float_image else 'rgba8' if unorm else 'r32f' if key in args.r32f else
+               'r16f' if key in args.scalar else 'rg16f' if key in args.rg16f else 'rgba16f')
         writable = key == output or key in images
         cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}, {str(writable).lower()}> {key}{{}};')
-        element = 'vec4' if wide else 'uint' if unorm or pair or packed_half else 'float' if scalar else 'uvec2'
-        access = 'writeonly' if writable else 'readonly'
-        declaration = f'layout(std430, binding={i}) {access} buffer Buffer{i} {{ {element} data[]; }} buffer{i};'
+        name = f'postImage{i}'
+        declaration, binding = image_resource(i, fmt, writable, name)
+        gl.append(declaration)
+        bindings.append(binding)
         if key in args.linear_sampler:
-            if key not in inputs or fmt not in ('r16f', 'rg16f', 'rgba16f'):
+            if fmt not in ('r16f', 'rg16f', 'rgba16f'):
                 raise ValueError(f"{key}: linear filtering requires a sampled half image")
-            linear.append(f'if (id == {i}) return textureLod(halfImage{i}, uv, 0.0);')
-        if fmt in FORMATS:
-            if writable:
-                store = ('unpackHalf2x16(packHalf2x16(v.rg)).x' if scalar else 'packHalf2x16(v.rg)' if pair else
-                         'uvec2(packHalf2x16(v.rg),packHalf2x16(v.ba))')
-                accessor = f'void halfWrite{i}(int idx, vec4 v) {{ buffer{i}.data[idx] = {store}; }}'
-            else:
-                read = (f'return vec4(buffer{i}.data[idx], 0, 0, 1);' if scalar else
-                        f'return vec4(loadHalfPair(buffer{i}.data[idx >> 1])[idx & 1],0,0,1);' if packed_half else
-                        f'return vec4(unpackHalf2x16(buffer{i}.data[idx]),0,1);' if pair else
-                        f'uvec2 v=buffer{i}.data[idx]; return vec4(unpackHalf2x16(v.x),unpackHalf2x16(v.y));')
-                accessor = f'vec4 halfRead{i}(int idx) {{ {read} }}'
-            interface, binding = half_texel(i, fmt, writable, [declaration, accessor])
-            gl.extend(interface)
-            texels.append(binding)
+            linear.append(f'if (id == {i}) return textureLod({name}, uv, 0.0);')
+        if writable:
+            value = 'uvec4(packUnorm4x8(v), 0u, 0u, 0u)' if fmt == 'rgba8' else 'v'
+            writer = f'store_{key}' if key in images else 'postWriteOutput'
+            gl.append(f'void {writer}(ivec2 p, vec4 v) {{ imageStore({name}, p, {value}); }}')
+            if key != output:
+                gl.append(f'const int {key} = {i};')
         else:
-            gl.append(declaration)
-        if key in images:
             gl.append(f'const int {key} = {i};')
-            gl.append(f'void store_{key}(ivec2 p, vec4 v) {{ writeHalf{i}(p, p.y*sizes[{i}].x+p.x,v); }}')
-            continue
-        if key == output:
-            continue
-        gl.append(f'const int {key} = {i};')
-        value = (f'return readHalf{i}(p,idx);' if fmt in FORMATS else
-                 f'return buffer{i}.data[idx];' if wide else
-                 f'return unpackUnorm4x8(buffer{i}.data[idx]);' if unorm else
-                 f'return vec4(buffer{i}.data[idx], 0, 0, 1);')
-        fetch.append(f'case {i}: {{ {value} }}')
-    cpp.append(binding_list(texels))
+            value = f'texelFetch({name}, p, 0)'
+            if fmt == 'rgba8':
+                value = f'unpackUnorm4x8({value}.r)'
+            fetch.append(f'case {i}: return {value};')
+    cpp.append(binding_list(bindings))
     zero_border = [f'if (id == {resources.index(name)} && (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,s)))) return vec4(0);'
                    for name in args.zero_border]
     # texelFetch outside the image is undefined in GLES. Use clamped coordinates for robust
@@ -178,9 +179,8 @@ def generate(args):
     gl += ['ivec2 postSize(int id, int lod) { return sizes[id]; }',
            'vec4 postFetch(int id, ivec2 p, int lod) { ivec2 s = sizes[id];',
            *zero_border, 'p = clamp(p, ivec2(0), s-1);',
-           'int idx = p.y*s.x + p.x; switch(id) {', *fetch, '} return vec4(0); }',
-           'vec4 postSample(int id, vec2 uv) {',
-           *(['#ifdef PHOTON_HALF_IMAGES', *linear, '#endif'] if linear else []),
+           'switch(id) {', *fetch, '} return vec4(0); }',
+           'vec4 postSample(int id, vec2 uv) {', *linear,
            'vec2 p = uv * vec2(sizes[id]) - 0.5;',
            'ivec2 a = ivec2(floor(p)), m = sizes[id]-1; vec2 f=fract(p);',
            'return mix(mix(postFetch(id,clamp(a,ivec2(0),m),0),postFetch(id,clamp(a+ivec2(1,0),ivec2(0),m),0),f.x),',
@@ -202,14 +202,8 @@ def generate(args):
     else:
         as_rgba = {'float':f'vec4({output},0,0,1)', 'vec2':f'vec4({output},0,1)',
                    'vec3':f'vec4({output},1)', 'vec4':output}[kind]
-        index = 'p.y*s.x+p.x'
-        if args.unorm_output:
-            write = f'buffer{n-1}.data[{index}] = packUnorm4x8(v);'
-        else:
-            write = f'writeHalf{n-1}(p, {index}, v);'
         gl += [body, f'void main() {{ ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = sizes[{n-1}];',
-               'if(any(greaterThanEqual(p,s))) return;', f'runFragment(); vec4 v = {as_rgba};',
-               write + ' }']
+               'if(any(greaterThanEqual(p,s))) return;', f'runFragment(); postWriteOutput(p, {as_rgba}); }}']
     write_if_changed(args.comp, '\n'.join(gl)+'\n')
     write_if_changed(args.header, '\n'.join(cpp+['};', '} // namespace photon::post::shaders'])+'\n')
     print(";".join(str(path) for path in sorted(dependencies)))
@@ -221,9 +215,11 @@ if __name__ == '__main__':
         parser.add_argument(key, type=Path)
     parser.add_argument('name')
     parser.add_argument('compiler')
-    for key in ('define','scalar','packed-half','rg16f','unorm','gather-sampler','linear-sampler'):
+    for key in ('define','scalar','rg16f','unorm','gather-sampler','linear-sampler'):
         parser.add_argument('--'+key, action='append', default=[])
     parser.add_argument('--float-image', action='append', default=[])
+    parser.add_argument('--r32f', action='append', default=[])
+    parser.add_argument('--word-image', action='append', default=[])
     parser.add_argument('--zero-border', action='append', default=[])
     parser.add_argument('--unorm-output', action='store_true')
     parser.add_argument('--large', action='store_true')

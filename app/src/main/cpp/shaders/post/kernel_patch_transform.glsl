@@ -4,14 +4,13 @@ precision highp sampler2D;
 #include "kernel_patch_basis.glsl"
 uniform sampler2D Base;
 uniform sampler2D Info;
-layout(std430, binding = 0) buffer Counts { float countValues[]; };
+uniform sampler2D Counts;
 layout(rgba16f, binding = 0) writeonly uniform image2D LowImage;
 layout(rgba16f, binding = 1) writeonly uniform image2D KeptImage;
 layout(rgba16f, binding = 2) writeonly uniform image2D RawImage;
 layout(rgba16f, binding = 3) writeonly uniform image2D Descriptors;
 uniform int OriginY;
 uniform ivec2 Shift;
-uniform ivec2 SupportSize;
 uniform vec2 Noise;
 uniform vec3 Gains;
 uniform float Frames;
@@ -34,8 +33,8 @@ void main() {
             raw += b * info.g;
             mean += rgb;
             support += info.ba;
-            ivec2 cell = clamp((q + Shift) / 2, ivec2(0), SupportSize - 1);
-            count += max(countValues[cell.y * SupportSize.x + cell.x], 1.);
+            ivec2 cell = clamp((q + Shift) / 2, ivec2(0), textureSize(Counts, 0) - 1);
+            count += max(texelFetch(Counts, cell, 0).r, 1.);
         }
         lowRows[j] = low;
         keptRows[j] = kept;

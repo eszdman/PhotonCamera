@@ -14,15 +14,12 @@ ToneNode::Matrix ToneNode::shaderMatrix(const std::array<float, 9>& values) {
 }
 Plane<Format::rgba32f> ToneNode::uploadHsv(PostState& s) const {
     const auto size = tone.hsvSize;
-    if (size.x < 1 || size.y < 1 || tone.hsvMap.size() != uint64_t(size.x) * size.y * 3 ||
-        uint64_t(size.x) * size.y > s.gpu.getDeviceProperties().limits.maxStorageBufferRange / 16)
+    if (size.x < 1 || size.y < 1 || tone.hsvMap.size() != uint64_t(size.x) * size.y * 3)
         throw std::invalid_argument("Invalid DCP hue/saturation map");
-    auto tex = s.gpu.tensorT<float>(uint64_t(size.x) * size.y * 4);
-    for (size_t i = 0; i < tone.hsvMap.size() / 3; ++i) {
-        std::copy_n(&tone.hsvMap[i * 3], 3, tex->data() + i * 4);
-        tex->data()[i * 4 + 3] = 1;
-    }
-    s.upload({tex});
-    return {tex, size};
+    const auto pixels = tone.hsvMap.size() / 3;
+    std::vector<float> texels(pixels * 4, 1.f);
+    for (size_t i = 0; i < pixels; ++i)
+        std::copy_n(tone.hsvMap.data() + i * 3, 3, texels.data() + i * 4);
+    return s.uploadRgba32f(texels, size);
 }
 } // namespace photon::post

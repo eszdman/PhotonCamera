@@ -9,7 +9,7 @@
 #include "PostShaderCatalog.hpp"
 #include <algorithm>
 #include <array>
-#include <bitset>
+#include <map>
 #ifdef __ANDROID__
 #include <android/log.h>
 #include <cinttypes>
@@ -19,7 +19,6 @@ namespace photon {
 namespace {
 struct Layout {
     unsigned bindings, uniforms, pushBytes;
-    unsigned sampledMask = 0;
 };
 
 template <class Shader> constexpr Layout layoutFor() {
@@ -37,25 +36,35 @@ constexpr Variant variants[] = {
 #undef ESD_VARIANT
 };
 
+std::shared_ptr<kp::Image> dummyPostImage(kp::Manager& gpu, vk::Format format) {
+    using Type = kp::Memory::DataTypes;
+    switch (format) {
+    case vk::Format::eR16Sfloat: return gpu.postImage(1, 1, 1, Type::eUnsignedShort);
+    case vk::Format::eR16G16Sfloat: return gpu.postImage(1, 1, 2, Type::eUnsignedShort);
+    case vk::Format::eR16G16B16A16Sfloat: return gpu.postImage(1, 1, 4, Type::eUnsignedShort);
+    case vk::Format::eR32Sfloat: return gpu.postImage(1, 1, 1, Type::eFloat);
+    case vk::Format::eR32G32B32A32Sfloat: return gpu.postImage(1, 1, 4, Type::eFloat);
+    case vk::Format::eR32Uint: return gpu.postImage(1, 1, 1, Type::eUnsignedInt);
+    default: throw std::logic_error("Unknown post shader image format");
+    }
+}
+
 size_t prepareShaders(kp::Manager& gpu, const std::vector<uint64_t>& cached, std::vector<uint64_t>& current) {
     std::shared_ptr<kp::Tensor> storage, uniform;
-    std::shared_ptr<kp::Image> sampled;
+    std::map<vk::Format, std::shared_ptr<kp::Image>> dummyImages;
     const auto limits = gpu.getDeviceProperties().limits;
     std::size_t prepared = 0;
-    const auto halfStorage = post::postStorage(gpu);
-    auto prepare = [&](const char* name, Layout layout, auto load, const post::HalfTexels& texels = {}) {
-        const unsigned samplerCount = std::bitset<32>(layout.sampledMask).count();
-        const unsigned storageTexels = std::count_if(texels.begin(), texels.end(), [](const auto& b) {
-            return b.type == vk::DescriptorType::eStorageTexelBuffer || b.type == vk::DescriptorType::eStorageImage;
+    auto prepare = [&](const char* name, Layout layout, auto load, const post::ImageBindings& images = {}) {
+        const unsigned storageImages = std::count_if(images.begin(), images.end(), [](const auto& b) {
+            return b.type == vk::DescriptorType::eStorageImage;
         });
-        const unsigned sampledImages = samplerCount + texels.size() - storageTexels;
-        const unsigned samplers = halfStorage == post::HalfStorage::image ? sampledImages : samplerCount;
-        const unsigned bufferCount = layout.bindings - samplerCount - texels.size();
+        const unsigned sampledImages = images.size() - storageImages;
+        const unsigned bufferCount = layout.bindings - images.size();
         if (bufferCount > limits.maxPerStageDescriptorStorageBuffers ||
             bufferCount > limits.maxDescriptorSetStorageBuffers ||
-            samplers > limits.maxPerStageDescriptorSamplers || samplers > limits.maxDescriptorSetSamplers ||
+            sampledImages > limits.maxPerStageDescriptorSamplers || sampledImages > limits.maxDescriptorSetSamplers ||
             sampledImages > limits.maxPerStageDescriptorSampledImages || sampledImages > limits.maxDescriptorSetSampledImages ||
-            storageTexels > limits.maxPerStageDescriptorStorageImages || storageTexels > limits.maxDescriptorSetStorageImages ||
+            storageImages > limits.maxPerStageDescriptorStorageImages || storageImages > limits.maxDescriptorSetStorageImages ||
             layout.bindings + layout.uniforms > limits.maxPerStageResources ||
             layout.pushBytes > limits.maxPushConstantsSize)
             return;
@@ -63,38 +72,29 @@ size_t prepareShaders(kp::Manager& gpu, const std::vector<uint64_t>& cached, std
         std::array<unsigned, 3> abi{layout.bindings, layout.uniforms, layout.pushBytes};
         const auto spirvHash = gpu::hashBytes(code.data(), code.size() * sizeof(code[0]));
         auto key = gpu::hashBytes(abi.data(), sizeof(abi), spirvHash);
-        if (layout.sampledMask) key = gpu::hashBytes(&layout.sampledMask, sizeof(layout.sampledMask), key);
         if (std::find(current.begin(), current.end(), key) != current.end()) return;
         current.push_back(key);
         if (std::find(cached.begin(), cached.end(), key) != cached.end())
             return;
-        if (!storage)
+        if (bufferCount && !storage)
             storage = gpu.tensorT<uint32_t>(4);
-        std::vector<std::shared_ptr<kp::Memory>> bindings(layout.bindings, storage);
-        if (layout.sampledMask) {
-            if (!sampled) sampled = gpu.sampledR16f(1, 1);
-            for (unsigned i = 0; i < layout.bindings; ++i)
-                if (layout.sampledMask & (1u << i)) bindings[i] = sampled;
-        }
-        if (halfStorage == post::HalfStorage::image) {
-            for (const auto& b : texels) {
-                unsigned channels = b.format == vk::Format::eR16Sfloat ? 1 :
-                    b.format == vk::Format::eR16G16Sfloat ? 2 : 4;
-                bindings[b.slot] = gpu.halfImage(1, 1, channels);
-            }
+        post::Resources resources(layout.bindings, storage);
+        for (const auto& b : images) {
+            auto& image = dummyImages[b.format];
+            if (!image) image = dummyPostImage(gpu, b.format);
+            resources[b.slot] = image;
         }
         if (layout.uniforms) {
             uint32_t zero = 0;
             if (!uniform)
                 uniform = gpu.tensor(&zero, 1, sizeof(zero), kp::Memory::DataTypes::eCustom,
                                      kp::Memory::MemoryTypes::eDevice, true);
-            bindings.push_back(uniform);
+            resources.push_back(uniform);
         }
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "PhotonPipeline", "Begin %s spv=%016" PRIx64, name, spirvHash);
 #endif
-        post::postAlgorithm(gpu, bindings, code, {1, 1, 1},
-                            std::vector<uint32_t>(layout.pushBytes / 4), texels, halfStorage);
+        post::postAlgorithm(gpu, resources, code, {1, 1, 1}, std::vector<uint32_t>(layout.pushBytes / 4), images);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "PhotonPipeline", "Ready %s spv=%016" PRIx64, name, spirvHash);
 #endif
@@ -104,14 +104,15 @@ size_t prepareShaders(kp::Manager& gpu, const std::vector<uint64_t>& cached, std
     for (const auto& variant : variants)
         if (!variant.row || useRows) prepare(variant.name, variant.layout, esd4d::shader);
 
-    post::forEachPostShader([&](auto pass) {
-        using Pass = decltype(pass);
-        // Large post parameter blocks are SSBOs, whereas merge uses a UBO.
-        constexpr Layout layout{Pass::count + Pass::parameterBuffer, 0,
-                                Pass::parameterBuffer ? 0u : unsigned(sizeof(typename Pass::Parameters)), Pass::sampledMask};
-        prepare(Pass::asset, layout, [&](const char* name) { return post::shaderWords(halfStorage, name); },
-                post::postDescriptors(halfStorage, Pass::halfTexels()));
-    });
+    if (gpu.supportsHalfImages()) {
+        post::forEachPostShader([&](auto pass) {
+            using Pass = decltype(pass);
+            // Large post parameter blocks are SSBOs, whereas merge uses a UBO.
+            constexpr Layout layout{Pass::count + Pass::parameterBuffer, 0,
+                                    Pass::parameterBuffer ? 0u : unsigned(sizeof(typename Pass::Parameters))};
+            prepare(Pass::asset, layout, post::shaderWords, Pass::imageBindings());
+        });
+    }
     return prepared;
 }
 } // namespace

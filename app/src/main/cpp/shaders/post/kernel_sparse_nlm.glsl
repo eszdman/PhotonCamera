@@ -2,14 +2,13 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 uniform sampler2D Base;
+uniform sampler2D Counts;
 uniform ivec2 Shift;
-uniform ivec2 SupportSize;
 uniform vec2 NoiseModel;
 uniform vec3 Gain;
 uniform float Frames;
 uniform int TileCount;
 uniform int Columns;
-layout(std430,binding=0) buffer Counts { float effective[]; };
 layout(std430,binding=1) buffer Tiles { ivec2 origins[]; };
 layout(rgba16f,binding=0) writeonly uniform image2D Output;
 
@@ -20,8 +19,8 @@ const int taps[5]=int[5](0,-1,1,-pitch,pitch);
 const int offsets[7]=int[7](-8,-4,-1,0,1,4,8);
 const float gaussian[5]=float[5](.054488685,.24420134,.40261995,.24420134,.054488685);
 float countAt(ivec2 q) {
-    q=clamp(q,ivec2(0),SupportSize-1);
-    return effective[q.y*SupportSize.x+q.x];
+    q=clamp(q,ivec2(0),textureSize(Counts,0)-1);
+    return texelFetch(Counts,q,0).r;
 }
 vec4 sampleAt(int i) { return vec4(unpackHalf2x16(tilePixels[i].x),unpackHalf2x16(tilePixels[i].y)); }
 vec4 filterPixel(ivec2 p, int at) {

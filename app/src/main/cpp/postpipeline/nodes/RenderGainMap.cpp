@@ -52,11 +52,9 @@ void RenderGainMap::run(PostState& s) {
     program.setVar(hdr_gainmap::uScale, scale_);
     program.setVar(hdr_gainmap::uDown, 1);
     program.setVar(hdr_gainmap::uEps, 1.f / 64);
-    auto output = s.gpu.tensorT<uint32_t>(size_t(base_.size.x) * base_.size.y);
-    program.bindInputs(hdr_gainmap::InputBuffer(base_), hdr_gainmap::LBuffer(s.sceneLuma))
-        .writeTo(Sdr{output, base_.size});
-    s.download({output});
-    output_ = {base_.size, output->vector()};
+    const auto output = s.sdr(base_.size);
+    program.bindInputs(hdr_gainmap::InputBuffer(base_), hdr_gainmap::LBuffer(s.sceneLuma)).writeTo(output);
+    output_ = {base_.size, s.readbackSdr(output)->vector()};
 }
 
 PHOTON_NODE(RenderGainMap, (Sdr, float, SdrImage&));

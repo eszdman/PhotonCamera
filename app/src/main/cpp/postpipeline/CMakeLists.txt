@@ -63,7 +63,7 @@ add_dependencies(photon_esd4d post_settings_layout)
 function(configure_post_shader script)
     set(manifest "${header}.inputs")
     string(SHA256 signature "${script};${ARGN}")
-    set(tools "${script}" "${includes}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/half_texels.py" "${POST_GLSLC}")
+    set(tools "${script}" "${includes}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/image_bindings.py" "${POST_GLSLC}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${tools} "${header}" "${comp}")
     if(EXISTS "${manifest}")
         file(STRINGS "${manifest}" inputs)
@@ -86,34 +86,23 @@ endfunction()
 
 function(build_post_shader shader_type block script)
     configure_post_shader("${script}" ${ARGN})
-    foreach(variant packed fp16 image)
-        set(module "${spv}")
-        set(defines)
-        if(variant STREQUAL fp16)
-            set(module "${spv}.fp16")
-            set(defines -DPHOTON_NATIVE_HALF=1)
-        elseif(variant STREQUAL image)
-            set(module "${spv}.image")
-            set(defines -DPHOTON_HALF_IMAGES=1)
-        endif()
-        set(compile_output "${module}.tmp")
-        set(optimize)
-        set(intermediate)
-        if(PHOTON_OPTIMIZE_POST_SPIRV)
-            set(intermediate "${module}.unoptimized")
-            set(compile_output "${intermediate}")
-            set(optimize COMMAND "${POST_SPIRV_OPT}" --target-env=${photon_shader_target} --preserve-bindings
-                --eliminate-dead-branches --eliminate-dead-functions
-                --eliminate-local-single-block --eliminate-local-single-store
-                --eliminate-dead-code-aggressive --compact-ids "${compile_output}" -o "${module}.tmp")
-        endif()
-        add_custom_command(OUTPUT "${module}" BYPRODUCTS ${intermediate}
-            COMMAND "${POST_GLSLC}" --target-env=${photon_shader_target} -O0 ${defines} "${comp}" -o "${compile_output}"
-            ${optimize}
-            COMMAND "${POST_SPIRV_VAL}" --target-env ${photon_shader_target} "${module}.tmp"
-            COMMAND "${CMAKE_COMMAND}" -E rename "${module}.tmp" "${module}"
-            DEPENDS "${comp}" VERBATIM)
-    endforeach()
+    set(compile_output "${spv}.tmp")
+    set(optimize)
+    set(intermediate)
+    if(PHOTON_OPTIMIZE_POST_SPIRV)
+        set(intermediate "${spv}.unoptimized")
+        set(compile_output "${intermediate}")
+        set(optimize COMMAND "${POST_SPIRV_OPT}" --target-env=${photon_shader_target} --preserve-bindings
+            --eliminate-dead-branches --eliminate-dead-functions
+            --eliminate-local-single-block --eliminate-local-single-store
+            --eliminate-dead-code-aggressive --compact-ids "${compile_output}" -o "${spv}.tmp")
+    endif()
+    add_custom_command(OUTPUT "${spv}" BYPRODUCTS ${intermediate}
+        COMMAND "${POST_GLSLC}" --target-env=${photon_shader_target} -O0 "${comp}" -o "${compile_output}"
+        ${optimize}
+        COMMAND "${POST_SPIRV_VAL}" --target-env ${photon_shader_target} "${spv}.tmp"
+        COMMAND "${CMAKE_COMMAND}" -E rename "${spv}.tmp" "${spv}"
+        DEPENDS "${comp}" VERBATIM)
     add_custom_command(OUTPUT "${header}.abi"
         COMMAND "${ESD4D_PYTHON}" "${reflect}" "${POST_SPIRV_DIS}" "${spv}" "${header}" "${shader_type}" "${block}"
         DEPENDS "${spv}" "${header}" "${reflect}" VERBATIM)
@@ -127,7 +116,7 @@ foreach(pass gradcd bound hvwt nyq2 area green nyqref rbpm pmrbint gcorr chroma 
     build_post_shader("${pass}" Tile
         "${generator}" "${source}" "${shared_shaders}" "${interface}" "${comp}" "${header}")
     list(APPEND post_shader_types "${pass}")
-    list(APPEND binaries "${spv}" "${spv}.fp16" "${spv}.image")
+    list(APPEND binaries "${spv}")
     list(APPEND headers "${header}")
 endforeach()
 function(post_fragment name source)
@@ -139,7 +128,7 @@ function(post_fragment name source)
         "${script}" "${source}" "${shared_shaders}" "${comp}" "${header}"
             "${name}" "${POST_GLSLC}" ${ARGN})
     set(post_shader_types ${post_shader_types} "${name}" PARENT_SCOPE)
-    set(binaries ${binaries} "${spv}" "${spv}.fp16" "${spv}.image" PARENT_SCOPE)
+    set(binaries ${binaries} "${spv}" PARENT_SCOPE)
     set(headers ${headers} "${header}" PARENT_SCOPE)
 endfunction()
 post_fragment(monochrome "${shared_shaders}/demosaic/monochrome.glsl" --scalar RawBuffer)
@@ -155,8 +144,8 @@ set(network_shaders "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_network"
 post_fragment(net_down "${network_shaders}/down.glsl")
 post_fragment(net_weights "${network_shaders}/weights.glsl" --linear-sampler Kernels)
 post_fragment(net_nearby "${network_shaders}/nearby.glsl" --linear-sampler Weights)
-post_fragment(net_variance "${network_shaders}/variance.glsl" --compute 8 8 --linear-sampler Mean --linear-sampler Weights)
-post_fragment(net_describe "${network_shaders}/describe.glsl" --large --compute 8 8 --linear-sampler Source --linear-sampler B --linear-sampler C --linear-sampler D)
+post_fragment(net_variance "${network_shaders}/variance.glsl" --compute 8 8 --linear-sampler Mean --linear-sampler Weights --r32f Counts)
+post_fragment(net_describe "${network_shaders}/describe.glsl" --large --compute 8 8 --linear-sampler Source --linear-sampler B --linear-sampler C --linear-sampler D --r32f Counts)
 set(mixture_generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_kernel_mixture.py")
 set(mixture_weights "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/models/kernel_mixture_v3.bin")
 foreach(layer spatial0 spatial1 spatial2 mixture)
@@ -173,7 +162,7 @@ foreach(layer spatial0 spatial1 spatial2 mixture)
 endforeach()
 post_fragment(net_average "${network_shaders}/average.glsl" --linear-sampler Features)
 post_fragment(net_color "${network_shaders}/color.glsl" --linear-sampler Quarter --linear-sampler HalfStats --linear-sampler Sixteenth)
-post_fragment(net_combine "${network_shaders}/combine.glsl" --compute 8 8 --linear-sampler Energy --linear-sampler Color --linear-sampler Quarter --linear-sampler Eighth --linear-sampler Features)
+post_fragment(net_combine "${network_shaders}/combine.glsl" --compute 8 8 --linear-sampler Energy --linear-sampler Color --linear-sampler Quarter --linear-sampler Eighth --linear-sampler Features --r32f Counts)
 foreach(pass quarter down)
     post_fragment(kernel_pyramid_${pass} "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_pyramid_${pass}.glsl")
 endforeach()
@@ -182,17 +171,21 @@ set(restore_inputs --scalar Context --linear-sampler Base --linear-sampler Low -
 post_fragment(kernel_restore_features "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_pyramid_restore.glsl"
     --define PATCH_INFO=1 ${restore_inputs} --compute 8 8)
 foreach(pass transform gather inverse overlap chroma)
-    post_fragment(kernel_patch_${pass} "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_patch_${pass}.glsl" --compute 8 8)
+    set(count_grid)
+    if(pass STREQUAL "transform" OR pass STREQUAL "chroma")
+        set(count_grid --r32f Counts)
+    endif()
+    post_fragment(kernel_patch_${pass} "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_patch_${pass}.glsl" --compute 8 8 ${count_grid})
 endforeach()
-post_fragment(kernel_sparse_nlm "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_sparse_nlm.glsl" --compute 16 8)
+post_fragment(kernel_sparse_nlm "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_sparse_nlm.glsl" --compute 16 8 --r32f Counts)
 post_fragment(kernel_sparse_scatter "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_sparse_scatter.glsl" --compute 16 8)
 post_fragment(kernel_pyramid_context "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_pyramid_context.glsl" --scalar Output)
 post_fragment(kernel_pyramid_restore "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_pyramid_restore.glsl" ${restore_inputs})
 post_fragment(kernel_pyramid_predict "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_pyramid_predict.glsl" --scalar Context)
-post_fragment(kernel_impulse_bayer "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_impulse_bayer.glsl" --compute 16 8 --packed-half InputBuffer --scalar Output)
+post_fragment(kernel_impulse_bayer "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/kernel_impulse_bayer.glsl" --compute 16 8 --scalar InputBuffer --scalar Output)
 post_fragment(tofloat_repaired "${shared_shaders}/Bayer2Float/tofloat.glsl" --zero-border InputBuffer --scalar InputBuffer --scalar Output)
-post_fragment(mask_repaired "${shared_shaders}/Bayer2Float/opposedmask.glsl" --compute 8 8 --scalar u_raw)
-post_fragment(accum_repaired "${shared_shaders}/Bayer2Float/opposedaccum.glsl" --compute 64 1 --scalar u_raw)
+post_fragment(mask_repaired "${shared_shaders}/Bayer2Float/opposedmask.glsl" --compute 8 8 --scalar u_raw --word-image MaskOut:write)
+post_fragment(accum_repaired "${shared_shaders}/Bayer2Float/opposedaccum.glsl" --compute 64 1 --scalar u_raw --word-image Mask:read)
 foreach(filter esd3d2_steered esd3d2_steered_prod)
     post_fragment(${filter} "${shared_shaders}/denoise/${filter}.glsl" --rg16f GradBuffer --define ESD_PEEL_AXES=1)
 endforeach()
@@ -202,13 +195,13 @@ post_fragment(esd3d2_radial "${shared_shaders}/denoise/esd3d2_steered.glsl"
 post_fragment(esd3d2_adaptive "${shared_shaders}/denoise/esd3d2_steered.glsl"
     --define ESD_PEEL_AXES=1 --define ESD_RADIUS_MODE=2)
 post_fragment(tofloat_bayer "${shared_shaders}/Bayer2Float/tofloat.glsl" --zero-border InputBuffer
-    --packed-half InputBuffer --scalar Output)
-post_fragment(mask_bayer "${shared_shaders}/Bayer2Float/opposedmask.glsl" --compute 8 8 --packed-half u_raw)
-post_fragment(accum_bayer "${shared_shaders}/Bayer2Float/opposedaccum.glsl" --compute 64 1 --packed-half u_raw)
+    --scalar InputBuffer --scalar Output)
+post_fragment(mask_bayer "${shared_shaders}/Bayer2Float/opposedmask.glsl" --compute 8 8 --scalar u_raw --word-image MaskOut:write)
+post_fragment(accum_bayer "${shared_shaders}/Bayer2Float/opposedaccum.glsl" --compute 64 1 --scalar u_raw --word-image Mask:read)
 post_fragment(tofloat_rgb "${shared_shaders}/Bayer2Float/tofloat.glsl" --zero-border InputBuffer --define RGBLAYOUT=1)
-post_fragment(mask_rgb "${shared_shaders}/Bayer2Float/opposedmask.glsl" --compute 8 8 --define RGBLAYOUT=1)
-post_fragment(accum_rgb "${shared_shaders}/Bayer2Float/opposedaccum.glsl" --compute 64 1 --define RGBLAYOUT=1)
-post_fragment(dilate "${shared_shaders}/Bayer2Float/opposeddilate.glsl" --compute 8 8)
+post_fragment(mask_rgb "${shared_shaders}/Bayer2Float/opposedmask.glsl" --compute 8 8 --define RGBLAYOUT=1 --word-image MaskOut:write)
+post_fragment(accum_rgb "${shared_shaders}/Bayer2Float/opposedaccum.glsl" --compute 64 1 --define RGBLAYOUT=1 --word-image Mask:read)
+post_fragment(dilate "${shared_shaders}/Bayer2Float/opposeddilate.glsl" --compute 8 8 --word-image MaskIn:read --word-image MaskDil:write)
 post_fragment(rgb_histogram "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/rgb_histogram.glsl" --compute 8 8)
 post_fragment(sdr_histogram "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/post/rgb_histogram.glsl" --compute 8 8 --unorm InputBuffer)
 post_fragment(levelcorrection "${shared_shaders}/ABLC/levelcorrection.glsl")
@@ -279,11 +272,6 @@ add_dependencies(photon_esd4d post_shader_layouts)
 cmrc_add_resource_library(post_shaders NAMESPACE post WHENCE "${out}" ${binaries})
 target_sources(post_shaders PRIVATE ${headers})
 target_include_directories(post_shaders INTERFACE "${out}")
-option(PHOTON_POST_FORCE_BUFFERS "Use buffer-backed FP16 post planes even when sampled/storage images are supported" OFF)
-if(PHOTON_POST_FORCE_BUFFERS)
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/PostPass.cpp" TARGET_DIRECTORY photon_esd4d
-        APPEND PROPERTY COMPILE_DEFINITIONS PHOTON_POST_FORCE_BUFFERS)
-endif()
 target_sources(photon_esd4d PRIVATE ${native_node_sources}
     PostRenderer.cpp PostSettings.cpp
     PostPass.cpp PostState.cpp

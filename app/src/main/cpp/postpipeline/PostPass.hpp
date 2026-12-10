@@ -15,10 +15,10 @@
 #include <stdexcept>
 
 namespace photon::post {
-enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, words, rg16f, packedR16f };
+enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, r32ui, rg16f, words };
 
 template <Format F> struct Plane {
-    std::shared_ptr<kp::Memory> memory;
+    std::shared_ptr<std::conditional_t<F == Format::words, kp::Tensor, kp::Image>> memory;
     Size size{};
 };
 
@@ -55,20 +55,17 @@ struct Tile {
 static_assert(sizeof(Tile) == 40);
 
 using Resources = std::vector<std::shared_ptr<kp::Memory>>;
-using HalfTexels = std::vector<kp::Algorithm::TexelBinding>;
-enum class HalfStorage { image, texelBuffer, packedBuffer };
-HalfStorage postStorage(const kp::Manager& gpu, std::initializer_list<Size> extents = {});
-HalfTexels postDescriptors(HalfStorage storage, const HalfTexels& texels);
-std::vector<uint32_t> shaderWords(HalfStorage storage, const char* name);
+using ImageBindings = std::vector<kp::Algorithm::ImageBinding>;
+void requirePostImages(const kp::Manager& gpu);
+bool fitsPostImage(const vk::PhysicalDeviceLimits& limits, Size size);
+std::vector<uint32_t> shaderWords(const char* name);
 template <class Push> std::shared_ptr<kp::Algorithm> postAlgorithm(
-    kp::Manager& gpu, const Resources& buffers, const std::vector<uint32_t>& words,
-    const kp::Workgroup& groups, const std::vector<Push>& push, const HalfTexels& texels,
-    HalfStorage storage) {
-    auto bindings = postDescriptors(storage, texels);
-    if (bindings.empty()) return gpu.algorithm(buffers, words, groups, std::vector<float>{}, push);
+    kp::Manager& gpu, const Resources& resources, const std::vector<uint32_t>& words,
+    const kp::Workgroup& groups, const std::vector<Push>& push, const ImageBindings& images) {
+    if (images.empty()) return gpu.algorithm(resources, words, groups, std::vector<float>{}, push);
     auto pass = gpu.algorithm();
-    pass->setTexelBindings(bindings);
-    pass->rebuild(buffers, words, groups, std::vector<float>{}, push);
+    pass->setImageBindings(images);
+    pass->rebuild(resources, words, groups, std::vector<float>{}, push);
     return pass;
 }
 void computeBarrier(kp::Sequence& sequence, const Resources& resources);
@@ -95,8 +92,7 @@ template <class Shader, class... Outputs> constexpr void checkOutputs() {
 
 class FramePasses {
   public:
-    FramePasses(kp::Manager& gpu, kp::Sequence& sequence) : storage(postStorage(gpu)), gpu_(gpu), sequence_(sequence) {}
-    HalfStorage storage;
+    FramePasses(kp::Manager& gpu, kp::Sequence& sequence) : gpu_(gpu), sequence_(sequence) { requirePostImages(gpu); }
 
     struct Recorder {
         FramePasses& passes;
@@ -151,8 +147,8 @@ class FramePasses {
             auto uniform = gpu_.tensor(&params, 1, sizeof(params), kp::Memory::DataTypes::eCustom,
                                        kp::Memory::MemoryTypes::eHost);
             buffers.push_back(uniform);
-            pass = postAlgorithm(gpu_, buffers, shaderWords(storage, Shader::asset), groups,
-                                 std::vector<float>{}, Shader::halfTexels(), storage);
+            pass = postAlgorithm(gpu_, buffers, shaderWords(Shader::asset), groups,
+                                 std::vector<float>{}, Shader::imageBindings());
             computeBarrier(sequence_, buffers);
             sequence_.record<kp::OpAlgoDispatch>(pass);
         } else {
@@ -163,8 +159,8 @@ class FramePasses {
             if (match != cache_.end()) {
                 pass = match->algorithm;
             } else {
-                pass = postAlgorithm(gpu_, buffers, shaderWords(storage, Shader::asset), groups,
-                                     std::vector{params}, Shader::halfTexels(), storage);
+                pass = postAlgorithm(gpu_, buffers, shaderWords(Shader::asset), groups,
+                                     std::vector{params}, Shader::imageBindings());
                 cache_.push_back({Shader::asset, groups, buffers, pass});
             }
             computeBarrier(sequence_, buffers);
@@ -187,7 +183,7 @@ class FramePasses {
 
 class TilePasses {
   public:
-    TilePasses(kp::Manager& gpu, HalfStorage storage) : gpu_(gpu), storage_(storage) {}
+    explicit TilePasses(kp::Manager& gpu) : gpu_(gpu) { requirePostImages(gpu); }
 
     struct GridRecorder {
         TilePasses& passes;
@@ -207,7 +203,7 @@ class TilePasses {
         using Shader = typename First::Port::Owner;
         auto buffers = bindImages(first, rest...);
         auto groups = gpu::ImageWorkgroup{Shader::localX, Shader::localY}.groups(extent.x, extent.y);
-        prepare(Shader::asset, groups, std::move(buffers), Shader::halfTexels());
+        prepare(Shader::asset, groups, std::move(buffers), Shader::imageBindings());
     }
     void record(kp::Sequence& sequence, const Tile& tile) const;
 
@@ -216,9 +212,8 @@ class TilePasses {
         Resources buffers;
         std::shared_ptr<kp::Algorithm> algorithm;
     };
-    void prepare(const char* shader, const kp::Workgroup& groups, Resources buffers, const HalfTexels& texels);
+    void prepare(const char* shader, const kp::Workgroup& groups, Resources resources, const ImageBindings& images);
     kp::Manager& gpu_;
-    HalfStorage storage_;
     std::vector<Pass> passes_;
 };
 } // namespace photon::post

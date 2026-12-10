@@ -61,10 +61,9 @@ void KernelNetworkDenoise::run(PostState& s) {
     const Size origin = fresh ? s.freshKernelOrigin : s.kernelOrigin;
     const auto* support = s.validDenoiseSupport();
     const auto noise = support ? support->singleFrameNoise : mergedNoise;
-    const auto host = kp::Memory::MemoryTypes::eHost;
-    const Plane<Format::words> counts = support
-        ? Plane<Format::words>{s.gpu.tensorT(support->effective, host), {support->width, support->height}}
-        : Plane<Format::words>{s.gpu.tensorT(std::vector<float>{1.f}, host), {1,1}};
+    const auto counts = support
+        ? s.uploadR32f(support->effective, {support->width, support->height})
+        : s.uploadR32f({1.f}, {1, 1});
     const auto gains = s.settings.sensorGains();
 
     const auto source = pyramid<4>(s, s.rgb);
@@ -81,7 +80,6 @@ void KernelNetworkDenoise::run(PostState& s) {
     var.setVar(net_variance::Noise,noise);
     var.setVar(net_variance::Gains,gains);
     var.setVar(net_variance::Phase,s.kernelOrigin);
-    var.setVar(net_variance::SupportSize,counts.size);
     var.bindInputs(net_variance::Source(source[0]),net_variance::Mean(source[3]),net_variance::Counts(counts), net_variance::Weights(weights))
         .writeTo(net_variance::Output(variance), net_variance::Neighbor(neighbors[0]));
     const auto variances = pyramid<4>(s, variance);
@@ -99,7 +97,6 @@ void KernelNetworkDenoise::run(PostState& s) {
     describe.setVar(net_describe::Noise,noise);
     describe.setVar(net_describe::Gains,gains);
     describe.setVar(net_describe::Phase,s.kernelOrigin);
-    describe.setVar(net_describe::SupportSize,counts.size);
     describe.setVar(net_describe::Capture,{1.f+.125f*std::log2(std::max(noise[0],1e-12f)),
                                            1.f+.0625f*std::log2(std::max(noise[1],1e-12f))});
     describe.bindInputs(net_describe::Source(source[0]),net_describe::Var(variance),
@@ -138,7 +135,6 @@ void KernelNetworkDenoise::run(PostState& s) {
     average(neighbors[0],variance,3,1.1f);
     auto combine = s.passes.useProgram<net_combine>(s.image);
     combine.setVar(net_combine::Phase,s.kernelOrigin);
-    combine.setVar(net_combine::SupportSize,counts.size);
     combine.bindInputs(net_combine::Network(network),net_combine::Wide(variance),net_combine::Color(color),
                        net_combine::Features(stats),net_combine::Energy(statistics[2]),net_combine::Quarter(source[2]),
                        net_combine::Eighth(source[3]),net_combine::Counts(counts)).writeTo(net_combine::Output(neighbors[0]));

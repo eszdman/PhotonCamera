@@ -26,6 +26,9 @@ layout(std430, binding = 1) buffer Mask {
 layout(std430, binding = 2) buffer RowSums {
     int rows[];
 };
+#ifndef PHOTON_POST_GENERATOR
+#define POST_WORD_LOAD(name, coord, idx) mask[idx]
+#endif
 
 int hlFcol(ivec2 p) {
     ivec2 ph = ivec2(CfaPattern % 2, CfaPattern / 2);
@@ -73,12 +76,12 @@ void main() {
     int y = int(gl_WorkGroupID.y);
     if (y >= u_size.y) return;
     int li = int(gl_LocalInvocationIndex);
-    int cellRow = min(y / 3, u_msize.y - 1) * u_msize.x;
+    int cellY = min(y / 3, u_msize.y - 1);
     float p0 = 0.0, p1 = 0.0, p2 = 0.0;
     int c0 = 0, c1 = 0, c2 = 0;
     for (int x = li; x < u_size.x; x += 64) {
-        int cell = cellRow + min(x / 3, u_msize.x - 1);
-        uint bits = mask[cell];
+        int cellX = min(x / 3, u_msize.x - 1);
+        uint bits = POST_WORD_LOAD(Mask, ivec2(cellX, cellY), cellY * u_msize.x + cellX);
         if (bits == 0u) continue;
         #if RGBLAYOUT == 1
         vec3 u = max((texelFetch(u_raw, ivec2(x, y), 0).rgb - u_level) / (vec3(1.0) - u_level), vec3(0.0));

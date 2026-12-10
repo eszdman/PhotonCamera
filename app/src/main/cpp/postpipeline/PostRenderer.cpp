@@ -7,7 +7,6 @@
 #include "Burst.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace photon::post {
 Size amazeWindow(Size image, const LinearSettings& settings) {
@@ -23,39 +22,46 @@ Size amazeWindow(Size image, const LinearSettings& settings) {
 
 namespace {
 
-void validate(kp::Manager& gpu, Size image, size_t count, const LinearSettings& settings,
-              const BayerSettings* raw) {
-    if (image.x <= 0 || image.y <= 0 || image.x % 2 || image.y % 2 || count != size_t(image.x) * image.y)
+Size validateInput(Size image, size_t count, const LinearSettings& settings) {
+    if (image.x <= 0 || image.y <= 0 || image.x % 2 || image.y % 2 || count != uint64_t(image.x) * image.y)
         throw std::invalid_argument("Expected an even image with one CFA sample per pixel");
-    const auto limits = gpu.getDeviceProperties().limits;
-    if (count > limits.maxStorageBufferRange / 8 ||
-        (unsigned(image.x) + 7) / 8 > limits.maxComputeWorkGroupCount[0] ||
-        (unsigned(image.y) + 7) / 8 > limits.maxComputeWorkGroupCount[1])
-        throw std::length_error("Full RGB image exceeds Vulkan device limits");
-    if (settings.demosaicing == Demosaicing::amaze) {
-        const int tile = settings.tileSize;
-        if (tile <= 0 || tile % 2) throw std::invalid_argument("AMaZE tile size must be positive and even");
-        const auto window = amazeWindow(image, settings);
-        auto w = uint64_t(window.x), h = uint64_t(window.y);
-        if (w * h > limits.maxStorageBufferRange / 8 || (w + 7) / 8 > limits.maxComputeWorkGroupCount[0] ||
-            (h + 7) / 8 > limits.maxComputeWorkGroupCount[1] ||
-            std::min(limits.maxPerStageDescriptorStorageBuffers, limits.maxDescriptorSetStorageBuffers) < 6)
-            throw std::length_error("AMaZE window exceeds Vulkan device limits");
-    }
+    if (settings.demosaicing == Demosaicing::amaze && (settings.tileSize <= 0 || settings.tileSize % 2))
+        throw std::invalid_argument("AMaZE tile size must be positive and even");
     if (!std::isfinite(settings.noiseS) || !std::isfinite(settings.noiseO) || settings.noiseS < 0 ||
         settings.noiseO < 0)
         throw std::invalid_argument("Invalid post noise model");
     if (settings.esd3d.enabledFor(settings)) settings.esd3d.validate();
-    if (raw && (raw->mapSize.x < 1 || raw->mapSize.y < 1 ||
-                raw->gainMap.size() != uint64_t(raw->mapSize.x) * raw->mapSize.y * 2 ||
-                raw->gainMap.size() > limits.maxStorageBufferRange / 4))
+    return amazeWindow(image, settings);
+}
+
+bool fitsDispatch(const vk::PhysicalDeviceLimits& limits, Size size, unsigned localX = 8, unsigned localY = 8) {
+    return size.x > 0 && size.y > 0 &&
+           (unsigned(size.x) + localX - 1) / localX <= limits.maxComputeWorkGroupCount[0] &&
+           (unsigned(size.y) + localY - 1) / localY <= limits.maxComputeWorkGroupCount[1];
+}
+
+void validateRgba(const vk::PhysicalDeviceLimits& limits, Size size) {
+    if (!fitsPostImage(limits, size) || !fitsDispatch(limits, size))
+        throw std::length_error("RGBA16F post image exceeds Vulkan image or dispatch limits");
+}
+
+void validateLinear(const vk::PhysicalDeviceLimits& limits, Size image, Size window, const BayerSettings* raw) {
+    validateRgba(limits, image);
+    // AMaZE's heaviest passes use three storage images or four sampled images.
+    if (window.x > 0 && (!fitsPostImage(limits, window) || !fitsDispatch(limits, window, 16, 8) ||
+            std::min(limits.maxPerStageDescriptorStorageImages, limits.maxDescriptorSetStorageImages) < 3 ||
+            std::min(limits.maxPerStageDescriptorSampledImages, limits.maxDescriptorSetSampledImages) < 4))
+        throw std::length_error("AMaZE window exceeds Vulkan device limits");
+    if (raw && (!fitsPostImage(limits, raw->mapSize) ||
+                raw->gainMap.size() != uint64_t(raw->mapSize.x) * raw->mapSize.y * 2))
         throw std::invalid_argument("Invalid RGBA16F gain map");
 }
 
-// A coherent host-visible buffer avoids a separate staging allocation on integrated GPUs.
-kp::Memory::MemoryTypes transferMemory(kp::Manager& gpu) {
-    return gpu.getDeviceProperties().deviceType == vk::PhysicalDeviceType::eIntegratedGpu
-               ? kp::Memory::MemoryTypes::eHost : kp::Memory::MemoryTypes::eDevice;
+void validateSdrOutput(const vk::PhysicalDeviceLimits& limits, Size size) {
+    if (!fitsPostImage(limits, size))
+        throw std::length_error("RGBA8 output exceeds Vulkan image dimensions");
+    if (!fitsDispatch(limits, size))
+        throw std::length_error("RGBA8 output exceeds Vulkan dispatch limits");
 }
 
 template <typename Sample>
@@ -64,12 +70,11 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
     auto& gpu = context.device();
     if (settings.demosaicing == Demosaicing::mergedRgb)
         throw std::invalid_argument("This checkpoint requires a Bayer input");
-    validate(gpu, image, cfa.size(), settings, raw);
+    const auto window = validateInput(image, cfa.size(), settings);
+    validateLinear(gpu.getDeviceProperties().limits, image, window, raw);
     auto sequence = gpu.sequence();
     PostState state{gpu, *sequence, image, settings, {}, {}, {}};
-    state.passes.storage = postStorage(gpu, {image, amazeWindow(image, settings), raw ? raw->mapSize : Size{}});
-    auto output = state.passes.storage == HalfStorage::image ? state.rgba(image)
-                                     : Rgba{gpu.tensorT<uint32_t>(2 * cfa.size()), image};
+    const auto output = state.rgba(image);
     state.rgb = state.destination = output;
     if constexpr (std::is_same_v<Sample, uint16_t>) {
         state.mergedBayer = {state.uploadHalf(cfa.data(), image, 1), image};
@@ -80,19 +85,7 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
     const LinearStages linear{settings, raw, raw ? raw->offset : Size{}};
     auto nodes = buildDefaultPipeline(&linear, nullptr, nullptr);
     nodes.runAll(state);
-    if (state.passes.storage == HalfStorage::image) {
-        auto staging = gpu.tensorT<uint16_t>(4 * cfa.size(), kp::Memory::MemoryTypes::eHost);
-        state.sequence.record<kp::OpMemoryBarrier>(Resources{output.memory}, vk::AccessFlagBits::eShaderWrite,
-            vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
-        state.sequence.record<kp::OpCopy>(Resources{output.memory, staging});
-        state.sequence.record<kp::OpMemoryBarrier>(Resources{staging}, vk::AccessFlagBits::eTransferWrite,
-            vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
-        std::vector<uint32_t> pixels(2 * cfa.size());
-        std::memcpy(pixels.data(), staging->data(), pixels.size() * sizeof(uint32_t));
-        return pixels;
-    }
-    state.download({output.memory});
-    return std::static_pointer_cast<kp::TensorT<uint32_t>>(output.memory)->vector();
+    return state.readbackRgba(output);
 }
 } // namespace
 
@@ -129,7 +122,7 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     const bool rgbInput = linearSettings.demosaicing == Demosaicing::mergedRgb;
     const size_t channels = rgbInput ? 3 : 1;
     if (!merged || sampleCount % channels) throw std::invalid_argument("Incomplete post pixel");
-    validate(gpu, image, sampleCount / channels, linearSettings, &p.bayer);
+    const auto window = validateInput(image, sampleCount / channels, linearSettings);
     Size capture = image;
     Size offset = p.bayer.offset;
     if (p.wideAspect) {
@@ -145,22 +138,22 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     if (p.fullRawSize.x > 0 && p.fullRawSize.y > 0)
         work = {std::max(4, p.fullRawSize.x & ~3), std::max(4, p.fullRawSize.y & ~3)};
     bool cropped = p.fullRawSize.x > 0 && p.fullRawSize.y > 0 && (work.x != image.x || work.y != image.y);
+    if (p.display.rotationDegrees < 0 || p.display.rotationDegrees > 270 || p.display.rotationDegrees % 90)
+        throw std::invalid_argument("Invalid post rotation");
     Size oriented = work;
     if (p.display.rotationDegrees % 180) std::swap(oriented.x, oriented.y);
-    if (p.display.rotationDegrees < 0 || p.display.rotationDegrees > 270 || p.display.rotationDegrees % 90 ||
-        uint64_t(work.x) * work.y > gpu.getDeviceProperties().limits.maxStorageBufferRange / 8)
-        throw std::invalid_argument("Invalid post output dimensions or rotation");
+    const auto limits = gpu.getDeviceProperties().limits;
+    validateLinear(limits, image, window, &p.bayer);
+    if (cropped) validateRgba(limits, work);
+    validateSdrOutput(limits, oriented);
 
     if (p.timings) p.timings->mark("validate");
-    const auto ioMemory = transferMemory(gpu);
-    auto sink = gpu.tensorT<uint32_t>(size_t(work.x) * work.y, ioMemory);
     auto seq = gpu.sequence();
     GpuTimings stamps(gpu, *seq, p.gpuTimings);
     PostState s{gpu, *seq, image, linearSettings, {}, {}, {}};
     s.gpuTimings = &stamps;
     stamps.begin("input");
-    s.passes.storage = postStorage(gpu, {image, work, amazeWindow(image, linearSettings), p.bayer.mapSize,
-                                        p.kernelMap.size, p.display.watermark.size});
+    const auto sink = s.sdr(oriented);
     s.captureSize = capture;
     s.mergeKernelMap = &p.kernelMap;
     s.denoiseSupport = p.denoiseSupport.get();
@@ -185,7 +178,7 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     s.sharpenScale = cropped ? p.graph.upscaleSharpenScale : 1.f;
     const LinearStages linear{linearSettings, &p.bayer, offset};
     const CaptureStages captureStages{p, context, merged, work, cropped, ultraHdrGainMap, gainMapScale};
-    const DisplayStages display{p.display, p.graph, {sink, oriented}};
+    const DisplayStages display{p.display, p.graph, sink};
     auto nodes = buildDefaultPipeline(&linear, &captureStages, &display);
     if (p.timings) p.timings->mark("allocateInputAndGraph");
     nodes.forEachNode([&](const char* name, auto& node) {
@@ -194,18 +187,10 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
         if (p.timings) p.timings->mark(name);
     });
     stamps.begin("outputReadback");
-    if (ioMemory == kp::Memory::MemoryTypes::eHost) {
-        seq->record<kp::OpMemoryBarrier>(Resources{sink}, vk::AccessFlagBits::eShaderWrite,
-                                         vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eComputeShader,
-                                         vk::PipelineStageFlagBits::eHost);
-        stamps.endBatch();
-        seq->eval();
-    } else {
-        s.download({sink}, false);
-    }
+    auto host = s.readbackSdr(sink, false);
     if (p.timings) p.timings->mark("finalSubmitAndReadback");
     stamps.collect();
-    return {oriented, std::shared_ptr<const uint32_t>(sink, sink->data())};
+    return {oriented, std::shared_ptr<const uint32_t>(host, host->data())};
 }
 std::vector<uint32_t> renderLinear(gpu::ComputeContext& context, Size image, const std::vector<float>& cfa,
                                    const LinearSettings& settings) {
@@ -222,25 +207,25 @@ SdrImage finishDisplay(gpu::ComputeContext& ctx, const RgbaImage& input, const D
     const auto pixels = uint64_t(input.size.x) * input.size.y;
     auto& gpu = ctx.device();
     if (input.size.x < 1 || input.size.y < 1 || pixels != input.pixels.size() / 2 || input.pixels.size() % 2 ||
-        pixels > gpu.getDeviceProperties().limits.maxStorageBufferRange / 8 || display.rotationDegrees < 0 ||
-        display.rotationDegrees > 270 || display.rotationDegrees % 90)
+        display.rotationDegrees < 0 || display.rotationDegrees > 270 || display.rotationDegrees % 90)
         throw std::invalid_argument("Invalid display image or rotation");
+    Size size = input.size;
+    if (display.rotationDegrees % 180) std::swap(size.x, size.y);
+    const auto limits = gpu.getDeviceProperties().limits;
+    validateRgba(limits, input.size);
+    validateSdrOutput(limits, size);
     LinearSettings settings;
     settings.noiseS = noiseS;
     settings.noiseO = noiseO;
-    auto out = gpu.tensorT<uint32_t>(pixels);
     auto seq = gpu.sequence();
-    Size size = input.size;
-    if (display.rotationDegrees % 180) std::swap(size.x, size.y);
     PostState s{gpu, *seq, input.size, settings, {}, {}, {}};
-    s.passes.storage = postStorage(gpu, {input.size, display.watermark.size});
     s.rgb = s.uploadRgba(input);
     s.sharpenScale = graph.upscaleSharpenScale;
     s.destination = s.rgba(input.size);
-    const DisplayStages stages{display, graph, {out, size}};
+    const auto out = s.sdr(size);
+    const DisplayStages stages{display, graph, out};
     auto nodes = buildDefaultPipeline(nullptr, nullptr, &stages);
     nodes.runAll(s);
-    s.download({out});
-    return {size, out->vector()};
+    return {size, s.readbackSdr(out)->vector()};
 }
 } // namespace photon::post

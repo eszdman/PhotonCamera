@@ -8,44 +8,26 @@
 CMRC_DECLARE(post);
 
 namespace photon::post {
-HalfStorage postStorage(const kp::Manager& gpu, std::initializer_list<Size> extents) {
-#if !defined(PHOTON_POST_FORCE_BUFFERS)
-    if (gpu.supportsHalfImages()) {
-        const auto limit = gpu.getDeviceProperties().limits.maxImageDimension2D;
-        const auto fits = [limit](Size extent) { return extent.x <= int64_t(limit) && extent.y <= int64_t(limit); };
-        if (std::all_of(extents.begin(), extents.end(), fits)) return HalfStorage::image;
-    }
-#endif
-    return gpu.supportsHalfTexelBuffers() ? HalfStorage::texelBuffer : HalfStorage::packedBuffer;
+void requirePostImages(const kp::Manager& gpu) {
+    if (!gpu.supportsHalfImages())
+        throw std::runtime_error("Vulkan device lacks the sampled and storage image support required for post-processing");
 }
 
-HalfTexels postDescriptors(HalfStorage storage, const HalfTexels& texels) {
-    HalfTexels result;
-    if (storage == HalfStorage::packedBuffer) return result;
-    for (auto binding : texels) {
-        using Type = vk::DescriptorType;
-        if (storage == HalfStorage::image) {
-            if (binding.type == Type::eUniformTexelBuffer) binding.type = Type::eCombinedImageSampler;
-            if (binding.type == Type::eStorageTexelBuffer) binding.type = Type::eStorageImage;
-        } else if (binding.type == Type::eStorageImage || binding.type == Type::eCombinedImageSampler) {
-            continue;
-        }
-        result.push_back(binding);
-    }
-    return result;
+bool fitsPostImage(const vk::PhysicalDeviceLimits& limits, Size size) {
+    return size.x > 0 && size.y > 0 &&
+           unsigned(size.x) <= limits.maxImageDimension2D && unsigned(size.y) <= limits.maxImageDimension2D;
 }
 
-std::vector<uint32_t> shaderWords(HalfStorage storage, const char* shader) {
-    const auto suffix = storage == HalfStorage::image ? ".spv.image" : storage == HalfStorage::texelBuffer ? ".spv.fp16" : ".spv";
-    const auto file = cmrc::post::get_filesystem().open(std::string(shader) + suffix);
+std::vector<uint32_t> shaderWords(const char* shader) {
+    const auto file = cmrc::post::get_filesystem().open(std::string(shader) + ".spv");
     std::vector<uint32_t> words(file.size() / sizeof(uint32_t));
     std::memcpy(words.data(), file.begin(), file.size());
     return words;
 }
 
-void TilePasses::prepare(const char* shader, const kp::Workgroup& groups, Resources buffers, const HalfTexels& texels) {
-    auto algorithm = postAlgorithm(gpu_, buffers, shaderWords(storage_, shader), groups, std::vector{Tile{}}, texels, storage_);
-    passes_.push_back({std::move(buffers), std::move(algorithm)});
+void TilePasses::prepare(const char* shader, const kp::Workgroup& groups, Resources resources, const ImageBindings& images) {
+    auto algorithm = postAlgorithm(gpu_, resources, shaderWords(shader), groups, std::vector{Tile{}}, images);
+    passes_.push_back({std::move(resources), std::move(algorithm)});
 }
 
 void computeBarrier(kp::Sequence& sequence, const Resources& resources) {

@@ -41,8 +41,6 @@ std::vector<uint32_t> rgbHistogram(gpu::ComputeContext& context, const SdrImage&
     auto sequence = gpu.sequence();
     LinearSettings settings;
     PostState state{gpu, *sequence, size, settings, {}, {}, {}};
-    auto pixels = gpu.tensorT(image.pixels);
-    state.upload({pixels});
-    return histogram<shaders::sdr_histogram>(state, Sdr{pixels, size}, bins, {1, 1, 1}, 0);
+    return histogram<shaders::sdr_histogram>(state, state.uploadSdr(image), bins, {1, 1, 1}, 0);
 }
 } // namespace photon::post

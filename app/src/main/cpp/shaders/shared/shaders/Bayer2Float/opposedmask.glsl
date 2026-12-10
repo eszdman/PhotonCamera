@@ -22,6 +22,9 @@ layout(std430, binding = 1) buffer MaskOut {
 layout(std430, binding = 2) buffer ClipCount {
     uint count[];
 };
+#ifndef PHOTON_POST_GENERATOR
+#define POST_WORD_STORE(name, coord, idx, value) mask[idx] = (value)
+#endif
 
 // channel (0=R,1=G,2=B) of the raw photosite p - same anchoring as tofloat.glsl
 int hlFcol(ivec2 p) {
@@ -49,6 +52,6 @@ void main() {
             #endif
         }
     }
-    mask[cell.y * u_msize.x + cell.x] = bits;
+    POST_WORD_STORE(MaskOut, cell, cell.y * u_msize.x + cell.x, bits);
     if (bits != 0u) atomicAdd(count[0], 1u);
 }

@@ -6,6 +6,7 @@
 #include "Burst.hpp"
 #include "halfConvert.h"
 #include "remap_packed.hpp"
+#include "shaders/PreparePipelines.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -18,6 +19,19 @@ namespace {
 void require(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
 }
+
+void checkStorageLimits() {
+    // Adreno 740 limits from the failing full-resolution replay.
+    vk::PhysicalDeviceLimits limits{};
+    limits.maxStorageBufferRange = 128u << 20;
+    limits.maxImageDimension2D = 16384;
+    constexpr Size full{8192, 6144};
+    require(fitsPostImage(limits, full), "Full post image incorrectly limited by storage buffer range");
+    require(fitsPostImage(limits, {16384, 1}), "Maximum image extent rejected");
+    require(!fitsPostImage(limits, {1, 16385}), "Image exceeding the dimension limit accepted");
+    require(!fitsPostImage(limits, {0, 1}), "Empty image extent accepted");
+}
+
 void checkRemapSampler(photon::gpu::ComputeContext& context) {
     constexpr Size lutSize{4, 24};
     const std::vector<float> input{0.f, .125f, .25f, .375f, .5f, .875f, 1.f};
@@ -32,35 +46,27 @@ void checkRemapSampler(photon::gpu::ComputeContext& context) {
     PostState state{gpu, *seq, size, settings, {}, {}, {}};
     auto image = state.uploadLinearR16f(texels, lutSize);
     auto src = state.uploadCalibrated(input, size);
-    auto result = gpu.tensorT<float>(input.size() * lutSize.y);
-    Scalar dst{result, {size.x * lutSize.y, 1}};
-    if (state.passes.storage == HalfStorage::image) dst = state.scalar(dst.size);
+    const auto dst = state.scalar({size.x * lutSize.y, 1});
     using Pass = shaders::remap_packed;
     Pass::Parameters params;
     params.columnSize = size;
     state.passes.dispatch(params, Pass::InputBuffer(src), Pass::RemapLut(image), Pass::Output(dst));
-    std::vector<float> values;
-    if (state.passes.storage == HalfStorage::image) {
-        auto host = gpu.tensorT<uint16_t>(result->size(), kp::Memory::MemoryTypes::eHost);
-        seq->record<kp::OpMemoryBarrier>(Resources{dst.memory}, vk::AccessFlagBits::eShaderWrite,
-            vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
-        seq->record<kp::OpCopy>(Resources{dst.memory, host});
-        seq->record<kp::OpMemoryBarrier>(Resources{host}, vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eHostRead,
-            vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
-        for (auto value : host->vector()) values.push_back(halfValue(value));
-    } else {
-        state.download({dst.memory});
-        values = result->vector();
-    }
+    auto host = gpu.tensorT<uint16_t>(dst.size.x, kp::Memory::MemoryTypes::eHost);
+    seq->record<kp::OpMemoryBarrier>(Resources{dst.memory}, vk::AccessFlagBits::eShaderWrite,
+        vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
+    seq->record<kp::OpCopy>(Resources{dst.memory, host});
+    seq->record<kp::OpMemoryBarrier>(Resources{host}, vk::AccessFlagBits::eTransferWrite,
+        vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
     for (int row = 0; row < lutSize.y; ++row)
         for (int x = 0; x < size.x; ++x) {
             float tap = std::clamp(input[x] * lutSize.x - .5f, 0.f, float(lutSize.x - 1));
             float expected = row / 16.f + tap / 8.f;
             // A row center (row + 0.5) / 24 may round in normalized coordinates.
-            if (!(std::abs(values[row * size.x + x] - expected) < 1e-6f))
+            const float value = halfValue(host->data()[row * size.x + x]);
+            if (!(std::abs(value - expected) < 1e-6f))
                 throw std::runtime_error("Remap LUT row " + std::to_string(row) + ", column " +
                                          std::to_string(x) + ": expected " + std::to_string(expected) +
-                                         ", got " + std::to_string(values[row * size.x + x]));
+                                         ", got " + std::to_string(value));
         }
 }
 void checkKernelBayerRepair(photon::gpu::ComputeContext& context) {
@@ -85,15 +91,14 @@ void checkKernelBayerRepair(photon::gpu::ComputeContext& context) {
     RgbaImage map{{1, 1}, {0x3c003c00u, 0x3c000000u}};
     s.mergeKernelMap = &map;
     repair.runAll(s);
-    const bool image = s.passes.storage == HalfStorage::image;
-    auto host = gpu.tensorT<uint16_t>(expected.size() * (image ? 1 : 2), kp::Memory::MemoryTypes::eHost);
+    auto host = gpu.tensorT<uint16_t>(expected.size(), kp::Memory::MemoryTypes::eHost);
     seq->record<kp::OpMemoryBarrier>(Resources{s.cfa.memory}, vk::AccessFlagBits::eShaderWrite,
         vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
     seq->record<kp::OpCopy>(Resources{s.cfa.memory, host});
     seq->record<kp::OpMemoryBarrier>(Resources{host}, vk::AccessFlagBits::eTransferWrite,
         vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
     for (size_t i = 0; i < expected.size(); ++i) {
-        const float value = image ? halfValue(host->data()[i]) : reinterpret_cast<const float*>(host->data())[i];
+        const float value = halfValue(host->data()[i]);
         require(value == halfValue(expected[i]), "CFA repair missed an impulse or changed another phase");
     }
 }
@@ -195,7 +200,12 @@ void checkFinite(const std::vector<uint32_t>& output) {
     }
 }
 } // namespace
-int main() try {
+int main(int argc, char** argv) try {
+    checkStorageLimits();
+    if (argc > 1) {
+        require(photon::preparePipelines(argv[1]) > 0, "Fresh pipeline cache did not prepare any shaders");
+        require(photon::preparePipelines(argv[1]) == 0, "Warm pipeline cache recompiled shaders");
+    }
     checkTunables();
     photon::gpu::ComputeContext context;
     checkRemapSampler(context);

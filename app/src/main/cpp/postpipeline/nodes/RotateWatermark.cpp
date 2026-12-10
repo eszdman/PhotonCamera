@@ -37,7 +37,7 @@ void RotateWatermark::run(PostState& s) {
         rotate<rotate0>(s, display, s.rgb, out);
     } else {
         if (w.size.x <= 0 || w.size.y <= 0 || w.pixels.size() != uint64_t(w.size.x) * w.size.y * 2 ||
-            w.pixels.size() > s.gpu.getDeviceProperties().limits.maxStorageBufferRange / 4)
+            !fitsPostImage(s.gpu.getDeviceProperties().limits, w.size))
             throw std::invalid_argument("Invalid RGBA16F watermark");
         rotate<rotate1>(s, display, s.uploadRgba(w), out);
     }

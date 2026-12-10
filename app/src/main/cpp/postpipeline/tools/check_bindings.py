@@ -39,8 +39,10 @@ cases = {
     'foreign': 'bindImages(gradcd::u_cfa(rawCfa), bound::img_out(color));',
     'valid_program': '''program.setVar(Filter::MOIRE, 1.5f);
                         program.bindInputs(Filter::InputBuffer(color), Filter::GradBuffer(gradient)).writeTo(color);''',
-    'valid_tile_output': 'TilePasses(gpu, passes.storage).useProgram<bound>({8, 8}).bindInputs(bound::u_cda(color), bound::u_grad(color)).writeTo(bound::img_out(color));',
-    'readonly_tile_output': 'TilePasses(gpu, passes.storage).useProgram<bound>({8, 8}).bindInputs(bound::img_out(color), bound::u_grad(color)).writeTo(bound::u_cda(color));',
+    'valid_tile_output': 'TilePasses(gpu).useProgram<bound>({8, 8}).bindInputs(bound::u_cda(color), bound::u_grad(color)).writeTo(bound::img_out(color));',
+    'readonly_tile_output': 'TilePasses(gpu).useProgram<bound>({8, 8}).bindInputs(bound::img_out(color), bound::u_grad(color)).writeTo(bound::u_cda(color));',
+    'tensor_as_pixel_plane': 'Plane<Format::r16f>{raw, {8, 8}};',
+    'image_as_storage_buffer': 'Plane<Format::words>{rawCfa.memory, {8, 8}};',
     'foreign_var': 'program.setVar(esd3d2_steered_prod::MOIRE, 1.5f);',
     'wrong_var_type': 'program.setVar(Filter::kernelRadius, 3.5f);',
     'missing_input': 'program.bindInputs(Filter::InputBuffer(color)).writeTo(color);',
@@ -52,7 +54,9 @@ warp_call = 'warp.bindInputs(WarpShader::Source(raw), WarpShader::Accumulator(ra
 cases.update({
     'valid_warp': 'WarpShader::Parameters params{}; params.exposure = 1.f; warp.setVars(params);' + warp_call,
     'foreign_tensor_params': 'warp.setVars(photon::esd4d::shaders::combine::Parameters{});',
-    'readonly_tensor_output': warp_call.replace('Source(raw)', 'Destination(raw)').replace('writeTo(WarpShader::Destination', 'writeTo(WarpShader::Source'),
+    # Merge shader blocks are unqualified; use a read-only port for the writeTo contract test.
+    'readonly_tensor_output': warp_call.replace('WarpShader::Destination(raw)',
+        'photon::gpu::TensorPort<WarpShader, 3, std::uint32_t, false>{}(raw)'),
     'duplicate_tensor': warp_call.replace('Accumulator(raw)', 'Source(raw)'),
     'wrong_tensor_type': warp_call.replace('Motion(motion)', 'Motion(raw)'),
     'foreign_tensor_var': 'warp.setVar(photon::esd4d::shaders::combine::exposure, 1.f);',

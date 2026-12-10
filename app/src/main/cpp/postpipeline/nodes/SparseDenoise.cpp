@@ -44,14 +44,12 @@ std::vector<Size> sparseTiles(const DenoiseSupport& info, Size image, Size shift
 } // namespace
 
 void PostState::sparseNlm(const DenoiseSupport& info, const std::array<float, 3>& gains,
-                          Plane<Format::words> effective, int iterations) {
+                          Plane<Format::r32f> effective, int iterations) {
     using namespace shaders;
     const auto shift = kernelOrigin;
     auto tiles = sparseTiles(info, image, shift);
     if (tiles.empty()) return;
-    if (!effective.memory) {
-        effective = {gpu.tensorT(info.effective, kp::Memory::MemoryTypes::eHost), {info.width, info.height}};
-    }
+    if (!effective.memory) effective = uploadR32f(info.effective, {info.width, info.height});
     const int tileCount = static_cast<int>(tiles.size());
     const int columns = std::min(tileCount, (image.x + tileSize - 1) / tileSize);
     const Size atlasSize{columns * tileSize, tileSize * ((tileCount + columns - 1) / columns)};
@@ -63,7 +61,6 @@ void PostState::sparseNlm(const DenoiseSupport& info, const std::array<float, 3>
     for (int pass = 0; pass < iterations; ++pass) {
         auto filter = passes.useProgram<kernel_sparse_nlm>(dispatch);
         filter.setVar(kernel_sparse_nlm::Shift, shift);
-        filter.setVar(kernel_sparse_nlm::SupportSize, {info.width, info.height});
         filter.setVar(kernel_sparse_nlm::Frames, float(info.frames));
         filter.setVar(kernel_sparse_nlm::Gain, gains);
         filter.setVar(kernel_sparse_nlm::NoiseModel, info.singleFrameNoise);

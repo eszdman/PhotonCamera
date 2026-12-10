@@ -113,14 +113,11 @@ template <class Shader> void Initial::render(PostState& s) {
             const auto& image = tone.postLut;
             int tiles = int(.1 + std::cbrt(double(image.size.x)));
             if (tiles < 1 || tiles * tiles * tiles != image.size.x || image.size.x != image.size.y ||
-                image.pixels.size() != uint64_t(image.size.x) * image.size.y ||
-                image.pixels.size() > s.gpu.getDeviceProperties().limits.maxStorageBufferRange / 4)
+                image.pixels.size() != uint64_t(image.size.x) * image.size.y)
                 throw std::invalid_argument("Invalid tiled color LUT");
             p.POSTLUTSIZE = tiles * tiles;
             p.POSTLUTSIZETILES = tiles;
-            auto tex = s.gpu.tensorT(image.pixels);
-            s.upload({tex});
-            return std::make_tuple(Shader::PostLut({tex, image.size}));
+            return std::make_tuple(Shader::PostLut(s.uploadSdr(image)));
         } else
             return std::tuple<>{};
     };

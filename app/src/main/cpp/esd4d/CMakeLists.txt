@@ -19,9 +19,11 @@ set(KOMPUTE_OPT_DISABLE_VULKAN_VERSION_CHECK ON CACHE BOOL "")
 # Android API 26+ supplies libvulkan in the NDK. Use the same linked
 # compute-only loader path as desktop (no Android surface extensions).
 find_package(Git REQUIRED)
+set(kompute_patch_command "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}"
+    "-DPATCH_NAMES=uniform-buffer,pipeline-cache,linear-sampler,queue-priority,fp16-storage,half-images,timestamp-device,post-image-formats,image-bindings"
+    "-DPATCH_SERIES_TIP=image-bindings" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake")
 FetchContent_Declare(kompute
-    PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH_NAMES=uniform-buffer,pipeline-cache,linear-sampler,queue-priority,fp16-storage"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake"
+    PATCH_COMMAND ${kompute_patch_command}
     URL https://codeload.github.com/KomputeProject/kompute/tar.gz/267e019ec419ae57f634b341983b60972924b58f)
 FetchContent_Declare(cmrc URL https://codeload.github.com/vector-of-bool/cmrc/tar.gz/9a80e17c75fca503a55a38ea011dcfaf2a830cc9)
 FetchContent_MakeAvailable(kompute cmrc)
@@ -33,8 +35,8 @@ if(NOT KOMPUTE_OPT_BUILD_SHADERS)
         configure_file("${kp_shader_source}/${shader}.hpp.in" "${kp_shader_binary}/${shader}.hpp" COPYONLY)
     endforeach()
 endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH_NAMES=half-images,timestamp-device"
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake" WORKING_DIRECTORY "${kompute_SOURCE_DIR}"
+# FetchContent can reuse an older source tree without rerunning PATCH_COMMAND.
+execute_process(COMMAND ${kompute_patch_command} WORKING_DIRECTORY "${kompute_SOURCE_DIR}"
     COMMAND_ERROR_IS_FATAL ANY)
 option(ESD4D_FLOWNET "Enable the ncnn dense motion provider" OFF)
 include(cmake/Ncnn.cmake)
