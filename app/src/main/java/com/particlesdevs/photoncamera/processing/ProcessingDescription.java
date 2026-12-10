@@ -66,8 +66,11 @@ public final class ProcessingDescription {
     public static String timingSummary(long totalNs, Long prepareRawNs, long mergeNs, long postNs) {
         return "TotalProcessingTime=" + totalNs / 1_000_000 + "ms"
                 + (prepareRawNs == null ? "" : "\n PrepareRawTime=" + prepareRawNs / 1_000_000 + "ms")
-                + "\n MergeTime=" + mergeNs / 1_000_000 + "ms"
-                + "\n PostProcessingTime=" + postNs / 1_000_000 + "ms";
+                + "\n MergeTime=" + mergeNs / 1_000_000 + "ms\n " + postProcessingTime(postNs);
+    }
+
+    public static String postProcessingTime(long postNs) {
+        return "PostProcessingTime=" + postNs / 1_000_000 + "ms";
     }
 
     private static void line(StringBuilder text, String key, Object value) {

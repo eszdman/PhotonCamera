@@ -1,7 +1,6 @@
 package com.particlesdevs.photoncamera.processing.postpipeline;
 
 import android.content.Context;
-import android.os.SystemClock;
 import android.util.Log;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -57,25 +56,15 @@ public class PostTextureBenchmark {
                 NativePost post = new NativePost();
                 // render() reserves this previously nonexistent path and removes incomplete output.
                 File merged = archive ? new File(work, "merged-" + (i + 1) + ".dng") : null;
-                long start = SystemClock.elapsedRealtimeNanos();
                 try (NativeFrame frame = render(staged, work, merged, post)) {
-                    double elapsedMs = (SystemClock.elapsedRealtimeNanos() - start) / 1e6;
                     java.util.Map<String, Double> wall = stages(post.wallStages);
-                    assertTrue("Missing native wall stages", !wall.isEmpty());
-                    assertTrue("Missing input/metadata stage", wall.containsKey("metadataAndAssets"));
-                    double rawInputMs = post.rawInputNs / 1e6;
+                    assertTrue("Missing render-only post timing", post.postProcessingNs > 0);
+                    assertEquals("allocateInputAndGraph", wall.keySet().iterator().next());
+                    assertEquals("finalSubmitAndReadback", wall.keySet().stream().reduce((a, b) -> b).orElse(null));
                     double renderedMs = post.postProcessingNs / 1e6;
-                    assertTrue("Missing standalone or archive input timing", rawInputMs > 0);
-                    assertTrue("Missing shared post timing", renderedMs > 0);
                     double postStageSumMs = 0;
                     for (double value : wall.values()) postStageSumMs += value;
-                    // Input is outside the shared PostProcessingTime and outside its XMP stages.
-                    assertEquals("Post time must not include RAW loading", renderedMs, postStageSumMs, 5);
-                    double nativeWallMs = rawInputMs + renderedMs;
-                    double inputAndMetadataMs = rawInputMs + wall.get("metadataAndAssets");
-                    double contextMs = wall.getOrDefault("createContext", 0d);
-                    double postWallMs = renderedMs - wall.get("metadataAndAssets") - contextMs;
-                    assertTrue("Native wall stages exceed complete render duration", nativeWallMs <= elapsedMs + 5);
+                    assertEquals("Post wall stages must sum to PostProcessingTime", renderedMs, postStageSumMs, 1);
                     assertTrue(frame.width() > 0 && frame.height() > 0);
                     frame.writeRgba(pixels.toPath(), false);
                     MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -85,13 +74,8 @@ public class PostTextureBenchmark {
                     }
                     StringBuilder hash = new StringBuilder();
                     for (byte b : digest.digest()) hash.append(String.format(Locale.ROOT, "%02x", b & 255));
-                    Log.i("PostTextureBenchmark", "sample=" + i + " elapsedMs=" + elapsedMs
-                            + " size=" + frame.width() + "x" + frame.height() + " sha256=" + hash);
-                    Log.i("PostTextureBenchmark", "sample=" + i + " archive=" + archive
-                            + " totalIncludingInputMs=" + elapsedMs + " nativeWallMs=" + nativeWallMs
-                            + " inputAndMetadataMs=" + inputAndMetadataMs + " createContextMs=" + contextMs
-                            + " postWallMs=" + postWallMs + " rawInputMs=" + rawInputMs
-                            + " postProcessingMs=" + renderedMs);
+                    Log.i("PostTextureBenchmark", "sample=" + i + " size=" + frame.width() + "x" + frame.height()
+                            + " sha256=" + hash + " postProcessingMs=" + renderedMs);
                     Log.i("PostTextureBenchmark", "sample=" + i + " wall=" + post.wallStages);
                     Log.i("PostTextureBenchmark", "sample=" + i + " gpu=" + post.gpuStages);
                     String preview = InstrumentationRegistry.getArguments().getString("reprocessPreview");
@@ -103,7 +87,14 @@ public class PostTextureBenchmark {
                         String description = new String(saved.getAttributeBytes(ExifInterface.TAG_IMAGE_DESCRIPTION),
                                 java.nio.charset.StandardCharsets.UTF_8);
                         assertTrue(description.contains("PostProcessingTime=" + post.postProcessingNs / 1_000_000 + "ms"));
-                        if (!archive) assertTrue(description.contains("PrepareRawTime=" + post.rawInputNs / 1_000_000 + "ms"));
+                        String xmp = saved.getAttribute(ExifInterface.TAG_XMP);
+                        assertNotNull(xmp);
+                        assertTrue(xmp.contains("VulkanPostWallMs"));
+                        if (!archive) {
+                            assertFalse(description.contains("PrepareRawTime="));
+                            assertFalse(description.contains("TotalProcessingTime="));
+                            assertFalse(xmp.contains("ReplayWallMs"));
+                        }
                         assertEquals(exif.MAKE, saved.getAttribute(ExifInterface.TAG_MAKE));
                         assertEquals(exif.MODEL, saved.getAttribute(ExifInterface.TAG_MODEL));
                         if (exif.PHOTOGRAPHIC_SENSITIVITY != null)

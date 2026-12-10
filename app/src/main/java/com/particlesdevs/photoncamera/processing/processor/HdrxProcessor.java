@@ -420,7 +420,6 @@ public class HdrxProcessor extends ProcessorBase {
             Log.e(TAG, "HEIC save mode on unsupported device; JPEG fallback");
             useHeic = false;
         }
-        long postSetupNs, renderNs;
         try (PostPipeline pipeline = new PostPipeline()) {
             if (ImageFormatConfig.savesRaw(saveMode)) {
                 // DNG carries uint16 raw counts: re-encode the fp16 merge back to
@@ -448,7 +447,6 @@ public class HdrxProcessor extends ProcessorBase {
             // uint16 buffer is normalized here with the sensor levels.
             // Startup owns Vulkan compilation. Keep its wait outside the post-processing metric.
             PhotonCamera.awaitVulkanPipelines();
-            long renderStartNs = SystemClock.elapsedRealtimeNanos();
             if (!outputF16) {
                 ByteBuffer f16 = Allocator.createF16(output, width, height,
                         processingParameters.whiteLevel, processingParameters.blackLevel);
@@ -460,10 +458,7 @@ public class HdrxProcessor extends ProcessorBase {
 
             if (nativeBurst != null) nativeBurst.handOffKernels(pipeline);
 
-            long renderCallStartNs = SystemClock.elapsedRealtimeNanos();
-            postSetupNs = renderCallStartNs - renderStartNs;
             pipeline.runCapture(output, processingParameters, rendered);
-            renderNs = SystemClock.elapsedRealtimeNanos() - renderCallStartNs;
             Allocator.logStage(TAG, "post-render");
             Allocator.logProc(TAG, "post-render");
         } finally {
@@ -472,9 +467,6 @@ public class HdrxProcessor extends ProcessorBase {
         }
         Allocator.logStage(TAG, "post-raw-free");
         Allocator.logProc(TAG, "post-raw-free");
-        processingParameters.postPhases = String.format(java.util.Locale.US,
-                "setup=%.1f render=%.1f", postSetupNs / 1e6, renderNs / 1e6);
-        Log.d("CaptureTiming", "Post wall ms " + processingParameters.postPhases);
         if (PhotonCamera.DEBUG) {
             processingParameters.peakMemoryMB = Allocator.getPeakMemoryMB();
         }

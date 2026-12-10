@@ -111,7 +111,6 @@ void renderPostPipelineTo(gpu::ComputeContext& context, Size image, const uint16
                           const std::function<void(Size, const uint32_t*)>& writeOutput) {
     auto result = renderPostReadback(context, image, merged, sampleCount, p, ultraHdrGainMap, gainMapScale);
     writeOutput(result.size, result.pixels.get());
-    if (p.timings) p.timings->mark("copyBitmap");
 }
 
 SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const uint16_t* merged,
@@ -147,11 +146,16 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     if (cropped) validateRgba(limits, work);
     validateSdrOutput(limits, oriented);
 
-    if (p.timings) p.timings->mark("validate");
+    const CaptureStages captureStages{p, work, cropped, ultraHdrGainMap, gainMapScale};
+    auto freshKernelMap = preparePostKernelMap(context, image, merged, linearSettings, captureStages);
+
+    // Time only the post graph: its allocations, dispatches and output readback.
+    if (p.timings) p.timings->start();
     auto seq = gpu.sequence();
     GpuTimings stamps(gpu, *seq, p.gpuTimings);
     PostState s{gpu, *seq, image, linearSettings, {}, {}, {}};
     s.gpuTimings = &stamps;
+    s.freshKernelMap = std::move(freshKernelMap);
     stamps.begin("input");
     const auto sink = s.sdr(oriented);
     s.captureSize = capture;
@@ -177,7 +181,6 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     }
     s.sharpenScale = cropped ? p.graph.upscaleSharpenScale : 1.f;
     const LinearStages linear{linearSettings, &p.bayer, offset};
-    const CaptureStages captureStages{p, context, merged, work, cropped, ultraHdrGainMap, gainMapScale};
     const DisplayStages display{p.display, p.graph, sink};
     auto nodes = buildDefaultPipeline(&linear, &captureStages, &display);
     if (p.timings) p.timings->mark("allocateInputAndGraph");

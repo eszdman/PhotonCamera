@@ -115,7 +115,7 @@ public class Parameters {
     public int physicalID = 0;
     public int logicalID = 0;
     /** Elapsed time in the merge and render stages, accumulated per shot. */
-    public String mergeStages = "", postStages = "", postGpuStages = "", postPhases = "";
+    public String mergeStages = "", postStages = "", postGpuStages = "";
     public long mergeTimeNs;
     public long postProcessingTimeNs;
     /** Highest MemStage entry this shot, MB. 0 = not measured. */
@@ -724,7 +724,6 @@ public class Parameters {
         params.mergeStages = mergeStages;
         params.postStages = postStages;
         params.postGpuStages = postGpuStages;
-        params.postPhases = postPhases;
         params.mergeTimeNs = mergeTimeNs;
         params.postProcessingTimeNs = postProcessingTimeNs;
         return params;
@@ -737,7 +736,6 @@ public class Parameters {
 
     public String processingStageDescription() {
         return (mergeStages == null || mergeStages.isEmpty() ? "" : "\n VulkanMergeWallMs=" + mergeStages)
-                + (postPhases == null || postPhases.isEmpty() ? "" : "\n PostWallMs=" + postPhases)
                 + (postStages == null || postStages.isEmpty() ? "" : "\n VulkanPostWallMs=" + postStages)
                 + (postGpuStages == null || postGpuStages.isEmpty() ? "" : "\n VulkanPostGpuMs=" + postGpuStages);
     }

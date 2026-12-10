@@ -4,7 +4,6 @@
 
 #pragma once
 #include "PostPass.hpp"
-#include <future>
 
 namespace photon { class GpuTimings; }
 namespace photon::post {
@@ -28,7 +27,7 @@ struct PostState {
     Rgba alternate{};
     FramePasses passes{gpu, sequence};
 
-    std::future<RgbaImage> singleKernelMap;
+    RgbaImage freshKernelMap{};
     Rgba inferredTexture{};
     Size freshKernelOrigin{};
     const RgbaImage* mergeKernelMap = nullptr;

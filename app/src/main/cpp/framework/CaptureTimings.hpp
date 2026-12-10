@@ -21,6 +21,14 @@ class CaptureTimings {
         last_ = end;
     }
 
+    void start() { last_ = Clock::now(); }
+
+    Duration total() const {
+        Duration elapsed{};
+        for (const auto& entry : entries_) elapsed += entry.elapsed;
+        return elapsed;
+    }
+
     void add(std::string_view stage, Duration elapsed) {
         auto it = std::find_if(entries_.begin(), entries_.end(),
                                [stage](const Entry& entry) { return entry.stage == stage; });

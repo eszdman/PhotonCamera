@@ -71,22 +71,42 @@ LinearSettings PostPipelineSettings::linearSettings() const {
     return {linear, graph.demosaicingMethod == 0 ? Demosaicing::legacy : Demosaicing::amaze};
 }
 
+namespace {
+using Graph = settings::PostPipeline;
+
+bool usesKernelDenoise(const LinearSettings& linear, const CaptureStages* capture) {
+    return capture && linear.denoise &&
+        (capture->settings.graph.denoiser == Graph::Denoiser::kernelNetwork ||
+         capture->settings.graph.denoiser == Graph::Denoiser::kernelV3) &&
+        (linear.demosaicing == Demosaicing::amaze || linear.demosaicing == Demosaicing::legacy ||
+         linear.demosaicing == Demosaicing::mergedRgb);
+}
+
+bool hasPostNoise(const LinearSettings& linear) {
+    return linear.noiseS > 0 || linear.noiseO > 0;
+}
+} // namespace
+
+RgbaImage preparePostKernelMap(gpu::ComputeContext& context, Size image, const uint16_t* raw,
+                               const LinearSettings& linear, const CaptureStages& capture) {
+    const auto& p = capture.settings;
+    const bool needsDenoiseMap = usesKernelDenoise(linear, &capture) && hasPostNoise(linear);
+    const bool fresh = needsDenoiseMap && p.graph.denoiser == Graph::Denoiser::kernelV3 && p.kernelDenoise.freshMap;
+    if ((capture.cropped || needsDenoiseMap) && linear.demosaicing != Demosaicing::mergedRgb &&
+        (p.kernelMap.pixels.empty() || fresh))
+        return inferFreshKernelMap(context, image, raw, linear, p.kernelNet.singleSigmaMpy, needsDenoiseMap);
+    return {};
+}
+
 PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* capture,
                                const DisplayStages* display) {
-    using Graph = settings::PostPipeline;
     PostGraph nodes;
 
     if (linear) {
         const auto& settings = linear->settings;
         const bool network = capture && capture->settings.graph.denoiser == Graph::Denoiser::kernelNetwork;
-        const bool kernelDenoise = capture && settings.denoise &&
-            (network || capture->settings.graph.denoiser == Graph::Denoiser::kernelV3) &&
-            (settings.demosaicing == Demosaicing::amaze || settings.demosaicing == Demosaicing::legacy ||
-             settings.demosaicing == Demosaicing::mergedRgb);
-        const bool needsDenoiseMap = kernelDenoise && (settings.noiseS > 0 || settings.noiseO > 0);
-        if (capture && (capture->cropped || needsDenoiseMap) && settings.demosaicing != Demosaicing::mergedRgb &&
-            (capture->settings.kernelMap.pixels.empty() || (needsDenoiseMap && !network && capture->settings.kernelDenoise.freshMap)))
-            nodes.add(node::KernelNetPrep, capture->context, capture->merged, capture->settings.kernelNet, needsDenoiseMap);
+        const bool kernelDenoise = usesKernelDenoise(settings, capture);
+        const bool needsDenoiseMap = kernelDenoise && hasPostNoise(settings);
         if (linear->bayer && needsDenoiseMap && settings.demosaicing != Demosaicing::mergedRgb)
             nodes.add(node::KernelBayerRepair);
         if (linear->bayer) nodes.add(node::Bayer2Float, *linear->bayer, linear->offset);

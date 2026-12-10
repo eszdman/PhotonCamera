@@ -33,16 +33,21 @@ public final class BurstReprocessor {
     private String cameraId;
     private Boolean hasGainMap;
     private double focalLength = Double.NaN;
-    long mergeNs;
-    String mergeStages = "", crawInputStages = "";
+    private long mergeNs;
+    private String mergeStages = "", crawInputStages = "";
 
     String describe(String timings) {
         return descriptionSettings.format(hasGainMap, frameCount, cameraId, focalLength,
                 craw ? "CRAW" : "ZIP", timings, null);
     }
 
-    String archiveReadStage() {
-        return String.format(Locale.ROOT, " readArchive=%.1f", archiveReadNs / 1e6);
+    String timingSummary(long postNs) {
+        return ProcessingDescription.timingSummary(archiveReadNs + mergeNs + postNs, archiveReadNs, mergeNs, postNs);
+    }
+
+    String timingStages() {
+        return mergeStages + String.format(Locale.ROOT, "\n ReplayWallMs= readArchive=%.1f", archiveReadNs / 1e6)
+                + crawInputStages;
     }
 
     // Called from native after merge, before writing the pre-tone-map DNG.
@@ -57,10 +62,8 @@ public final class BurstReprocessor {
         if (!gpu.isEmpty()) mergeStages += "\n VulkanMergeGpuMs=" + gpu;
         if (!alignment.isEmpty()) mergeStages += "\n HalideWorkerOverlapMs=" + alignment;
         if (mergedPath == null) return null;
-        String timings = ProcessingDescription.timingSummary(archiveReadNs + mergeNs, archiveReadNs, mergeNs, 0);
-        String description = "PhotonCamera merged burst\n\n" + describe(timings);
-        String packet = ProcessingXmp.packet(ProcessingXmp.rdfDescription(
-                mergeStages + "\n ReplayWallMs=" + archiveReadStage() + crawInputStages));
+        String description = "PhotonCamera merged burst\n\n" + describe(timingSummary(0));
+        String packet = ProcessingXmp.packet(ProcessingXmp.rdfDescription(timingStages()));
         return new byte[][]{description.getBytes(StandardCharsets.UTF_8), packet.getBytes(StandardCharsets.UTF_8)};
     }
 

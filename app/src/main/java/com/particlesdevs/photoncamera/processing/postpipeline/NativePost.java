@@ -17,7 +17,6 @@ import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Locale;
 import java.util.Map;
 
 /** Android capture metadata for one synchronous C++ post render. */
@@ -26,9 +25,7 @@ final class NativePost {
     static { System.loadLibrary("ncnnMl"); }
 
     String wallStages = "", gpuStages = "";
-    long prepareAssetsNs;
-    long rawInputNs; // Read/decode/calibrate DNG, or collect/merge/export an archive.
-    long postProcessingNs; // Common native boundary after the normalized input is ready.
+    long postProcessingNs; // Post graph setup, render and readback only.
     final int width, height, sensorMode, cfa, rotation, mapWidth, mapHeight;
     int fullWidth, fullHeight, kernelWidth, kernelHeight, hsvWidth, hsvHeight, sensorWidth, sensorHeight;
     final boolean denoise, mirror, wideAspect, hdr;
@@ -152,27 +149,18 @@ final class NativePost {
 
     private void runFile(byte[] path, BurstReprocessor archive, NativeFrame frame) throws java.io.IOException {
         PhotonCamera.awaitVulkanPipelines();
-        long start = android.os.SystemClock.elapsedRealtimeNanos();
         File watermark = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
         File lut = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
         ImageNoiseEstimator.ensureLoaded();
-        prepareAssetsNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
         renderFile(path, archive, PhotonCamera.getAppContext().getAssets(),
                 PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
                 lut == null ? null : pathBytes(lut), frame);
-        long elapsed = android.os.SystemClock.elapsedRealtimeNanos() - start;
-        long mergeNs = archive == null ? 0 : archive.mergeNs;
-        String timings = ProcessingDescription.timingSummary(elapsed, rawInputNs - mergeNs,
-                mergeNs, postProcessingNs);
-        // A single input file can contain a raster already merged from multiple RAW frames.
+        // Standalone DNG replay records only the render. Burst replay also carries its existing merge metadata.
         String description = archive == null
-                ? replayDescription.format(null, null, null, Double.NaN, "DNG", timings, null)
-                : archive.describe(timings);
-        String stages = (archive == null ? "" : archive.mergeStages)
-                + String.format(Locale.ROOT, "\n ReplayWallMs= prepareAssets=%.1f rawInput=%.1f total=%.1f",
-                        prepareAssetsNs / 1e6, rawInputNs / 1e6, elapsed / 1e6)
-                + (archive == null ? "" : archive.archiveReadStage() + archive.crawInputStages)
-                + "\n VulkanPostWallMs=" + wallStages;
+                ? replayDescription.format(null, null, null, Double.NaN, "DNG",
+                        ProcessingDescription.postProcessingTime(postProcessingNs), null)
+                : archive.describe(archive.timingSummary(postProcessingNs));
+        String stages = (archive == null ? "" : archive.timingStages()) + "\n VulkanPostWallMs=" + wallStages;
         if (!gpuStages.isEmpty()) stages += "\n VulkanPostGpuMs=" + gpuStages;
         frame.setReplayProcessing(description, stages);
     }
@@ -181,11 +169,9 @@ final class NativePost {
                                   byte[] watermark, byte[] lut, NativeFrame frame) throws java.io.IOException;
 
     void run(ByteBuffer raw, ShortBuffer kernels, NativeFrame frame) {
-        long start = android.os.SystemClock.elapsedRealtimeNanos();
         File watermark = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
         File lut = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
         if (kernels == null) ImageNoiseEstimator.ensureLoaded();
-        prepareAssetsNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
         render(raw, kernels, PhotonCamera.getAppContext().getAssets(),
                 PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
                 lut == null ? null : pathBytes(lut), frame);

@@ -244,7 +244,7 @@ public class CrawBurstReprocessorDeviceTest {
             String mergedXmp = xmp(merged);
             assertTrue(photoXmp.contains("VulkanMergeWallMs"));
             assertTrue(photoXmp.contains("VulkanPostWallMs"));
-            assertTrue(photoXmp.contains("photon:Group=\"ReplayWallMs\" photon:Stage=\"rawInput\""));
+            assertFalse(photoXmp.contains("photon:Group=\"ReplayWallMs\" photon:Stage=\"rawInput\""));
             assertTrue(mergedXmp.contains("VulkanMergeWallMs"));
             assertFalse("Merged RAW has not been through the post pipeline", mergedXmp.contains("VulkanPostWallMs"));
             assertArchiveReadTiming(photoXmp);

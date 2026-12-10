@@ -175,21 +175,12 @@ static void render(
     JNIEnv *env, jobject self, jobject raw, jobject kernels, jobject assets, jbyteArray watermark, jbyteArray lut, jobject output,
     jbyteArray dng = nullptr, jobject archive = nullptr) {
     try {
-        using PostClock = photon::CaptureTimings::Clock;
-        auto elapsedNs = [](PostClock::time_point start) {
-            return std::chrono::duration_cast<std::chrono::nanoseconds>(PostClock::now() - start).count();
-        };
         Shot shot{env, self, env->GetObjectClass(self)};
-        auto saveDuration = [&](const char* field, jlong ns) {
-            env->SetLongField(self, shot.field(field, "J"), ns);
-            check(env);
-        };
         Size size{shot.integer("width"), shot.integer("height")};
         jlong bytes = 0;
         const uint16_t* input = nullptr;
         auto p = captureSettings(shot, false);
         DngInput decoded;
-        auto inputStart = PostClock::now();
         if (archive) {
             auto cache = stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
             decoded = mergeArchive(env, archive, assets, cache, p, shot.number("dngNoiseMultiplier"));
@@ -216,14 +207,6 @@ static void render(
             if (!input || (!p.mergedRgb && bytes != pixels * 2))
                 throw std::invalid_argument("Invalid FP16 capture buffer");
         }
-        if (dng || archive) saveDuration("rawInputNs", elapsedNs(inputStart));
-
-        // Capture and replay share this boundary: the normalized input is ready, and
-        // we time Vulkan setup, the render graph, and readback. File I/O is separate.
-        auto postStart = PostClock::now();
-        photon::CaptureTimings wall, gpu;
-        p.timings = &wall;
-        p.gpuTimings = &gpu;
         if (kernels) {
             p.kernelMap.size = {shot.integer("kernelWidth"), shot.integer("kernelHeight")};
             const auto texels = int64_t(p.kernelMap.size.x) * p.kernelMap.size.y;
@@ -250,13 +233,14 @@ static void render(
         const auto cache =
             stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
         using photon::gpu::ComputeContext;
-        wall.mark("metadataAndAssets");
         auto ctx = std::make_unique<ComputeContext>(cache, ComputeContext::QueuePriority::background);
-        wall.mark("createContext");
+        photon::CaptureTimings wall, gpu;
+        p.timings = &wall;
+        p.gpuTimings = &gpu;
         SdrImage gain{};
         auto readback = renderPostReadback(*ctx, size, input, bytes / 2, p, shot.flag("hdr") ? &gain : nullptr, gainScale);
-        wall.mark("rendererTeardown");
-        saveDuration("postProcessingNs", elapsedNs(postStart));
+        env->SetLongField(self, shot.field("postProcessingNs", "J"), wall.total().count());
+        check(env);
         auto saveTiming = [&](const char* field, const photon::CaptureTimings& timing) {
             auto id = shot.field(field, "Ljava/lang/String;");
             auto value = env->NewStringUTF(timing.summary().c_str());

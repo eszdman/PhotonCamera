@@ -58,7 +58,6 @@ public class StackedDngTimingTest {
         parameters.mergeTimeNs = 250_000_000;
         parameters.postProcessingTimeNs = 85_000_000;
         parameters.mergeStages = " javaSetup=1.5\n VulkanMergeGpuMs= upload=2.0\n HalideWorkerOverlapMs= matchFrames=3.0";
-        parameters.postPhases = "render=85.0";
         parameters.postStages = "A&B=20.0";
         parameters.postGpuStages = "A&B=18.5";
         ParseExif.ExifData data = new ParseExif.ExifData();
@@ -76,8 +75,8 @@ public class StackedDngTimingTest {
         NodeList stages = factory.newDocumentBuilder().parse(new InputSource(new StringReader(
                 ProcessingXmp.packet(data.timingRdf)))).getElementsByTagNameNS(
                 "http://www.w3.org/1999/02/22-rdf-syntax-ns#", "li");
-        assertEquals(6, stages.getLength());
-        Element gpu = (Element) stages.item(5);
+        assertEquals(5, stages.getLength());
+        Element gpu = (Element) stages.item(4);
         String namespace = gpu.lookupNamespaceURI("photon");
         assertEquals("VulkanPostGpuMs", gpu.getAttributeNS(namespace, "Group"));
         assertEquals("A&B", gpu.getAttributeNS(namespace, "Stage"));

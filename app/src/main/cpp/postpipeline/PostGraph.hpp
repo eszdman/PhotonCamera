@@ -14,8 +14,6 @@ struct LinearStages {
 };
 struct CaptureStages {
     const PostPipelineSettings& settings;
-    gpu::ComputeContext& context;
-    const uint16_t* merged;
     Size work;
     bool cropped;
     SdrImage* hdrGainMap;
@@ -34,6 +32,11 @@ using PostNode = gpu::KomputeNode<PostState>;
 namespace node {
 #include "PostNodeCatalog.inc"
 }
+
+RgbaImage preparePostKernelMap(gpu::ComputeContext&, Size, const uint16_t*, const LinearSettings&,
+                               const CaptureStages&);
+RgbaImage inferFreshKernelMap(gpu::ComputeContext&, Size, const uint16_t*, const LinearSettings&,
+                              float multiplier, bool usePostNoise);
 
 PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* capture,
                                const DisplayStages* display);
