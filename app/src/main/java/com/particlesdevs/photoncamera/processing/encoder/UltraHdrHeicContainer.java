@@ -1,5 +1,7 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
+import com.particlesdevs.photoncamera.processing.ProcessingXmp;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -56,6 +58,8 @@ public final class UltraHdrHeicContainer {
         public float hdrCapacityMax;
         /** Raw {@code Exif\0\0 + TIFF} payload, may be null. */
         public byte[] exifPayload;
+        /** Timing {@code rdf:Description} fragment, may be null or empty. */
+        public String timingRdf;
     }
 
     public static byte[] merge(Inputs in) {
@@ -178,8 +182,8 @@ public final class UltraHdrHeicContainer {
             }
         }
 
-        byte[] xmpPrimary = buildPrimaryXmp(xmpGainPayloadLength(in));
         byte[] xmpGain = buildGainMapXmp(in.gainMapMin, in.gainMapMax, in.hdrCapacityMax);
+        byte[] xmpPrimary = buildPrimaryXmp(xmpGain.length, in.timingRdf);
 
         // mdat layout: kept base payloads, then fresh payloads with Exif
         // first (mirrors OEM metadata-early layout; every structure below
@@ -487,11 +491,7 @@ public final class UltraHdrHeicContainer {
     /**
      * Adds an Exif item (when a payload exists) to a single-image HEIC plus an
      * 8-bit {@code pixi} and a full-range BT.709 SDR {@code colr} on the
-     * primary item, and returns the rebuilt file. The container is
-     * reconstructed from the kept item set (primary + {@code dimg} grid tiles)
-     * with the Exif item appended to a fresh {@code mdat}; every kept item's
-     * bytes are copied verbatim. Top-level boxes are located by range scan, so
-     * the large {@code mdat} is never copied twice.
+     * primary item, and returns the rebuilt file.
      *
      * @param heic        complete HEIC file bytes
      * @param exifPayload raw {@code Exif\0\0 + TIFF} payload, may be null
@@ -501,10 +501,18 @@ public final class UltraHdrHeicContainer {
     }
 
     static List<byte[]> withExifParts(byte[] heic, byte[] exifPayload) {
+        return withMetadataParts(heic, exifPayload, null);
+    }
+
+    /** Rebuilds an SDR HEIC, preserving its primary and grid payloads verbatim. */
+    static List<byte[]> withMetadataParts(byte[] heic, byte[] exifPayload, String timingRdf) {
         if (heic == null) {
             throw new IllegalArgumentException("Null HEIC");
         }
         byte[] exifItem = ExifBlob.heifExifItemBody(exifPayload);
+        // HEIF XMP items contain raw UTF-8 XML, not the JPEG APP1 wrapper.
+        byte[] xmpItem = timingRdf == null || timingRdf.isEmpty() ? null
+                : ProcessingXmp.packet(timingRdf).getBytes(StandardCharsets.UTF_8);
         long[] ftypRange = IsoBmff.boxDataRange(heic, "ftyp");
         long[] metaRange = IsoBmff.boxDataRange(heic, "meta");
         if (ftypRange == null || metaRange == null
@@ -524,9 +532,11 @@ public final class UltraHdrHeicContainer {
         java.util.Map<Integer, byte[]> kept = sliceKeptPayloads(heic, m, keep, "base");
         List<Integer> order = new ArrayList<>(keep);
         java.util.Collections.sort(order);
-        int exifId = exifItem != null ? m.maxItemId + 1 : -1;
-        if (exifId > 0xFFFF) {
-            throw new IllegalArgumentException("Exif item id too large: " + exifId);
+        int nextId = m.maxItemId + 1;
+        int exifId = exifItem != null ? nextId++ : -1;
+        int xmpId = xmpItem != null ? nextId : -1;
+        if (exifId > 0xFFFF || xmpId > 0xFFFF) {
+            throw new IllegalArgumentException("Metadata item id too large: " + Math.max(exifId, xmpId));
         }
 
         List<byte[]> mdatParts = new ArrayList<>();
@@ -535,6 +545,9 @@ public final class UltraHdrHeicContainer {
         }
         if (exifItem != null) {
             mdatParts.add(exifItem);
+        }
+        if (xmpItem != null) {
+            mdatParts.add(xmpItem);
         }
 
         List<byte[]> keptInfe = new ArrayList<>();
@@ -545,16 +558,22 @@ public final class UltraHdrHeicContainer {
             }
             keptInfe.add(infe);
         }
+        List<byte[]> metadataInfe = new ArrayList<>();
         if (exifItem != null) {
-            keptInfe.add(buildInfeV2(exifId, "Exif", "", null));
+            metadataInfe.add(buildInfeV2(exifId, "Exif", "", null));
         }
-        byte[] newIinf = buildIinf(m.iinfPayload, keptInfe,
-                java.util.Collections.<byte[]>emptyList());
+        if (xmpItem != null) {
+            metadataInfe.add(buildInfeV2(xmpId, "mime", "", XMP_MIME));
+        }
+        byte[] newIinf = buildIinf(m.iinfPayload, keptInfe, metadataInfe);
 
         int outRefVersion = m.irefVersion;
         List<byte[]> extraRefs = new ArrayList<>();
         if (exifItem != null) {
             extraRefs.add(buildSingleRef("cdsc", exifId, new int[]{primaryId}, outRefVersion));
+        }
+        if (xmpItem != null) {
+            extraRefs.add(buildSingleRef("cdsc", xmpId, new int[]{primaryId}, outRefVersion));
         }
         // Only build iref when something must be referenced: a pixi-only
         // rebuild of a reference-less single item stays reference-less.
@@ -584,7 +603,7 @@ public final class UltraHdrHeicContainer {
 
         // Placeholder iloc (same body size) to measure the meta box, then the
         // real iloc with absolute offsets relative to the new mdat start.
-        int extentCount = order.size() + (exifItem != null ? 1 : 0);
+        int extentCount = order.size() + metadataInfe.size();
         List<Extent> zero = new ArrayList<>();
         for (int i = 0; i < extentCount; i++) {
             zero.add(new Extent(0, 0, 0));
@@ -604,6 +623,9 @@ public final class UltraHdrHeicContainer {
         if (exifItem != null) {
             extents.add(new Extent(exifId, cursor, exifItem.length));
             cursor += exifItem.length;
+        }
+        if (xmpItem != null) {
+            extents.add(new Extent(xmpId, cursor, xmpItem.length));
         }
         byte[] ilocBox = IsoBmff.buildBox("iloc",
                 IsoBmff.fullBoxPayload(0, 0, buildIlocBody(extents)));
@@ -1714,6 +1736,10 @@ public final class UltraHdrHeicContainer {
     // ------------------------------------------------------------------
 
     static byte[] buildPrimaryXmp(int gainMapLen) {
+        return buildPrimaryXmp(gainMapLen, null);
+    }
+
+    private static byte[] buildPrimaryXmp(int gainMapLen, String timingRdf) {
         String xml = "<?xpacket begin=\"\uFEFF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
                 + "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"PhotonCamera\">\n"
                 + " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
@@ -1734,6 +1760,7 @@ public final class UltraHdrHeicContainer {
                 + "    </rdf:Seq>\n"
                 + "   </Container:Directory>\n"
                 + "  </rdf:Description>\n"
+                + (timingRdf == null ? "" : timingRdf)
                 + " </rdf:RDF>\n"
                 + "</x:xmpmeta>\n"
                 + "<?xpacket end=\"w\"?>\n";
@@ -1771,10 +1798,6 @@ public final class UltraHdrHeicContainer {
     // ------------------------------------------------------------------
     // internals
     // ------------------------------------------------------------------
-
-    private static int xmpGainPayloadLength(Inputs in) {
-        return buildGainMapXmp(in.gainMapMin, in.gainMapMax, in.hdrCapacityMax).length;
-    }
 
     private static List<byte[]> listOf(byte[]... parts) {
         List<byte[]> out = new ArrayList<>();

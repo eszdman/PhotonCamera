@@ -6,10 +6,39 @@ import java.io.File;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.SimpleDateFormat;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.Date;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class ImagePath {
+    private static final Pattern BURST_NAME = Pattern.compile(
+            "(IMG_[0-9]{8}_[0-9]{6})_burst(?:_[0-9]+)?\\.(?:dng|craw|zip)", Pattern.CASE_INSENSITIVE);
+    private static final DateTimeFormatter CAPTURE_STEM = DateTimeFormatter
+            .ofPattern("'IMG_'uuuuMMdd_HHmmss", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
+    private static final DateTimeFormatter EXIF_DATE = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss", Locale.ROOT);
+
+    /** Original capture's stem for an app-named burst archive or merged DNG. */
+    public static String burstCaptureStem(String name) {
+        if (name == null) return null;
+        Matcher match = BURST_NAME.matcher(name);
+        return match.matches() ? match.group(1).toUpperCase(Locale.ROOT) : null;
+    }
+
+    /** Decode the local capture time recorded in an app-generated image stem. */
+    public static String captureDateTime(String stem) {
+        if (stem == null) return null;
+        try {
+            return LocalDateTime.parse(stem, CAPTURE_STEM).format(EXIF_DATE);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
     public static String generateNewFileName(String prefix) {
         return prefix + "_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
     }

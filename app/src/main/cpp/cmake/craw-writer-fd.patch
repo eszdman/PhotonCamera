@@ -1,0 +1,48 @@
+--- a/include/craw/Writer.h
++++ b/include/craw/Writer.h
+@@ -27,6 +27,8 @@
+ public:
+     // `metaJson` is the META chunk (SPEC.md section 2). Throws std::runtime_error.
+     Writer(const std::string& path, std::string_view metaJson, unsigned threads = 1);
++    // PhotonCamera: duplicates a SAF fd; caller retains ownership.
++    Writer(int fd, std::string_view metaJson, unsigned threads = 1);
+     ~Writer();
+     Writer(const Writer&) = delete;
+     Writer& operator=(const Writer&) = delete;
+@@ -49,6 +51,7 @@
+     uint64_t frameCount() const { return frames_; }
+ 
+ private:
++    void initialize(std::string_view metaJson);
+     struct IndexEntry { char fourcc[4]; uint64_t offset; int64_t ts; };
+     struct Part { const void* data; size_t size; };
+     void putChunk(const char* fourcc, int64_t ts, const std::vector<uint8_t>& payload);
+--- a/src/Writer.cpp
++++ b/src/Writer.cpp
+@@ -4,6 +4,7 @@
+ #include "Crc32c.h"
+ 
+ #include <cstring>
++#include <unistd.h>
+ #include <stdexcept>
+ 
+ namespace craw {
+@@ -31,6 +32,18 @@
+     : threads_(threads) {
+     f_ = std::fopen(path.c_str(), "wb");
+     if (!f_) throw std::runtime_error("craw::Writer: cannot open " + path);
++    try { initialize(metaJson); } catch (...) { std::fclose(f_); f_ = nullptr; throw; }
++}
++
++Writer::Writer(int fd, std::string_view metaJson, unsigned threads) : threads_(threads) {
++    int owned = dup(fd);
++    if (owned < 0) throw std::runtime_error("craw::Writer: dup failed");
++    f_ = fdopen(owned, "wb");
++    if (!f_) { ::close(owned); throw std::runtime_error("craw::Writer: fdopen failed"); }
++    try { initialize(metaJson); } catch (...) { std::fclose(f_); f_ = nullptr; throw; }
++}
++
++void Writer::initialize(std::string_view metaJson) {
+     std::vector<uint8_t> head{'C', 'R', 'A', 'W'};
+     put<uint16_t>(head, 0);
+     put<uint16_t>(head, 2);

@@ -1,7 +1,7 @@
 #include "KernelSupportOwner.hpp"
 #include "halfConvert.h"
 #include "NativeFrame.hpp"
-#include "DngInput.hpp"
+#include "ArchiveInput.hpp"
 #include "postpipeline/PostPipeline.hpp"
 #include <algorithm>
 #include <android/asset_manager_jni.h>
@@ -173,16 +173,30 @@ SdrImage readTexture(JNIEnv* env, jobject assets, jbyteArray filename) {
 
 static void render(
     JNIEnv *env, jobject self, jobject raw, jobject kernels, jobject assets, jbyteArray watermark, jbyteArray lut, jobject output,
-    jbyteArray dng = nullptr) {
+    jbyteArray dng = nullptr, jobject archive = nullptr) {
     try {
-        photon::CaptureTimings wall, gpu;
+        using PostClock = photon::CaptureTimings::Clock;
+        auto elapsedNs = [](PostClock::time_point start) {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(PostClock::now() - start).count();
+        };
         Shot shot{env, self, env->GetObjectClass(self)};
+        auto saveDuration = [&](const char* field, jlong ns) {
+            env->SetLongField(self, shot.field(field, "J"), ns);
+            check(env);
+        };
         Size size{shot.integer("width"), shot.integer("height")};
         jlong bytes = 0;
         const uint16_t* input = nullptr;
         auto p = captureSettings(shot, false);
         DngInput decoded;
-        if (dng) {
+        auto inputStart = PostClock::now();
+        if (archive) {
+            auto cache = stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
+            decoded = mergeArchive(env, archive, assets, cache, p, shot.number("dngNoiseMultiplier"));
+            size = decoded.size;
+            input = decoded.pixels.data();
+            bytes = decoded.pixels.size() * 2;
+        } else if (dng) {
             std::string path(env->GetArrayLength(dng), '\0');
             env->GetByteArrayRegion(dng, 0, path.size(), reinterpret_cast<jbyte*>(path.data()));
             check(env);
@@ -202,6 +216,12 @@ static void render(
             if (!input || (!p.mergedRgb && bytes != pixels * 2))
                 throw std::invalid_argument("Invalid FP16 capture buffer");
         }
+        if (dng || archive) saveDuration("rawInputNs", elapsedNs(inputStart));
+
+        // Capture and replay share this boundary: the normalized input is ready, and
+        // we time Vulkan setup, the render graph, and readback. File I/O is separate.
+        auto postStart = PostClock::now();
+        photon::CaptureTimings wall, gpu;
         p.timings = &wall;
         p.gpuTimings = &gpu;
         if (kernels) {
@@ -236,6 +256,7 @@ static void render(
         SdrImage gain{};
         auto readback = renderPostReadback(*ctx, size, input, bytes / 2, p, shot.flag("hdr") ? &gain : nullptr, gainScale);
         wall.mark("rendererTeardown");
+        saveDuration("postProcessingNs", elapsedNs(postStart));
         auto saveTiming = [&](const char* field, const photon::CaptureTimings& timing) {
             auto id = shot.field(field, "Ljava/lang/String;");
             auto value = env->NewStringUTF(timing.summary().c_str());
@@ -257,10 +278,10 @@ static void render(
         frame.release();
     } catch (const std::exception &e) {
         if (!env->ExceptionCheck())
-            env->ThrowNew(env->FindClass(dng ? "java/io/IOException" : "java/lang/IllegalStateException"), e.what());
+            env->ThrowNew(env->FindClass((dng || archive) ? "java/io/IOException" : "java/lang/IllegalStateException"), e.what());
     } catch (...) {
         if (!env->ExceptionCheck())
-            env->ThrowNew(env->FindClass(dng ? "java/io/IOException" : "java/lang/IllegalStateException"), "Unknown native postprocessing failure");
+            env->ThrowNew(env->FindClass((dng || archive) ? "java/io/IOException" : "java/lang/IllegalStateException"), "Unknown native postprocessing failure");
     }
 }
 
@@ -272,12 +293,12 @@ Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_render(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_renderDng(
-    JNIEnv* env, jobject self, jbyteArray path, jobject assets,
+Java_com_particlesdevs_photoncamera_processing_postpipeline_NativePost_renderFile(
+    JNIEnv* env, jobject self, jbyteArray path, jobject archive, jobject assets,
     jbyteArray watermark, jbyteArray lut, jobject output) {
-    if (!path) {
-        env->ThrowNew(env->FindClass("java/io/IOException"), "Missing DNG path");
+    if (!path && !archive) {
+        env->ThrowNew(env->FindClass("java/io/IOException"), "Missing RAW input");
         return;
     }
-    render(env, self, nullptr, nullptr, assets, watermark, lut, output, path);
+    render(env, self, nullptr, nullptr, assets, watermark, lut, output, path, archive);
 }

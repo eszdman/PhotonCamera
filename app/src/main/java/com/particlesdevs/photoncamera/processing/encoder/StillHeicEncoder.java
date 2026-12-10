@@ -66,17 +66,22 @@ public final class StillHeicEncoder {
 
     private StillHeicEncoder() {}
 
+    public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
+            byte[] exifPayload, boolean attachExif) throws Exception {
+        encodeToFile(dest, sdr, width, height, exifPayload, attachExif, null);
+    }
+
     /**
      * Encodes one full-size 8-bit HEIC item.
      *
-     * @param sdr         borrowed native RGBA8 pixels
-     * @param exifPayload raw {@code Exif\0\0 + TIFF} payload for the injected
-     *                   Exif item, or null (pixi/colr are still written)
-     * @param attachExif true for SDR items; false when a merge adds the Exif
+     * @param sdr            borrowed native RGBA8 pixels
+     * @param exifPayload    raw {@code Exif\0\0 + TIFF} payload, or null
+     * @param attachMetadata true for SDR output; false when a merge adds metadata
+     * @param timingRdf      XMP timing {@code rdf:Description}, or null/empty
      * @throws UnsupportedOperationException when no candidate could encode
      */
     public static void encodeToFile(Path dest, ByteBuffer sdr, int width, int height,
-            byte[] exifPayload, boolean attachExif) throws Exception {
+            byte[] exifPayload, boolean attachMetadata, String timingRdf) throws Exception {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             throw new UnsupportedOperationException("HEIC encode needs API 28+");
         }
@@ -101,8 +106,7 @@ public final class StillHeicEncoder {
             }
             boolean muxed = false;
             try {
-                encode8Bit(dest, sdr, width, height, candidate, exifPayload,
-                        attachExif);
+                encode8Bit(dest, sdr, width, height, candidate);
                 muxed = true;
                 // Structural acceptance: the muxed container must declare the
                 // full image as its primary.
@@ -111,9 +115,6 @@ public final class StillHeicEncoder {
                     throw new IllegalStateException("Encoded HEIC dimensions "
                             + size[0] + "x" + size[1] + " != " + width + "x" + height);
                 }
-                Log.d(TAG, "HEIC written via " + candidate + " (" + width + "x"
-                        + height + ", 8-bit)");
-                return;
             } catch (Throwable e) {
                 last = e;
                 if (muxed) {
@@ -126,7 +127,14 @@ public final class StillHeicEncoder {
                 Log.e(TAG, "HEIC candidate failed (" + candidate + "): "
                         + (DEBUG_STACKS ? describeVerbose(e) : describe(e)));
                 deleteQuietly(dest);
+                continue;
             }
+            if (attachMetadata) {
+                injectMetadata(dest, exifPayload, timingRdf, width, height);
+            }
+            Log.d(TAG, "HEIC written via " + candidate + " (" + width + "x"
+                    + height + ", 8-bit)");
+            return;
         }
         throw new UnsupportedOperationException(
                 "All HEIC candidates failed for " + width + "x" + height, last);
@@ -137,11 +145,10 @@ public final class StillHeicEncoder {
      * mode, because OEM encoders differ in which parts they reject.
      */
     private static void encode8Bit(Path dest, ByteBuffer pixels, int width, int height,
-            HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif)
-            throws Exception {
+            HeicSupport.HeicCandidate c) throws Exception {
         Exception firstFailure = null;
         try {
-            encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
+            encodeAttempt(dest, pixels, width, height, c,
                     KEYS_EXTENDED, true);
             return;
         } catch (Throwable e) {
@@ -150,7 +157,7 @@ public final class StillHeicEncoder {
             deleteQuietly(dest);
         }
         try {
-            encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
+            encodeAttempt(dest, pixels, width, height, c,
                     KEYS_MINIMAL, true);
             return;
         } catch (Throwable e) {
@@ -158,7 +165,7 @@ public final class StillHeicEncoder {
             deleteQuietly(dest);
         }
         try {
-            encodeAttempt(dest, pixels, width, height, c, exifPayload, attachExif,
+            encodeAttempt(dest, pixels, width, height, c,
                     KEYS_MINIMAL, false);
         } catch (Throwable e) {
             if (permanentFailure(firstFailure) || permanentFailure(e)) {
@@ -215,11 +222,9 @@ public final class StillHeicEncoder {
     }
 
     private static void encodeAttempt(Path dest, ByteBuffer pixels, int width, int height,
-            HeicSupport.HeicCandidate c, byte[] exifPayload, boolean attachExif,
-            int keys, boolean allowCq) throws Exception {
+            HeicSupport.HeicCandidate c, int keys, boolean allowCq) throws Exception {
         if (c.colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) {
-            encodeSurfaceAttempt(dest, pixels, width, height, c,
-                    exifPayload, attachExif, keys, allowCq);
+            encodeSurfaceAttempt(dest, pixels, width, height, c, keys, allowCq);
             return;
         }
 
@@ -272,9 +277,6 @@ public final class StillHeicEncoder {
             requireTrack(state);
             muxer.stop();
             muxerStopped = true;
-            if (attachExif) {
-                injectMetadata(dest, exifPayload, width, height);
-            }
             finished = true;
             Log.d(TAG, "Muxed 1 frame(s): " + (Files.size(dest) / 1024) + " KB");
         } finally {
@@ -371,8 +373,7 @@ public final class StillHeicEncoder {
      * accepted input for some hardware encoders.
      */
     private static void encodeSurfaceAttempt(Path dest, ByteBuffer pixels,
-            int width, int height, HeicSupport.HeicCandidate c,
-            byte[] exifPayload, boolean attachExif, int keys, boolean allowCq)
+            int width, int height, HeicSupport.HeicCandidate c, int keys, boolean allowCq)
             throws Exception {
         MediaCodec codec = null;
         MediaMuxer muxer = null;
@@ -418,9 +419,6 @@ public final class StillHeicEncoder {
             requireTrack(state);
             muxer.stop();
             muxerStopped = true;
-            if (attachExif) {
-                injectMetadata(dest, exifPayload, width, height);
-            }
             finished = true;
             Log.d(TAG, "Muxed 1 frame(s): " + (Files.size(dest) / 1024) + " KB");
         } finally {
@@ -580,18 +578,19 @@ public final class StillHeicEncoder {
     }
 
     /**
-     * Adds the Exif item (when a payload exists) plus an 8-bit {@code pixi} and
+     * Adds the optional Exif and timing XMP items plus an 8-bit {@code pixi} and
      * a full-range BT.709 SDR {@code colr} to the primary item. A failure
      * (unparseable container, structural mismatch) logs and leaves the file
      * without the metadata rather than losing the image.
      */
-    private static void injectMetadata(Path dest, byte[] exifPayload,
+    private static void injectMetadata(Path dest, byte[] exifPayload, String timingRdf,
             int width, int height) {
         Path tagged = null;
         try {
-            tagged = Files.createTempFile(dest.toAbsolutePath().getParent(), ".heic-exif-", ".heic");
+            tagged = Files.createTempFile(dest.toAbsolutePath().getParent(), ".heic-meta-", ".heic");
             byte[] muxed = Files.readAllBytes(dest);
-            NativeFrame.writeHeic(tagged, UltraHdrHeicContainer.withExifParts(muxed, exifPayload));
+            NativeFrame.writeHeic(tagged,
+                    UltraHdrHeicContainer.withMetadataParts(muxed, exifPayload, timingRdf));
             int[] size = UltraHdrHeicContainer.primarySize(tagged);
             if (size[0] != width || size[1] != height) {
                 throw new IllegalStateException("Metadata-injected HEIC dimensions "

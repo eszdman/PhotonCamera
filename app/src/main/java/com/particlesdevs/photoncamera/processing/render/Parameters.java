@@ -1,6 +1,5 @@
 package com.particlesdevs.photoncamera.processing.render;
 
-import android.annotation.SuppressLint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
@@ -23,6 +22,7 @@ import android.util.SizeF;
 import androidx.annotation.NonNull;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.ProcessingDescription;
 import com.particlesdevs.photoncamera.processing.parameters.ExposureIndex;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
@@ -32,7 +32,6 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.util.Arrays;
 import java.util.Scanner;
-import java.util.concurrent.TimeUnit;
 
 
 public class Parameters {
@@ -732,11 +731,8 @@ public class Parameters {
     }
 
     private String processingTimeSummary() {
-        long mergeMs = TimeUnit.NANOSECONDS.toMillis(mergeTimeNs);
-        long postMs = TimeUnit.NANOSECONDS.toMillis(postProcessingTimeNs);
-        return "TotalProcessingTime=" + (mergeMs + postMs) + "ms"
-                + "\n MergeTime=" + mergeMs + "ms"
-                + "\n PostProcessingTime=" + postMs + "ms";
+        return ProcessingDescription.timingSummary(mergeTimeNs + postProcessingTimeNs,
+                null, mergeTimeNs, postProcessingTimeNs);
     }
 
     public String processingStageDescription() {
@@ -760,32 +756,16 @@ public class Parameters {
         return describe(processingTimeDescription());
     }
 
-    private String describe(String timings) {
-        return "parameters:\n" +
-                "\n hasGainMap=" + hasGainMap +
-                "\n FrameCount=" + FrameNumberSelector.frameCount +
-                "\n CameraID=" + cameraID +
-                "\n DenoiseOn=" + PhotonCamera.getSettings().hdrxNR +
-                "\n Sharp=" + FltFormat(PreferenceKeys.getSharpnessValue()) +
-                "\n Sat=" + FltFormat(PreferenceKeys.getSaturationValue()) +
-                "\n Contrast=" + FltFormat(PreferenceKeys.getContrastValue()) +
-                "\n ExpoCorrect=" + FltFormat(PhotonCamera.getSettings().exposureCompensation) +
-                "\n Denoise=" + FltFormat(PreferenceKeys.getFloat(PreferenceKeys.Key.KEY_NOISESTR_SEEKBAR)) +
-                "\n Noise Merging=" + FltFormat(PhotonCamera.getSettings().mergeStrength) +
-                "\n Shadows=" + FltFormat(PhotonCamera.getSettings().shadows) +
-                "\n Compressor=" + FltFormat(PhotonCamera.getSettings().compressor) +
-                "\n Color=" + PhotonCamera.getSettings().colorMethod +
-                "\n PreviewFormat=" + PhotonCamera.getSettings().previewFormat +
-                "\n FocalL=" + FltFormat(focalLength) +
-                "\n " + timings +
-                (PhotonCamera.DEBUG
-                        ? "\n PeakMemory=" + peakMemoryMB + "MB"
-                        : "") +
-                "\n Version=" + PhotonCamera.getVersion();
+    public String burstInputDescription(int frameCount) {
+        return "PhotonCamera burst inputs (unmerged)\n\n" + describe(frameCount, "");
     }
 
-    @SuppressLint("DefaultLocale")
-    private String FltFormat(Object in) {
-        return String.format("%.2f", Float.parseFloat(in.toString()));
+    private String describe(String timings) {
+        return describe(FrameNumberSelector.frameCount, timings);
+    }
+
+    private String describe(int frameCount, String timings) {
+        return ProcessingDescription.forCapture().format(hasGainMap, frameCount, cameraID, focalLength,
+                null, timings, PhotonCamera.DEBUG ? peakMemoryMB : null);
     }
 }

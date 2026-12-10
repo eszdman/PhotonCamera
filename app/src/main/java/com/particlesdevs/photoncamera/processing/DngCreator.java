@@ -3,6 +3,7 @@ package com.particlesdevs.photoncamera.processing;
 import android.media.Image;
 import android.os.Build;
 
+import com.particlesdevs.photoncamera.api.ExifLensValues;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 
 import java.io.OutputStream;
@@ -250,6 +251,10 @@ public class DngCreator {
         setDescription(nativePtr, desc);
     }
 
+    public void setXmpPacket(String packet) {
+        setXmp(nativePtr, packet == null ? null : packet.getBytes(StandardCharsets.UTF_8));
+    }
+
     /**
      * Set the unique camera model name
      * @param software Camera software string
@@ -279,7 +284,7 @@ public class DngCreator {
      * @param aperture Aperture f-number (e.g., 1.8, 2.8, 5.6, etc.)
      */
     public void setAperture(double aperture) {
-        setAperture(nativePtr, aperture);
+        setAperture(nativePtr, ExifLensValues.forTinyDng(aperture));
     }
 
     /**
@@ -287,7 +292,7 @@ public class DngCreator {
      * @param focalLength Focal length in millimeters (e.g., 24.0, 50.0, 85.0, etc.)
      */
     public void setFocalLength(double focalLength) {
-        setFocalLength(nativePtr, focalLength);
+        setFocalLength(nativePtr, ExifLensValues.forTinyDng(focalLength));
     }
 
     /**
@@ -483,8 +488,7 @@ public class DngCreator {
         }
         setDescription(parameters.descriptionWithTimingTotals());
         String timingRdf = ProcessingXmp.rdfDescription(parameters.processingStageDescription());
-        setXmp(nativePtr, timingRdf.isEmpty() ? null
-                : ProcessingXmp.packet(timingRdf).getBytes(StandardCharsets.UTF_8));
+        setXmpPacket(timingRdf.isEmpty() ? null : ProcessingXmp.packet(timingRdf));
         setSoftware("PhotonCamera v" + BuildConfig.VERSION_NAME+BuildConfig.VERSION_CODE);
         
         // Set current date and time

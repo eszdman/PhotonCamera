@@ -24,9 +24,26 @@ public final class CrawWriter implements RawContainerWriter {
         try (ParcelFileDescriptor file = fd >= 0 ? ParcelFileDescriptor.adoptFd(fd)
                 : ParcelFileDescriptor.open(new File(path), ParcelFileDescriptor.MODE_CREATE
                     | ParcelFileDescriptor.MODE_TRUNCATE | ParcelFileDescriptor.MODE_WRITE_ONLY)) {
-            return new CrawWriter(nativeCreate(file.getFd(), metadata), channels, sampleRate);
+            return open(file, metadata, channels, sampleRate);
         }
     }
+
+    /** Duplicates the descriptor; its lifetime remains the caller's responsibility. */
+    public static CrawWriter open(ParcelFileDescriptor file, String metadata, int channels,
+                                  int sampleRate) throws IOException {
+        return new CrawWriter(nativeCreate(file.getFd(), metadata), channels, sampleRate);
+    }
+
+    /** Direct, tightly packed sensor-domain input, as supplied by the still merge. */
+    public void writeRaw16Frame(ByteBuffer raw, int width, int height, int cfa,
+                                long timestampNs, String metadata) throws IOException {
+        ByteBuffer plane = raw.duplicate();
+        plane.rewind(); // Preserve the borrowed buffer's position and honor its limit in JNI.
+        nativeWriteRaw16Frame(requireOpen(), plane.slice(), width, height, cfa, timestampNs, metadata);
+    }
+
+    private static native void nativeWriteRaw16Frame(long handle, ByteBuffer raw, int width,
+            int height, int cfa, long timestampNs, String metadata) throws IOException;
 
     public static int encode(ByteBuffer plane, int width, int height, int stride, boolean raw10,
             int cropTop, int cropHeight, boolean bin, int cfa, int codec, ByteBuffer output)

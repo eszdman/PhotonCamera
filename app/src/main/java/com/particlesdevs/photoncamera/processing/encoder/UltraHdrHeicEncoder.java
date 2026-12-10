@@ -29,7 +29,7 @@ public final class UltraHdrHeicEncoder {
         File gainTmp = null;
         try {
             gainTmp = File.createTempFile("uhdr_heic_gain_", ".heic");
-            // Base: Exif is injected by the merge.
+            // Base: Exif and XMP are injected by the merge.
             StillHeicEncoder.encodeToFile(baseTmp.toPath(), sdr,
                     width, height, null, false);
 
@@ -53,6 +53,7 @@ public final class UltraHdrHeicEncoder {
             in.gainMapMax = max;
             in.hdrCapacityMax = max;
             in.exifPayload = ExifBlob.fromExifData(exif);
+            in.timingRdf = exif == null ? null : exif.timingRdf;
             if (in.exifPayload != null) {
                 Log.d(TAG, "HEIC EXIF blob: " + in.exifPayload.length + " bytes"
                         + (ExifBlob.hasTiffPayload(in.exifPayload) ? " (TIFF ok)" : " (TIFF BAD)"));

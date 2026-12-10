@@ -9,7 +9,6 @@ import android.provider.OpenableColumns;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
-import androidx.databinding.DataBindingUtil;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.navigation.NavController;
@@ -17,7 +16,6 @@ import androidx.navigation.fragment.NavHostFragment;
 
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.base.BaseActivity;
-import com.particlesdevs.photoncamera.databinding.ActivityGalleryBinding;
 import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
 import com.particlesdevs.photoncamera.gallery.files.ImageFile;
 import com.particlesdevs.photoncamera.gallery.helper.Constants;
@@ -34,8 +32,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class GalleryActivity extends BaseActivity {
-    private ActivityGalleryBinding activityGalleryBinding;
     private GalleryViewModel viewModel;
+    private boolean libraryVisible;
 
     private boolean externalUsage = false;
 
@@ -69,7 +67,8 @@ public class GalleryActivity extends BaseActivity {
         boolean openExternalImage = (Intent.ACTION_VIEW.equals(action) || Constants.ACTION_REVIEW.equals(action))
                 && intent.getData() != null;
         if (!openExternalImage) viewModel.loadInitialMedia();
-        activityGalleryBinding = DataBindingUtil.setContentView(this, R.layout.activity_gallery);
+        setContentView(R.layout.activity_gallery);
+        GalleryRawReprocessor rawReprocessor = new ViewModelProvider(this).get(GalleryRawReprocessor.class);
         NavHostFragment galleryHost = (NavHostFragment) getSupportFragmentManager()
                 .findFragmentById(R.id.gallery_navigation_host);
         if (galleryHost != null) {
@@ -79,10 +78,12 @@ public class GalleryActivity extends BaseActivity {
                 graph.setStartDestination(com.particlesdevs.photoncamera.gallery.helper.GalleryNavigation.initialDestination(action));
                 controller.setGraph(graph);
             }
-            galleryHost.getNavController().addOnDestinationChangedListener(
-                    (nav, destination, arguments) -> hideSystemUI());
+            controller.addOnDestinationChangedListener((nav, destination, arguments) -> {
+                libraryVisible = destination.getId() == R.id.imageLibraryFragment;
+                hideSystemUI();
+            });
         }
-        new ViewModelProvider(this).get(GalleryRawReprocessor.class).getState().observe(this, this::onRawQueueState);
+        rawReprocessor.getState().observe(this, this::onRawQueueState);
         if (openExternalImage) handleExternalViewIntent(intent.getData());
         if (galleryHost != null && galleryHost.getNavController().getCurrentDestination() == null) {
             galleryHost.getNavController().setGraph(R.navigation.gallery_nav_graph);
@@ -90,25 +91,14 @@ public class GalleryActivity extends BaseActivity {
     }
     
     private void onRawQueueState(GalleryRawReprocessor.State state) {
-        activityGalleryBinding.rawQueueProgressContainer.setVisibility(
-                state.running ? android.view.View.VISIBLE : android.view.View.GONE);
-        if (state.running) {
-            String progress = getString(R.string.gallery_reprocess_queue_progress,
-                    Math.min(state.completed + 1, state.total), state.total);
-            activityGalleryBinding.rawQueueProgressTitle.setText(progress);
-            activityGalleryBinding.rawQueueCurrentFile.setText(state.currentName);
-            activityGalleryBinding.rawQueueProgress.setMax(state.total);
-            activityGalleryBinding.rawQueueProgress.setProgressCompat(state.completed, true);
-            activityGalleryBinding.rawQueueProgress.setContentDescription(progress);
-        }
         if (!state.consumeCompletion()) return;
-        if (state.total == 1) {
-            Toast.makeText(this, state.succeeded == 1
-                    ? getString(R.string.gallery_reprocess_saved, state.savedName)
-                    : getString(R.string.gallery_reprocess_failed), Toast.LENGTH_LONG).show();
-        } else {
-            Toast.makeText(this, getString(R.string.gallery_reprocess_queue_result,
-                    state.succeeded, state.failed), Toast.LENGTH_LONG).show();
+        if (libraryVisible) {
+            if (state.total == 1 && state.failed > 0) {
+                Toast.makeText(this, R.string.gallery_reprocess_failed, Toast.LENGTH_LONG).show();
+            } else if (state.total > 1) {
+                Toast.makeText(this, getString(R.string.gallery_reprocess_queue_result,
+                        state.succeeded, state.failed), Toast.LENGTH_LONG).show();
+            }
         }
         // Partial success must also refresh the gallery, even if the last input failed.
         if (state.succeeded > 0) viewModel.refreshAfterReprocessing();
@@ -249,12 +239,6 @@ public class GalleryActivity extends BaseActivity {
         hideSystemUI();
     }
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        activityGalleryBinding = null;
-    }
-    
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);

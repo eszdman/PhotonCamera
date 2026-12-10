@@ -31,6 +31,7 @@ public final class PostPipeline implements AutoCloseable {
             NativePost shot = new NativePost(this, parameters, PhotonCamera.getSettings().aspect169 && !zoomed);
             long metadataNs = SystemClock.elapsedRealtimeNanos() - start;
             shot.run(input, kernelParams, frame);
+            parameters.postProcessingTimeNs = shot.postProcessingNs;
             parameters.postStages = String.format(Locale.US, " javaMetadata=%.1f loadAssets=%.1f",
                     metadataNs / 1e6, shot.prepareAssetsNs / 1e6) + shot.wallStages;
             parameters.postGpuStages = shot.gpuStages;

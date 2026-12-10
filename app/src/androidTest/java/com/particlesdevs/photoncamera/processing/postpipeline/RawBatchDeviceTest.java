@@ -4,12 +4,14 @@ import android.app.Application;
 import android.content.Context;
 import android.net.Uri;
 
+import androidx.exifinterface.media.ExifInterface;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelStore;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.gallery.files.ImageFile;
 import com.particlesdevs.photoncamera.gallery.files.MediaFile;
 import com.particlesdevs.photoncamera.gallery.helper.GalleryRawReprocessor;
@@ -20,6 +22,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -89,6 +92,30 @@ public class RawBatchDeviceTest {
                     ? "second.heic" : "second.jpg");
             assertTrue(Files.size(firstOutput) > 3);
             assertTrue(Files.size(secondOutput) > 3);
+            // Source DNGs from TinyDNG can put capture tags in IFD0, where AndroidX alone
+            // cannot see them. Compare the compatibility reader's capture data, not missing tags.
+            ParseExif.ExifData sourceExif = ParseExif.fromReprocessedDng(first.toFile());
+            ExifInterface rendered = new ExifInterface(firstOutput.toFile());
+            assertEquals(sourceExif.MAKE, rendered.getAttribute(ExifInterface.TAG_MAKE));
+            assertEquals(sourceExif.MODEL, rendered.getAttribute(ExifInterface.TAG_MODEL));
+            assertEquals(sourceExif.PHOTOGRAPHIC_SENSITIVITY,
+                    rendered.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY));
+            if (sourceExif.DATETIME_ORIGINAL != null) assertEquals(sourceExif.DATETIME_ORIGINAL,
+                    rendered.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
+            assertEquals(sourceExif.DATETIME, rendered.getAttribute(ExifInterface.TAG_DATETIME));
+            assertEquals(sourceExif.EXPOSURE_TIME == null ? 0 : Double.parseDouble(sourceExif.EXPOSURE_TIME),
+                    rendered.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0), 1e-6);
+            assertTrue(rendered.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0) > 0);
+            assertTrue(rendered.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0) > 0);
+            assertEquals(ExifInterface.ORIENTATION_NORMAL, rendered.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1));
+            assertNull(rendered.getAttribute(ExifInterface.TAG_COMPRESSION));
+            String description = new String(rendered.getAttributeBytes(ExifInterface.TAG_IMAGE_DESCRIPTION),
+                    StandardCharsets.UTF_8);
+            assertTrue(description.contains("ReplaySource=DNG"));
+            assertTrue(description.contains("PostProcessingTime="));
+            String xmp = new String(rendered.getAttributeBytes(ExifInterface.TAG_XMP), StandardCharsets.UTF_8);
+            assertTrue(xmp.contains("VulkanPostWallMs"));
+            assertFalse("Do not copy unrelated timings from the source DNG", xmp.contains("VulkanMergeWallMs"));
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                 assertTrue(result.consumeCompletion());
                 assertFalse(result.consumeCompletion());

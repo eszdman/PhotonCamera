@@ -13,7 +13,14 @@ import java.util.ArrayList;
 
 /** Views of one cached background. Copies translate/clip the source, never warp it. */
 final class LowResolutionColorView extends View {
-    static final int SCALE = 4;
+    /**
+     * Stored resolution divisor: the field is rasterized into a 1/SCALE layer
+     * and upsampled by its compositing layer, which samples with linear
+     * ({@link Paint#FILTER_BITMAP_FLAG}) filtering. The field is a smooth
+     * Gaussian, so an eighth-resolution layer is indistinguishable from a
+     * quarter-resolution one at a quarter of the GPU storage and fill cost.
+     */
+    static final int SCALE = 8;
     private final Source source;
     private float sampleX, sampleY;
 
@@ -51,6 +58,13 @@ final class LowResolutionColorView extends View {
         canvas.restoreToCount(saved);
     }
 
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        // HWUI may release the compositing layer while stopped. The tile colors and
+        // dimensions can be identical on return, so don't wait for a grid change.
+        if (visibility == VISIBLE && source != null) source.invalidateDrawable(source.field);
+    }
+
     @Override protected void onDraw(@NonNull Canvas canvas) {
         int saved = canvas.save();
         canvas.clipRect(0, 0, getWidth(), getHeight());
@@ -81,7 +95,7 @@ final class LowResolutionColorView extends View {
 
         void draw(Canvas canvas) {
             if (layer != null && canvas.isHardwareAccelerated()) {
-                if (dirty) {
+                if (dirty || !layer.node.hasDisplayList()) {
                     layer.record(field, width, height);
                     dirty = false;
                 }

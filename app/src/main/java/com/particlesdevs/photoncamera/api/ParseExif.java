@@ -6,6 +6,7 @@ import android.os.Build;
 import com.particlesdevs.photoncamera.util.Log;
 import androidx.exifinterface.media.ExifInterface;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.ImagePath;
 import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
@@ -14,7 +15,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.TimeZone;
 
 import static android.hardware.camera2.CaptureResult.*;
@@ -97,9 +100,6 @@ public class ParseExif {
             data.WHITE_BALANCE = (awbMode == CONTROL_AWB_MODE_AUTO) ? "0" : "1";
         }
         data.DATETIME = sFormatter.format(new Date(System.currentTimeMillis()));
-        data.COMPRESSION = "97";
-        data.COLOR_SPACE = "sRGB";
-        data.EXIF_VERSION = "0231";
         /*
         //saving for later use
         float sensorWidth = CameraFragment.mCameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE).getWidth();
@@ -108,6 +108,87 @@ public class ParseExif {
         Log.d(TAG, "Saving 35mm FocalLength = " + mm35);
         */
         return data;
+    }
+
+    /** Read capture tags for a rendered derivative, never RAW orientation, dimensions or compression. */
+    public static ExifData fromReprocessedDng(File dng) {
+        return fromReprocessedDng(dng, null, null);
+    }
+
+    /** For old PhotonCamera merged DNGs, recover missing capture fields from the original DNG if present. */
+    public static ExifData fromReprocessedDng(File dng, String displayName, File sourceDirectory) {
+        Map<String, String> tags = readCaptureTags(dng);
+        String description = tags.get(TAG_IMAGE_DESCRIPTION);
+        if (description != null && (description.equals("PhotonCamera merged burst")
+                || description.startsWith("PhotonCamera merged burst\n"))) {
+            String stem = ImagePath.burstCaptureStem(displayName);
+            if (stem != null && sourceDirectory != null && (!tags.containsKey(TAG_MAKE)
+                    || !tags.containsKey(TAG_MODEL) || !tags.containsKey(TAG_F_NUMBER)
+                    || !tags.containsKey(TAG_FOCAL_LENGTH) || !tags.containsKey(TAG_DATETIME))) {
+                File original = new File(sourceDirectory, stem + ".dng");
+                if (original.isFile()) {
+                    Map<String, String> capture = readCaptureTags(original);
+                    // Keep the merged DNG's ISO and exposure: they can differ from the capture DNG's.
+                    for (String tag : new String[]{TAG_MAKE, TAG_MODEL, TAG_F_NUMBER, TAG_FOCAL_LENGTH,
+                            TAG_DATETIME_ORIGINAL, TAG_DATETIME}) {
+                        String value = capture.get(tag);
+                        if (value != null) tags.putIfAbsent(tag, value);
+                    }
+                }
+            }
+            // The merged-DNG writer stores the capture date in TIFF DateTime, not DateTimeOriginal.
+            if (!tags.containsKey(TAG_DATETIME_ORIGINAL)) {
+                String date = tags.get(TAG_DATETIME);
+                if (date == null) date = ImagePath.captureDateTime(stem);
+                if (date != null) tags.put(TAG_DATETIME_ORIGINAL, date);
+            }
+        }
+        ExifData data = new ExifData(tags.get(TAG_MAKE), tags.get(TAG_MODEL), tags.get(TAG_COPYRIGHT));
+        data.SENSITIVITY_TYPE = tags.get(TAG_SENSITIVITY_TYPE);
+        data.PHOTOGRAPHIC_SENSITIVITY = tags.get(TAG_PHOTOGRAPHIC_SENSITIVITY);
+        data.F_NUMBER = ExifLensValues.repair(tags.get(TAG_F_NUMBER), false);
+        data.FOCAL_LENGTH = ExifLensValues.repair(tags.get(TAG_FOCAL_LENGTH), true);
+        data.APERTURE_VALUE = tags.get(TAG_APERTURE_VALUE);
+        data.EXPOSURE_TIME = tags.get(TAG_EXPOSURE_TIME);
+        data.WHITE_BALANCE = tags.get(TAG_WHITE_BALANCE);
+        data.DATETIME_ORIGINAL = tags.get(TAG_DATETIME_ORIGINAL);
+        data.DATETIME = tags.get(TAG_DATETIME);
+        // PhotonCamera's DNG writer stores this capture timestamp in TIFF DateTime.
+        String software = tags.get(TAG_SOFTWARE);
+        if (data.DATETIME_ORIGINAL == null && software != null && software.startsWith("PhotonCamera")) {
+            data.DATETIME_ORIGINAL = data.DATETIME;
+        }
+        if (data.DATETIME == null) data.DATETIME = data.DATETIME_ORIGINAL;
+        return data;
+    }
+
+    private static Map<String, String> readCaptureTags(File dng) {
+        Map<String, String> tags = new HashMap<>();
+        try {
+            // TinyDNG's camera writer places capture tags in IFD0 rather than the EXIF IFD.
+            // Read those legacy files too; prefer AndroidX's standard tags whenever available.
+            tags.putAll(DngCaptureMetadata.read(dng));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Cannot read compatibility DNG metadata: " + e);
+        }
+        try {
+            ExifInterface in = new ExifInterface(dng);
+            for (String tag : new String[]{TAG_MAKE, TAG_MODEL, TAG_COPYRIGHT, TAG_SENSITIVITY_TYPE,
+                    TAG_PHOTOGRAPHIC_SENSITIVITY, TAG_F_NUMBER, TAG_FOCAL_LENGTH, TAG_APERTURE_VALUE,
+                    TAG_EXPOSURE_TIME, TAG_WHITE_BALANCE, TAG_DATETIME_ORIGINAL, TAG_DATETIME,
+                    TAG_IMAGE_DESCRIPTION, TAG_SOFTWARE}) {
+                String value = in.getAttribute(tag);
+                // The TIFF reader preserves the description's line breaks.
+                if (value != null && !value.isEmpty() && (!TAG_IMAGE_DESCRIPTION.equals(tag)
+                        || !tags.containsKey(tag))) {
+                    tags.put(tag, value);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            // Optional EXIF must not discard an already-successful RAW render.
+            Log.w(TAG, "Cannot read capture EXIF: " + e);
+        }
+        return tags;
     }
 
     public static void syncWithParameters(ExifData data, Parameters parameters) {
@@ -120,14 +201,14 @@ public class ParseExif {
     }
 
     public static ExifInterface setJpegAttributes(File file, ExifData data) {
-        return setAllAttributes(file, data, data.jpegDescription == null ? data.IMAGE_DESCRIPTION : data.jpegDescription);
+        return setAllAttributes(file, data, true);
     }
 
     public static ExifInterface setAllAttributes(File file, ExifData data) {
-        return setAllAttributes(file, data, data.IMAGE_DESCRIPTION);
+        return setAllAttributes(file, data, false);
     }
 
-    private static ExifInterface setAllAttributes(File file, ExifData data, String description) {
+    private static ExifInterface setAllAttributes(File file, ExifData data, boolean jpeg) {
         ExifInterface inter = null;
         try {
             inter = new ExifInterface(file);
@@ -143,22 +224,22 @@ public class ParseExif {
         inter.setAttribute(TAG_APERTURE_VALUE, data.APERTURE_VALUE);
         inter.setAttribute(TAG_EXPOSURE_TIME, data.EXPOSURE_TIME);
         inter.setAttribute(ExifInterface.TAG_DATETIME, data.DATETIME);
+        if (data.DATETIME_ORIGINAL != null) inter.setAttribute(TAG_DATETIME_ORIGINAL, data.DATETIME_ORIGINAL);
         inter.setAttribute(TAG_MODEL, data.MODEL);
         inter.setAttribute(TAG_MAKE, data.MAKE);
-        inter.setAttribute(TAG_COMPRESSION, data.COMPRESSION);
-        inter.setAttribute(TAG_COLOR_SPACE, data.COLOR_SPACE);
-        inter.setAttribute(TAG_EXIF_VERSION, data.EXIF_VERSION);
-        inter.setAttribute(TAG_IMAGE_DESCRIPTION, description);
+        // Rendering has already rotated the pixels. Compression is not a JPEG quality tag.
+        inter.setAttribute(TAG_ORIENTATION, Integer.toString(ORIENTATION_NORMAL));
+        inter.setAttribute(TAG_COMPRESSION, null);
+        inter.setAttribute(TAG_LIGHT_SOURCE, null); // Drop the synthetic unknown default from the stub.
+        inter.setAttribute(TAG_COLOR_SPACE, "1"); // sRGB
+        inter.setAttribute(TAG_EXIF_VERSION, "0231");
+        inter.setAttribute(TAG_IMAGE_DESCRIPTION, data.IMAGE_DESCRIPTION);
         if (data.WHITE_BALANCE != null) inter.setAttribute(TAG_WHITE_BALANCE, data.WHITE_BALANCE);
-        // Gallery details reads the rendered dimensions from EXIF, including for HEIC.
-        if (data.IMAGE_WIDTH != null) {
-            inter.setAttribute(TAG_IMAGE_WIDTH, data.IMAGE_WIDTH);
-            inter.setAttribute(TAG_PIXEL_X_DIMENSION, data.IMAGE_WIDTH);
-        }
-        if (data.IMAGE_LENGTH != null) {
-            inter.setAttribute(TAG_IMAGE_LENGTH, data.IMAGE_LENGTH);
-            inter.setAttribute(TAG_PIXEL_Y_DIMENSION, data.IMAGE_LENGTH);
-        }
+        // JPEG gets dimensions from SOF + ExifIFD; HEIC also uses the TIFF fields.
+        inter.setAttribute(TAG_IMAGE_WIDTH, jpeg ? null : data.IMAGE_WIDTH);
+        inter.setAttribute(TAG_IMAGE_LENGTH, jpeg ? null : data.IMAGE_LENGTH);
+        if (data.IMAGE_WIDTH != null) inter.setAttribute(TAG_PIXEL_X_DIMENSION, data.IMAGE_WIDTH);
+        if (data.IMAGE_LENGTH != null) inter.setAttribute(TAG_PIXEL_Y_DIMENSION, data.IMAGE_LENGTH);
         return inter;
     }
 
@@ -268,29 +349,37 @@ public class ParseExif {
     }
 
     public static class ExifData {
-        private String jpegDescription;
         public String timingRdf = "";
 
-        public void setRenderedProcessing(Parameters parameters, boolean heic) {
+        public void setRenderedProcessing(Parameters parameters) {
             timingRdf = ProcessingXmp.rdfDescription(parameters.processingStageDescription());
-            jpegDescription = parameters.descriptionWithTimingTotals();
-            IMAGE_DESCRIPTION = heic ? parameters.toString() : jpegDescription;
+            IMAGE_DESCRIPTION = parameters.descriptionWithTimingTotals();
         }
 
-        public void setRenderedJpeg(int width, int height, int quality) {
+        public void setReplayProcessing(String description, String stageLines) {
+            IMAGE_DESCRIPTION = description;
+            timingRdf = ProcessingXmp.rdfDescription(stageLines);
+        }
+
+        public void setRenderedSize(int width, int height) {
             IMAGE_WIDTH = String.valueOf(width);
             IMAGE_LENGTH = String.valueOf(height);
-            COMPRESSION = String.valueOf(quality);
         }
 
-        public final String MODEL = Build.MODEL;
-        public final String MAKE = Build.BRAND;
-        public final String COPYRIGHT = "PhotonCamera";
+        public ExifData() { this(Build.BRAND, Build.MODEL, "PhotonCamera"); }
+
+        private ExifData(String make, String model, String copyright) {
+            MAKE = make;
+            MODEL = model;
+            COPYRIGHT = copyright;
+        }
+
+        public final String MODEL;
+        public final String MAKE;
+        public final String COPYRIGHT;
+        public String DATETIME_ORIGINAL;
         public String SENSITIVITY_TYPE;
         public String APERTURE_VALUE;
-        public String COMPRESSION;
-        public String COLOR_SPACE;
-        public String EXIF_VERSION;
         public String IMAGE_DESCRIPTION;
         public String DATETIME;
         public String EXPOSURE_TIME;

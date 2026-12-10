@@ -112,7 +112,7 @@ public class GalleryFileOperations {
     }
 
     public static void deleteImageFiles(Activity activity, List<ImageFile> toDelete, ImagesDeletedCallback deletedCallback) {
-        List<ImageFile> images = toDelete.stream().filter(file -> !file.isZip()).collect(Collectors.toList());
+        List<ImageFile> images = toDelete.stream().filter(file -> !file.isBurstArchive()).collect(Collectors.toList());
         if (images.isEmpty()) {
             deletedCallback.deleted(deleteArchiveFiles(activity, toDelete));
             return;
@@ -150,10 +150,10 @@ public class GalleryFileOperations {
     }
 
     private static boolean deleteArchiveFiles(Activity activity, List<ImageFile> toDelete) {
-        // ZIPs are SAF documents (or FileProvider files on older devices), not
+        // Burst archives are SAF documents (or FileProvider files on older devices), not
         // images accepted by MediaStore.createDeleteRequest.
         for (ImageFile file : toDelete) {
-            if (!file.isZip()) continue;
+            if (!file.isBurstArchive()) continue;
             try {
                 Uri uri = file.getFileUri();
                 boolean deleted;
@@ -306,7 +306,7 @@ public class GalleryFileOperations {
     }
 
     private static boolean isArchive(String name) {
-        return name != null && name.toLowerCase(Locale.ROOT).endsWith(".zip");
+        return RawInputType.of(name).isArchive();
     }
 
     private static void addArchive(List<ImageFile> archives, Uri uri, String name, long size, long modified) {

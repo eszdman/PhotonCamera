@@ -4,9 +4,11 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -25,13 +27,14 @@ import com.particlesdevs.photoncamera.R;
 import java.util.WeakHashMap;
 
 /** Opt-in comparison surface. It never changes, blurs, or re-decodes the photo tiles. */
-public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserver.OnPreDrawListener {
+public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
     private final View root;
     private final RecyclerView grid;
-    private final View navigation;
     private final LowResolutionColorView backgroundView;
     private final LowResolutionColorView headerView;
     private final Capsule navigationSurface;
+    private final Capsule selectionSurface;
+    private final Capsule queueSurface;
     private final android.widget.TextView visibleMonth;
     private final TileColorFieldDrawable background = new TileColorFieldDrawable();
     private final WeakHashMap<Bitmap, CachedColor> colors = new WeakHashMap<>();
@@ -41,12 +44,12 @@ public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserv
     private final int[] samples = new int[64];
     private final int[] rootLocation = new int[2];
     private final int[] location = new int[2];
+    private ViewTreeObserver observedTree;
     private long lastFingerprint = Long.MIN_VALUE;
 
     public GalleryColorBackdrop(View root, RecyclerView grid) {
         this.root = root;
         this.grid = grid;
-        navigation = root.findViewById(R.id.gallery_navigation);
         visibleMonth = new android.widget.TextView(root.getContext());
         float density = root.getResources().getDisplayMetrics().density;
         visibleMonth.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
@@ -84,12 +87,29 @@ public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserv
         headerParams.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
         ((ViewGroup) root).addView(headerView, 1, headerParams);
         android.util.Log.i("GalleryColorBackdrop", background.usesRuntimeShader()
-                ? "Average-RGB field: Gaussian sparse points, quarter-resolution GPU layer" : "Average-RGB field: gradient fallback");
+                ? "Average-RGB field: Gaussian sparse points, eighth-resolution GPU layer" : "Average-RGB field: gradient fallback");
         // The Photos rectangle should reveal the same color field as the gutters.
         clearAppBarBackground(root);
-        navigationSurface = new Capsule(backgroundView);
-        navigation.setBackground(navigationSurface);
-        root.getViewTreeObserver().addOnPreDrawListener(this);
+        navigationSurface = new Capsule(backgroundView, root.findViewById(R.id.gallery_navigation), 0f);
+        selectionSurface = new Capsule(backgroundView, root.findViewById(R.id.gallery_selection_bar), 28f * density);
+        queueSurface = new Capsule(backgroundView, root.findViewById(R.id.library_raw_queue), 28f * density);
+        root.addOnAttachStateChangeListener(this);
+        if (root.isAttachedToWindow()) onViewAttachedToWindow(root);
+    }
+
+    @Override public void onViewAttachedToWindow(View view) {
+        lastFingerprint = Long.MIN_VALUE;
+        observedTree = view.getViewTreeObserver();
+        observedTree.addOnPreDrawListener(this);
+    }
+
+    @Override public void onViewDetachedFromWindow(View view) {
+        stopObservingTree();
+    }
+
+    private void stopObservingTree() {
+        if (observedTree != null && observedTree.isAlive()) observedTree.removeOnPreDrawListener(this);
+        observedTree = null;
     }
 
     private void clearAppBarBackground(View view) {
@@ -156,10 +176,13 @@ public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserv
         grid.getLocationInWindow(location);
         float contentTop = Math.max(0, location[1] - rootLocation[1]);
         fingerprint = fingerprint * 31 + (int) contentTop;
-        navigation.getLocationInWindow(location);
-        int originX = location[0] - rootLocation[0];
-        int originY = location[1] - rootLocation[1];
-        fingerprint = ((fingerprint * 31 + count) * 31 + originX) * 31 + originY;
+        fingerprint = (fingerprint * 31 + count) * 31 + (int) tileWidth;
+        // Moving a copy does not change the field it samples.
+        float stripTop = Math.min(contentTop + tileWidth / 2f,
+                Math.max(0f, root.getHeight() - contentTop));
+        navigationSurface.updateSampling(rootLocation);
+        selectionSurface.updateSampling(rootLocation);
+        queueSurface.updateSampling(rootLocation);
         if (fingerprint != lastFingerprint) {
             lastFingerprint = fingerprint;
             // Keep each tile's point local: a large radius averages whole rows into gray.
@@ -175,10 +198,7 @@ public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserv
             }
             headerView.setTranslationX(-root.getPaddingLeft());
             headerView.setTranslationY(-root.getPaddingTop());
-            float stripTop = Math.min(contentTop + tileWidth / 2f,
-                    Math.max(0f, root.getHeight() - contentTop));
             headerView.setSampleOrigin(0f, stripTop);
-            navigationSurface.setSampleOrigin(originX, originY);
         }
         return true;
     }
@@ -202,7 +222,8 @@ public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserv
     }
 
     @Override public void close() {
-        if (root.getViewTreeObserver().isAlive()) root.getViewTreeObserver().removeOnPreDrawListener(this);
+        root.removeOnAttachStateChangeListener(this);
+        stopObservingTree();
         colors.clear();
     }
 
@@ -213,38 +234,61 @@ public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserv
     }
 
     /** Opaque color-only glass prevents the sharp photos below showing through the pill. */
-    private static final class Capsule extends Drawable implements Drawable.Callback {
+    private static final class Capsule extends Drawable {
         private final LowResolutionColorView source;
-        private float sampleX, sampleY;
+        private final View owner;
+        private final float radius;
+        private static final int GLASS_TINT = 0x20000000;
+        private final int[] parentLocation = new int[2];
+        private float sampleX, sampleY, scaleX = 1f, scaleY = 1f;
         private final Paint surfacePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path clip = new Path();
         private final RectF rect = new RectF();
-        Capsule(LowResolutionColorView source) {
+        Capsule(LowResolutionColorView source, View owner, float radius) {
             this.source = source;
+            this.owner = owner;
+            this.radius = radius;
             source.addCopyListener(this::invalidateSelf);
+            owner.setBackground(this);
         }
-        void setSampleOrigin(float x, float y) {
-            if (sampleX == x && sampleY == y) return;
+        void updateSampling(int[] rootLocation) {
+            if (owner.getVisibility() != View.VISIBLE) return;
+            float sx = owner.getScaleX(), sy = owner.getScaleY();
+            // Account for the floating surface’s parent offset in root space,
+            // retaining the owner's subpixel transform during bar animations.
+            View parent = (View) owner.getParent();
+            parent.getLocationInWindow(parentLocation);
+            float x = parentLocation[0] - rootLocation[0] - parent.getScrollX() + owner.getX() + owner.getPivotX() * (1f - sx);
+            float y = parentLocation[1] - rootLocation[1] - parent.getScrollY() + owner.getY() + owner.getPivotY() * (1f - sy);
+            if (sampleX == x && sampleY == y && scaleX == sx && scaleY == sy) return;
             sampleX = x;
             sampleY = y;
+            scaleX = sx;
+            scaleY = sy;
             invalidateSelf();
         }
+        private float cornerRadius() { return radius > 0f ? radius : rect.height() / 2f; }
+        @Override protected void onBoundsChange(@NonNull Rect bounds) {
+            rect.set(bounds);
+            clip.rewind();
+            clip.addRoundRect(rect, cornerRadius(), cornerRadius(), Path.Direction.CW);
+        }
+        @Override public void getOutline(@NonNull Outline outline) {
+            outline.setRoundRect(getBounds(), cornerRadius());
+        }
         @Override public void draw(@NonNull Canvas canvas) {
-            rect.set(getBounds());
-            clip.reset();
-            clip.addRoundRect(rect, rect.height() / 2, rect.height() / 2, Path.Direction.CW);
+            if (scaleX == 0f || scaleY == 0f) return;
             int save = surfacePaint.getAlpha() == 255 && surfacePaint.getColorFilter() == null
                     ? canvas.save() : canvas.saveLayer(rect, surfacePaint);
             canvas.clipPath(clip);
+            // Keep the photo field in root space while the clipped bar morphs.
+            canvas.scale(1f / scaleX, 1f / scaleY);
             source.drawCopy(canvas, sampleX, sampleY);
-            canvas.drawColor(0x20000000);
+            canvas.drawColor(GLASS_TINT);
             canvas.restoreToCount(save);
         }
         @Override public void setAlpha(int alpha) { surfacePaint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(@Nullable ColorFilter filter) { surfacePaint.setColorFilter(filter); invalidateSelf(); }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-        @Override public void invalidateDrawable(@NonNull Drawable who) { invalidateSelf(); }
-        @Override public void scheduleDrawable(@NonNull Drawable who, @NonNull Runnable what, long when) { scheduleSelf(what, when); }
-        @Override public void unscheduleDrawable(@NonNull Drawable who, @NonNull Runnable what) { unscheduleSelf(what); }
     }
 }

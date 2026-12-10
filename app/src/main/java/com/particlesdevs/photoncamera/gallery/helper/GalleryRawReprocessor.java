@@ -18,7 +18,10 @@ import androidx.lifecycle.AndroidViewModel;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
+import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.gallery.files.MediaFile;
+import com.particlesdevs.photoncamera.gallery.files.RawInputType;
+import com.particlesdevs.photoncamera.processing.postpipeline.BurstReprocessor;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.processing.encoder.StillEncoder;
@@ -30,7 +33,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -82,8 +84,7 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
     public boolean isRunning() { return queue.isRunning() || (state.getValue() != null && state.getValue().running); }
 
     public static boolean isRaw(MediaFile source) {
-        return source != null && source.getDisplayName() != null
-                && source.getDisplayName().toLowerCase(Locale.ROOT).endsWith(".dng");
+        return source != null && RawInputType.of(source.getDisplayName()) != RawInputType.OTHER;
     }
 
     public void start(MediaFile source) {
@@ -114,14 +115,16 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
     private String process(RawReprocessQueue.Input source) throws IOException {
         Path staged = null;
         Path encoded = null;
+        Path mergedDng = null;
         Path workDir = null;
         Uri uri = source.uri == null ? null : Uri.parse(source.uri);
         try {
             if (cleared) return null;
             workDir = Files.createTempDirectory(getApplication().getCacheDir().toPath(), "raw-reprocess-");
+            boolean burst = RawInputType.of(source.name).isArchive();
             File input;
             if (uri != null && "content".equals(uri.getScheme())) {
-                staged = workDir.resolve("input.dng");
+                staged = workDir.resolve(burst ? "input.burst" : "input.dng");
                 try (InputStream in = getApplication().getContentResolver().openInputStream(uri)) {
                     if (in == null) throw new IOException("Cannot open RAW input");
                     Files.copy(in, staged);
@@ -136,14 +139,22 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
             }
             if (cleared) return null;
             boolean heic = PreferenceKeys.isHeicSave();
+            if (burst) mergedDng = workDir.resolve("merged.dng");
             encoded = workDir.resolve(heic ? "render.heic" : "render.jpg");
-            try (NativeFrame frame = DngReprocessor.render(input)) {
+            try (NativeFrame frame = burst
+                    ? BurstReprocessor.render(input, workDir.toFile(), source.name, mergedDng.toFile())
+                    : DngReprocessor.render(input)) {
                 if (cleared) return null;
-                StillEncoder.Result result = StillEncoder.encodeStill(encoded, frame, null, heic);
+                File sourceDirectory = source.path != null && !source.path.isEmpty()
+                        ? new File(source.path).getParentFile() : staged == null ? input.getParentFile() : null;
+                ParseExif.ExifData exif = ParseExif.fromReprocessedDng(
+                        burst ? mergedDng.toFile() : input, source.name, sourceDirectory);
+                StillEncoder.Result result = StillEncoder.encodeStill(encoded, frame, exif, heic);
                 if (!result.saved) throw new IOException("image encoding failed");
                 encoded = result.file;
             }
             if (cleared) return null;
+            if (burst) return BurstPairPublisher.publish(getApplication(), mergedDng, encoded, source.path, source.name);
             return publish(encoded, source.path, source.name);
         } catch (IOException | RuntimeException | OutOfMemoryError | LinkageError failure) {
             Log.e(TAG, "RAW reprocessing failed: " + source.name, failure);
@@ -151,6 +162,7 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
         } finally {
             // Only exact paths inside our private, freshly-created work directory are removed.
             deleteTemporary(staged);
+            deleteTemporary(mergedDng);
             deleteTemporary(encoded);
             deleteTemporary(workDir);
         }

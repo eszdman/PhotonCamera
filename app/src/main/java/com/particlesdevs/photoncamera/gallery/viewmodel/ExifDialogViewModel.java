@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.graphics.Point;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.format.Formatter;
 import android.util.LruCache;
 
 import androidx.annotation.Nullable;
@@ -63,8 +64,20 @@ public class ExifDialogViewModel extends AndroidViewModel {
         cache = new LruCache<>(CACHE_SIZE);
     }
 
+    public void showSelection(MediaFile file) {
+        cancelPendingMetadata();
+        applyExifData(file, null);
+        if (file.isBurstArchive()) exifDialogModel.setHistogramModel(null);
+    }
+
+    public void cancelPendingMetadata() {
+        ++exifGeneration;
+        if (pendingMetadata != null) pendingMetadata.cancel(true);
+        if (pendingNeighbors != null) pendingNeighbors.cancel(false);
+    }
+
     /**
-     * Parses the file's EXIF on the shared gallery IO thread and applies it to
+     * Parses file details on the shared gallery IO thread and applies them to
      * the model on the main thread. Never touches the disk on the UI thread.
      *
      * @param knownDimensions dimensions already decoded for this file (e.g. the
@@ -73,9 +86,8 @@ public class ExifDialogViewModel extends AndroidViewModel {
      */
     public void updateModel(ContentResolver contentResolver, GalleryItem item,
                             @Nullable Point knownDimensions) {
-        final int generation = ++exifGeneration;
-        if (pendingMetadata != null) pendingMetadata.cancel(false);
-        if (pendingNeighbors != null) pendingNeighbors.cancel(false);
+        cancelPendingMetadata();
+        final int generation = exifGeneration;
         GalleryExif cached = cache.get(item);
         if (cached != null) {
             applyExifData(item.getFile(), cached);
@@ -94,8 +106,10 @@ public class ExifDialogViewModel extends AndroidViewModel {
         LruCache<GalleryItem, GalleryExif> currentCache = cache;
         GalleryExif data = currentCache.get(item);
         if (data == null) {
-            data = GalleryExif.read(resolver, item.getFile().getFileUri(), dimensions);
-            if (data != null) currentCache.put(item, data);
+            MediaFile file = item.getFile();
+            data = file.isBurstArchive() ? GalleryExif.readArchive(resolver, file.getFileUri(), file.getDisplayName())
+                    : GalleryExif.read(resolver, file.getFileUri(), dimensions);
+            if (data != null && !Thread.currentThread().isInterrupted()) currentCache.put(item, data);
         }
         return data;
     }
@@ -104,16 +118,18 @@ public class ExifDialogViewModel extends AndroidViewModel {
         if (pendingNeighbors != null) pendingNeighbors.cancel(false);
         pendingNeighbors = metadata.submit(() -> {
             ContentResolver resolver = getApplication().getContentResolver();
-            if (previous != null && !previous.getFile().isZip()) load(resolver, previous, null);
-            if (next != null && !next.getFile().isZip()) load(resolver, next, null);
+            if (previous != null && !previous.getFile().isBurstArchive()) load(resolver, previous, null);
+            if (next != null && !next.getFile().isBurstArchive()) load(resolver, next, null);
         });
     }
 
     /** Runs on the main thread. */
     private void applyExifData(MediaFile imageFile, @Nullable GalleryExif data) {
-        exifDialogModel.setTitle(imageFile.getAbsolutePath());
+        boolean archive = imageFile.isBurstArchive();
+        exifDialogModel.setTitle(archive ? imageFile.getDisplayName() : imageFile.getAbsolutePath());
         if (data == null) data = new GalleryExif();
-        exifDialogModel.setRes(data.width != null && data.length != null ? data.length + "x" + data.width : "");
+        exifDialogModel.setRes(data.width != null && data.length != null
+                ? (archive ? data.width + "x" + data.length : data.length + "x" + data.width) : "");
         String make = data.make == null ? "" : data.make;
         String model = data.model == null ? "" : data.model;
         exifDialogModel.setDevice((make + " " + model).trim());
@@ -122,7 +138,9 @@ public class ExifDialogViewModel extends AndroidViewModel {
         exifDialogModel.setIso(data.isoText);
         exifDialogModel.setFnum(data.apertureText);
         exifDialogModel.setFocal(data.focalText);
-        exifDialogModel.setFile_size(FileUtils.byteCountToDisplaySize((int) imageFile.getSize()));
+        long size = imageFile.getSize();
+        exifDialogModel.setFile_size(size > Integer.MAX_VALUE ? Formatter.formatFileSize(getApplication(), size)
+                : FileUtils.byteCountToDisplaySize((int) size));
         exifDialogModel.setRes_mp(data.megapixels);
         exifDialogModel.setDescription(data.description);
         exifDialogModel.setMiniText(data.caption(imageFile.getDisplayName()));

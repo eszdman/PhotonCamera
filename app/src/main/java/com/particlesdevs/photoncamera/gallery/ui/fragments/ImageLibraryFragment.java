@@ -1,5 +1,6 @@
 package com.particlesdevs.photoncamera.gallery.ui.fragments;
 
+import android.animation.ValueAnimator;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,6 +17,7 @@ import androidx.appcompat.widget.TooltipCompat;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.particlesdevs.photoncamera.util.BlurSupport;
 import com.particlesdevs.photoncamera.circularbarlib.util.Motion;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.databinding.DataBindingUtil;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.ViewModelProvider;
@@ -25,7 +27,7 @@ import androidx.navigation.Navigation;
 import androidx.navigation.fragment.NavHostFragment;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.google.android.material.snackbar.Snackbar;
+import com.particlesdevs.photoncamera.gallery.ui.DeleteFeedback;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.databinding.FragmentGalleryImageLibraryBinding;
 import com.particlesdevs.photoncamera.gallery.adapters.DragSelectionItemTouchListener;
@@ -37,11 +39,11 @@ import com.particlesdevs.photoncamera.gallery.helper.Constants;
 import com.particlesdevs.photoncamera.gallery.helper.GalleryRawReprocessor;
 import com.particlesdevs.photoncamera.gallery.helper.GalleryShare;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
+import com.particlesdevs.photoncamera.gallery.ui.RawQueueProgress;
+import com.particlesdevs.photoncamera.databinding.GalleryRawQueueBubbleBinding;
 import com.particlesdevs.photoncamera.gallery.viewmodel.GalleryViewModel;
 import com.particlesdevs.photoncamera.ui.widget.FabPressSpring;
 import com.particlesdevs.photoncamera.util.SystemBarsHelper;
-
-import org.apache.commons.io.FileUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -56,15 +58,17 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     private RecyclerView recyclerView;
     private DragSelectionItemTouchListener dragSelection;
     private com.particlesdevs.photoncamera.gallery.effects.GalleryColorBackdrop colorBackdrop;
-    private boolean isFABOpen;
     private List<GalleryItem> galleryItems;
     private GalleryViewModel viewModel;
     private GalleryRawReprocessor rawReprocessor;
+    private OneShotPreDrawListener pendingBarMorph;
+    private ValueAnimator barMorph;
     private List<GalleryItem> sourceItems = new ArrayList<>();
     private int columns = 5;
     private boolean newestFirst = true;
     private String searchQuery = "";
     private String albumTitle;
+    private String displayedAlbumTitle;
     private NavController.OnDestinationChangedListener destinationListener;
 
 
@@ -184,16 +188,15 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
             return insets;
         });
         androidx.core.view.ViewCompat.requestApplyInsets(view);
-        // M3E spring press-scale for the action FABs.
-        FabPressSpring.attach(fragmentGalleryImageLibraryBinding.shareFab);
-        FabPressSpring.attach(fragmentGalleryImageLibraryBinding.deleteFab);
-        FabPressSpring.attach(fragmentGalleryImageLibraryBinding.numberFab);
-        FabPressSpring.attach(fragmentGalleryImageLibraryBinding.compareFab);
-        FabPressSpring.attach(fragmentGalleryImageLibraryBinding.reprocessRawFab);
         FabPressSpring.attach(fragmentGalleryImageLibraryBinding.settingsFab);
         viewModel = new ViewModelProvider(requireActivity()).get(GalleryViewModel.class);
         rawReprocessor = new ViewModelProvider(requireActivity()).get(GalleryRawReprocessor.class);
-        rawReprocessor.getState().observe(getViewLifecycleOwner(), state -> updateRawBatchAction());
+        getParentFragmentManager().setFragmentResultListener(DeleteFeedback.RESULT_KEY, getViewLifecycleOwner(),
+                (key, result) -> showDeleteFeedback(result.getString(DeleteFeedback.MESSAGE)));
+        rawReprocessor.getState().observe(getViewLifecycleOwner(), state -> {
+            renderBubble(state);
+            updateRawBatchAction();
+        });
         updateRawBatchAction();
         recyclerView = fragmentGalleryImageLibraryBinding.imageGridRv;
         androidx.recyclerview.widget.GridLayoutManager grid =
@@ -258,10 +261,31 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     private void initImageAdapter(List<GalleryItem> items) {
         if (items == null) return;
         sourceItems = items;
-        renderPhotos();
+        renderPhotos(imageGridAdapter != null && java.util.Objects.equals(displayedAlbumTitle, albumTitle));
     }
 
     private void renderPhotos() {
+        renderPhotos(false);
+    }
+
+    private void renderPhotos(boolean keepViewport) {
+        // A queue completion may publish a new file list after the bubble has disappeared.
+        // Keep the same visible photo row, even if a new JPEG sorts ahead of it.
+        androidx.recyclerview.widget.GridLayoutManager grid =
+                (androidx.recyclerview.widget.GridLayoutManager) recyclerView.getLayoutManager();
+        Long anchorId = null;
+        int anchorOffset = 0;
+        if (keepViewport) {
+            int position = grid.findFirstVisibleItemPosition();
+            if (imageGridAdapter.isDateHeader(position)) position++;
+            int index = imageGridAdapter.getGalleryPosition(position);
+            View anchor = grid.findViewByPosition(position);
+            if (anchor != null && index != RecyclerView.NO_POSITION) {
+                anchorId = galleryItems.get(index).getFile().getId();
+                anchorOffset = grid.getDecoratedTop(anchor) - recyclerView.getPaddingTop();
+            }
+        }
+        displayedAlbumTitle = albumTitle;
         if (dragSelection != null) dragSelection.finish();
         onImageSelectionStopped();
         galleryItems = sourceItems.stream().filter(item -> item.getFile().getDisplayName()
@@ -277,7 +301,15 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         fragmentGalleryImageLibraryBinding.galleryEmpty.setVisibility(galleryItems.isEmpty() ? View.VISIBLE : View.GONE);
         fragmentGalleryImageLibraryBinding.galleryTitle.setText(albumTitle == null ? getString(R.string.gallery_photos) : albumTitle);
         updateRawBatchAction();
-        prepareTileTransition();
+        if (anchorId != null) {
+            for (int i = 0; i < galleryItems.size(); i++) {
+                if (galleryItems.get(i).getFile().getId() == anchorId.longValue()) {
+                    grid.scrollToPositionWithOffset(imageGridAdapter.getAdapterPositionForGallery(i), anchorOffset);
+                    break;
+                }
+            }
+        }
+        if (!keepViewport) prepareTileTransition();
     }
 
     private void showAlbums() {
@@ -314,15 +346,17 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     }
 
     private void initListeners() {
-        fragmentGalleryImageLibraryBinding.numberFab.setOnLongClickListener(v -> {
-            onImageSelectionStopped();
-            return true;
+        FragmentGalleryImageLibraryBinding binding = fragmentGalleryImageLibraryBinding;
+        binding.selectionClose.setOnClickListener(v -> onImageSelectionStopped());
+        binding.selectionAll.setOnClickListener(v -> {
+            if (imageGridAdapter != null) {
+                imageGridAdapter.setSelectionRange(0, imageGridAdapter.getItemCount() - 1, true);
+            }
         });
-        fragmentGalleryImageLibraryBinding.setOnNumFabClicked(this::onNumFabClicked);
-        fragmentGalleryImageLibraryBinding.setOnShareFabClicked(this::onShareFabClicked);
-        fragmentGalleryImageLibraryBinding.setOnDeleteFabClicked(this::onDeleteFabClicked);
-        fragmentGalleryImageLibraryBinding.setOnCompareFabClicked(this::onCompareFabClicked);
-        fragmentGalleryImageLibraryBinding.reprocessRawFab.setOnClickListener(this::onReprocessRawFabClicked);
+        binding.selectionShare.setOnClickListener(this::shareSelection);
+        binding.selectionDelete.setOnClickListener(this::deleteSelection);
+        binding.selectionCompare.setOnClickListener(this::compareSelection);
+        binding.selectionReprocess.setOnClickListener(this::reprocessSelection);
         fragmentGalleryImageLibraryBinding.settingsFab.setOnClickListener(anchor -> {
             androidx.appcompat.widget.PopupMenu menu = new androidx.appcompat.widget.PopupMenu(requireContext(), anchor);
             menu.getMenu().add(R.string.settings);
@@ -368,23 +402,8 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     private void updateRawBatchAction() {
         if (fragmentGalleryImageLibraryBinding == null) return;
         int rawCount = getSelectedRawFiles().size();
-        View action = fragmentGalleryImageLibraryBinding.reprocessRawFab;
+        View action = fragmentGalleryImageLibraryBinding.selectionReprocess;
         action.setVisibility(rawCount > 0 ? View.VISIBLE : View.GONE);
-        // Compare remains INVISIBLE to reserve its bottom-row anchor. Reuse that
-        // position unless both actions are visible, in which case stack RAW above it.
-        boolean compareVisible = fragmentGalleryImageLibraryBinding.getCompareVisible();
-        androidx.constraintlayout.widget.ConstraintLayout.LayoutParams params =
-                (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) action.getLayoutParams();
-        int bottomToTop = compareVisible ? R.id.compare_fab : -1;
-        int bottomToBottom = compareVisible ? -1 : R.id.compare_fab;
-        int margin = compareVisible ? Math.round(12 * getResources().getDisplayMetrics().density) : 0;
-        if (params.bottomToTop != bottomToTop || params.bottomToBottom != bottomToBottom
-                || params.bottomMargin != margin) {
-            params.bottomToTop = bottomToTop;
-            params.bottomToBottom = bottomToBottom;
-            params.bottomMargin = margin;
-            action.setLayoutParams(params);
-        }
         boolean enabled = rawCount > 0 && rawReprocessor != null && !rawReprocessor.isRunning();
         action.setEnabled(enabled);
         action.setAlpha(enabled ? 1f : 0.38f);
@@ -394,7 +413,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         TooltipCompat.setTooltipText(action, label);
     }
 
-    private void onReprocessRawFabClicked(View view) {
+    private void reprocessSelection(View view) {
         if (rawReprocessor == null || rawReprocessor.isRunning()) return;
         List<MediaFile> rawFiles = getSelectedRawFiles();
         if (!rawFiles.isEmpty() && rawReprocessor.start(rawFiles)) {
@@ -403,8 +422,8 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         updateRawBatchAction();
     }
 
-    private void onCompareFabClicked(View view) {
-        if (imageGridAdapter.getSelectedItems().stream().anyMatch(item -> item.getFile().isZip())) return;
+    private void compareSelection(View view) {
+        if (imageGridAdapter.getSelectedItems().stream().anyMatch(item -> item.getFile().isBurstArchive())) return;
         List<GalleryItem> selectedItems = imageGridAdapter.getSelectedItems();
         if (selectedItems.size() == 2) {
             NavController navController = Navigation.findNavController(view);
@@ -417,10 +436,10 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         }
     }
 
-    private void onDeleteFabClicked(View view) {
+    private void deleteSelection(View view) {
         List<GalleryItem> filesToDelete = imageGridAdapter.getSelectedItems();
         String numOfFiles = String.valueOf(filesToDelete.size());
-        String totalFileSize = FileUtils.byteCountToDisplaySize((int) filesToDelete.stream().mapToLong(value -> value.getFile().getSize()).sum());
+        String totalFileSize = android.text.format.Formatter.formatShortFileSize(requireContext(), filesToDelete.stream().mapToLong(value -> value.getFile().getSize()).sum());
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(getContext());
         BlurSupport.show(builder
                 .setMessage(getContext().getString(R.string.sure_delete_multiple, numOfFiles, totalFileSize))
@@ -431,46 +450,16 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
                 .create());
     }
 
-    private void onShareFabClicked(View view) {
+    private void shareSelection(View view) {
         Intent shareIntent = GalleryShare.createIntent(imageGridAdapter.getSelectedItems().stream()
                 .map(GalleryItem::getFile).collect(Collectors.toList()));
         startActivity(Intent.createChooser(shareIntent, null));
-    }
-
-    private void onNumFabClicked(View view) {
-        if (!isFABOpen) {
-            showFABMenu();
-        } else {
-            closeFABMenu();
-        }
     }
 
     private void onSettingsFabClicked(View view) {
         NavController navController = Navigation.findNavController(view);
         navController.navigate(R.id.action_imageLibraryFragment_to_gallerySettingsFragment);
         if (imageGridAdapter != null) imageGridAdapter.deselectAll();
-    }
-
-    private void showFABMenu() {
-        isFABOpen = true;
-        fragmentGalleryImageLibraryBinding.deleteFab.animate()
-                .translationY(-getResources().getDimension(R.dimen.standard_65))
-                .setDuration(Motion.durationShort4(requireContext()))
-                .setInterpolator(Motion.emphasized(requireContext())).start();
-        fragmentGalleryImageLibraryBinding.shareFab.animate()
-                .translationY(-getResources().getDimension(R.dimen.standard_125))
-                .setDuration(Motion.durationShort4(requireContext()))
-                .setInterpolator(Motion.emphasized(requireContext())).start();
-    }
-
-    private void closeFABMenu() {
-        isFABOpen = false;
-        fragmentGalleryImageLibraryBinding.deleteFab.animate().translationY(0)
-                .setDuration(Motion.durationShort4(requireContext()))
-                .setInterpolator(Motion.emphasizedDecelerate(requireContext())).start();
-        fragmentGalleryImageLibraryBinding.shareFab.animate().translationY(0)
-                .setDuration(Motion.durationShort4(requireContext()))
-                .setInterpolator(Motion.emphasizedDecelerate(requireContext())).start();
     }
 
     @Override
@@ -488,34 +477,69 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
 //            navController.setGraph(navController.getGraph(), b);
     }
 
+    private void cancelBarMorph() {
+        if (pendingBarMorph != null) {
+            pendingBarMorph.removeListener();
+            pendingBarMorph = null;
+        }
+        if (barMorph != null) {
+            barMorph.cancel();
+            barMorph = null;
+        }
+    }
+
+    /** Morph only on mode changes, starting from the current footprint if interrupted. */
+    private void showSelectionControls(boolean selecting) {
+        FragmentGalleryImageLibraryBinding binding = fragmentGalleryImageLibraryBinding;
+        if (binding.getButtonsVisible() == selecting) return;
+        View from = selecting ? binding.galleryNavigation : binding.gallerySelectionBar;
+        View to = selecting ? binding.gallerySelectionBar : binding.galleryNavigation;
+        float width = from.getWidth() * from.getScaleX();
+        float height = from.getHeight() * from.getScaleY();
+        cancelBarMorph();
+        from.setScaleX(1f);
+        from.setScaleY(1f);
+        from.setTranslationY(0f);
+        binding.setButtonsVisible(selecting);
+        binding.executePendingBindings();
+        if (!to.isAttachedToWindow() || width <= 0 || height <= 0) return;
+        // A previously GONE bar needs its new measured width (including side insets).
+        pendingBarMorph = OneShotPreDrawListener.add(to, () -> {
+            pendingBarMorph = null;
+            if (to.getWidth() <= 0 || to.getHeight() <= 0) return;
+            float startX = width / to.getWidth();
+            float startY = height / to.getHeight();
+            barMorph = ValueAnimator.ofFloat(0f, 1f);
+            barMorph.setDuration(Motion.durationMedium2(to.getContext()));
+            barMorph.setInterpolator(Motion.emphasized(to.getContext()));
+            barMorph.addUpdateListener(anim -> {
+                float remaining = 1f - (float) anim.getAnimatedValue();
+                to.setScaleX(1f + (startX - 1f) * remaining);
+                to.setScaleY(1f + (startY - 1f) * remaining);
+                to.setTranslationY(to.getHeight() * (1f - to.getScaleY()) / 2f);
+            });
+            barMorph.start();
+        });
+    }
+
     @Override
     public void onImageSelectionChanged(int numOfSelectedFiles) {
-        fragmentGalleryImageLibraryBinding.setButtonsVisible(true);
-        fragmentGalleryImageLibraryBinding.setSelectedCount(String.valueOf(numOfSelectedFiles));
-        fragmentGalleryImageLibraryBinding.setCompareVisible(numOfSelectedFiles == 2
-                && imageGridAdapter.getSelectedItems().stream().noneMatch(item -> item.getFile().isZip()));
+        FragmentGalleryImageLibraryBinding binding = fragmentGalleryImageLibraryBinding;
+        showSelectionControls(true);
+        binding.selectionCount.setText(getString(R.string.gallery_selected_count, numOfSelectedFiles));
+        boolean canCompare = numOfSelectedFiles == 2 && imageGridAdapter.getSelectedItems().stream()
+                .noneMatch(item -> item.getFile().isBurstArchive());
+        binding.selectionCompare.setEnabled(canCompare);
+        binding.selectionCompare.setAlpha(canCompare ? 1f : 0.38f);
         updateRawBatchAction();
     }
 
     @Override
     public void onImageSelectionStopped() {
-        if (imageGridAdapter != null) {
-            imageGridAdapter.deselectAll();
-            if (isFABOpen) {
-                closeFABMenu();
-            }
-            if (fragmentGalleryImageLibraryBinding != null) {
-                fragmentGalleryImageLibraryBinding.setButtonsVisible(false);
-                updateRawBatchAction();
-            }
-        }
-    }
-
-    @Override
-    public void onPause() {
-        super.onPause();
-        if (isFABOpen) {
-            closeFABMenu();
+        if (imageGridAdapter != null) imageGridAdapter.deselectAll();
+        if (fragmentGalleryImageLibraryBinding != null) {
+            showSelectionControls(false);
+            updateRawBatchAction();
         }
     }
 
@@ -540,10 +564,42 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
             dragSelection = null;
         }
         if (destinationListener != null) navController.removeOnDestinationChangedListener(destinationListener);
+        cancelBarMorph();
+        fragmentGalleryImageLibraryBinding.libraryRawQueue.getRoot().removeCallbacks(clearDeleteFeedback);
+        deleteMessage = null;
+        if (imageGridAdapter != null) imageGridAdapter.deselectAll();
         recyclerView.setAdapter(null);
         imageGridAdapter = null;
         fragmentGalleryImageLibraryBinding = null;
         super.onDestroyView();
+    }
+
+    private String deleteMessage;
+    private final Runnable clearDeleteFeedback = () -> {
+        deleteMessage = null;
+        renderBubble(rawReprocessor.getState().getValue());
+    };
+
+    private void showDeleteFeedback(String message) {
+        if (message == null || fragmentGalleryImageLibraryBinding == null) return;
+        View bubble = fragmentGalleryImageLibraryBinding.libraryRawQueue.getRoot();
+        bubble.removeCallbacks(clearDeleteFeedback);
+        deleteMessage = message;
+        renderBubble(rawReprocessor.getState().getValue());
+        bubble.postDelayed(clearDeleteFeedback, DeleteFeedback.durationMillis(bubble.getContext()));
+    }
+
+    private void renderBubble(GalleryRawReprocessor.State state) {
+        GalleryRawQueueBubbleBinding bubble = fragmentGalleryImageLibraryBinding.libraryRawQueue;
+        boolean running = state != null && state.running;
+        bubble.getRoot().setVisibility(running || deleteMessage != null ? View.VISIBLE : View.GONE);
+        bubble.deleteFeedback.setText(deleteMessage);
+        bubble.deleteFeedback.setVisibility(deleteMessage != null ? View.VISIBLE : View.GONE);
+        int progressVisibility = running ? View.VISIBLE : View.GONE;
+        bubble.queueTitle.setVisibility(progressVisibility);
+        bubble.queueFile.setVisibility(progressVisibility);
+        bubble.queueProgress.setVisibility(progressVisibility);
+        if (running) RawQueueProgress.bind(bubble.queueTitle, bubble.queueFile, bubble.queueProgress, state);
     }
 
     public void handleImagesDeletedCallback(boolean isDeleted) {
@@ -551,19 +607,15 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
             List<GalleryItem> filesToDelete = imageGridAdapter.getSelectedItems();
 
             String numOfFiles = String.valueOf(filesToDelete.size());
-            String totalFileSize = FileUtils.byteCountToDisplaySize((int) filesToDelete.stream().mapToLong(value -> value.getFile().getSize()).sum());
+            String totalFileSize = android.text.format.Formatter.formatShortFileSize(requireContext(), filesToDelete.stream().mapToLong(value -> value.getFile().getSize()).sum());
             sourceItems.removeAll(filesToDelete);
             renderPhotos();
             if(sourceItems.isEmpty()) {
                 viewModel.setUpdatePending(true);
             }
-            Snackbar.make(getView(),
-                    getString(R.string.multiple_deleted_success, numOfFiles, totalFileSize),
-                    Snackbar.LENGTH_SHORT).show();
+            showDeleteFeedback(getString(R.string.multiple_deleted_success, numOfFiles, totalFileSize));
         } else {
-            Snackbar.make(getView(),
-                    "Deletion Failed!",
-                    Snackbar.LENGTH_SHORT).show();
+            showDeleteFeedback(getString(R.string.gallery_delete_failed));
         }
     }
 }

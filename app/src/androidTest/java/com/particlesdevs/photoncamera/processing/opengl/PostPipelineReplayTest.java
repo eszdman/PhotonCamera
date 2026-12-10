@@ -127,6 +127,9 @@ public class PostPipelineReplayTest {
                 pipeline.runCapture(input, p, frame);
                 assertEquals(settings.ultraHdr, frame.hasGainMap());
                 long elapsed = SystemClock.elapsedRealtimeNanos() - start;
+                assertTrue("Capture shares the native post timing boundary with replay",
+                        p.postProcessingTimeNs > 0 && p.postProcessingTimeNs <= elapsed);
+                timing.putString("post_processing_ms", Double.toString(p.postProcessingTimeNs / 1_000_000.0));
                 timing.putString("post_total_ms", Double.toString(elapsed / 1_000_000.0));
                 timing.putString("post_wall_stages_ms", p.postStages.trim());
                 if (!p.postGpuStages.isEmpty()) timing.putString("post_gpu_stages_ms", p.postGpuStages.trim());

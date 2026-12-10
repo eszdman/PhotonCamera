@@ -24,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.MimeTypeMap;
 import android.widget.ImageView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -56,9 +57,9 @@ import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
 import com.particlesdevs.photoncamera.gallery.files.ImageFile;
 import com.particlesdevs.photoncamera.gallery.helper.Constants;
 import com.particlesdevs.photoncamera.gallery.helper.GalleryShare;
-import com.particlesdevs.photoncamera.gallery.helper.GalleryRawReprocessor;
 import com.particlesdevs.photoncamera.gallery.helper.UltraHdrGalleryUtil;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
+import com.particlesdevs.photoncamera.gallery.ui.DeleteFeedback;
 import com.particlesdevs.photoncamera.gallery.viewmodel.ExifDialogViewModel;
 import com.particlesdevs.photoncamera.gallery.viewmodel.GalleryViewModel;
 import com.particlesdevs.photoncamera.gallery.views.CustomSSIV;
@@ -169,9 +170,15 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private Uri launchPreviewUri;
     private GalleryItem captionItem;
     private RequestManager imageRequests;
-    private int indexToDelete = -1;
+    private static final String PENDING_DELETE_URI = "pending_delete_uri";
+    private String pendingDeleteUri;
+    private TextView deleteFeedback;
+    private final Runnable hideDeleteFeedback = () -> {
+        TextView bubble = deleteFeedback;
+        bubble.animate().alpha(0f).setDuration(Motion.durationShort2(bubble.getContext()))
+                .withEndAction(() -> bubble.setVisibility(View.GONE)).start();
+    };
     private GalleryViewModel viewModel;
-    private GalleryRawReprocessor rawReprocessor;
     private ViewPager2.OnPageChangeCallback pageCallback;
     // Wait for a swipe to settle before starting histogram analysis.
     private final Runnable histogramUpdate = () -> {
@@ -202,12 +209,14 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         }
         if (savedInstanceState != null) {
             seek_position = savedInstanceState.getInt(Constants.IMAGE_POSITION_KEY, seek_position);
+            pendingDeleteUri = savedInstanceState.getString(PENDING_DELETE_URI);
         }
     }
 
     @Override
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putString(PENDING_DELETE_URI, pendingDeleteUri);
         if (viewPager != null) outState.putInt(Constants.IMAGE_POSITION_KEY, viewPager.getCurrentItem());
         else outState.putInt(Constants.IMAGE_POSITION_KEY, seek_position);
     }
@@ -218,7 +227,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         postponeEnterTransition(1000, java.util.concurrent.TimeUnit.MILLISECONDS);
         fragmentGalleryImageViewerBinding = DataBindingUtil.inflate(inflater, R.layout.fragment_gallery_image_viewer, container, false);
         viewModel = new ViewModelProvider(requireActivity()).get(GalleryViewModel.class);
-        rawReprocessor = new ViewModelProvider(requireActivity()).get(GalleryRawReprocessor.class);
         initialiseDataMembers();
         if (fragmentGalleryImageViewerBinding.hdrToggleText != null) {
             fragmentGalleryImageViewerBinding.hdrToggleText.setOnClickListener(this::onHdrToggleClicked);
@@ -229,6 +237,9 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     @Override
     public void onDestroyView() {
+        deleteFeedback.removeCallbacks(hideDeleteFeedback);
+        deleteFeedback.animate().cancel();
+        deleteFeedback = null;
         clearLaunchPreview();
         super.onDestroyView();
         if (viewPager != null) {
@@ -400,7 +411,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         fragmentGalleryImageViewerBinding.topControlsContainer.setOnGallery(this::onGalleryButtonClick);
         fragmentGalleryImageViewerBinding.topControlsContainer.setOnBack(this::onBack);
         fragmentGalleryImageViewerBinding.topControlsContainer.setOnQuickCompare(this::onQuickCompare);
-        fragmentGalleryImageViewerBinding.topControlsContainer.setOnReprocessRaw(this::onReprocessRaw);
         fragmentGalleryImageViewerBinding.exifLayout.setDescriptionExpanded(isDescriptionExpanded);
         updateDescriptionToggleUi();
         fragmentGalleryImageViewerBinding.exifLayout.exifDescriptionToggle.setOnClickListener(this::onDescriptionToggleClicked);
@@ -410,7 +420,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     @Override
     public void onViewCreated(@NonNull View view, Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
-        rawReprocessor.getState().observe(getViewLifecycleOwner(), state -> updateFileActions());
+        deleteFeedback = view.findViewById(R.id.viewer_delete_feedback);
         // Keep bottom controls above the transparent navigation bar.
         // The photo pager itself stays full-bleed behind it.
         View bottomControls = view.findViewById(R.id.bottom_controls_container);
@@ -599,12 +609,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (getActivity() != null) getActivity().finish();
     }
 
-    private void onReprocessRaw(View view) {
-        int position = viewPager == null ? -1 : viewPager.getCurrentItem();
-        if (position < 0 || position >= galleryItems.size() || isCompareMode()) return;
-        rawReprocessor.start(galleryItems.get(position).getFile());
-    }
-
     private void onQuickCompare(View view) {
         int otherPosition = comparisonPosition();
         if (otherPosition >= 0) {
@@ -621,7 +625,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         int current = viewPager.getCurrentItem();
         for (int offset = 1; offset < galleryItems.size(); offset++) {
             int candidate = (current + offset) % galleryItems.size();
-            if (!galleryItems.get(candidate).getFile().isZip()) return candidate;
+            if (!galleryItems.get(candidate).getFile().isBurstArchive()) return candidate;
         }
         return -1;
     }
@@ -629,34 +633,18 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private boolean isCurrentArchive() {
         int position = viewPager == null ? seek_position : viewPager.getCurrentItem();
         return galleryItems != null && position >= 0 && position < galleryItems.size()
-                && galleryItems.get(position).getFile().isZip();
+                && galleryItems.get(position).getFile().isBurstArchive();
     }
 
     private void updateFileActions() {
         if (fragmentGalleryImageViewerBinding == null) return;
-        int position = viewPager == null ? -1 : viewPager.getCurrentItem();
-        boolean raw = position >= 0 && position < galleryItems.size()
-                && GalleryRawReprocessor.isRaw(galleryItems.get(position).getFile());
-        boolean processing = rawReprocessor != null && rawReprocessor.isRunning();
-        fragmentGalleryImageViewerBinding.topControlsContainer.galleryReprocessRawButton
-                .setVisibility(!isCompareMode() && raw ? View.VISIBLE : View.GONE);
-        fragmentGalleryImageViewerBinding.topControlsContainer.galleryReprocessRawButton.setEnabled(raw && !processing);
-        fragmentGalleryImageViewerBinding.topControlsContainer.galleryReprocessRawButton.setContentDescription(
-                getString(processing ? R.string.gallery_reprocessing_raw : R.string.gallery_reprocess_raw));
-        fragmentGalleryImageViewerBinding.topControlsContainer.galleryReprocessRawIcon.setVisibility(processing ? View.GONE : View.VISIBLE);
-        fragmentGalleryImageViewerBinding.topControlsContainer.galleryReprocessRawProgress.setVisibility(processing ? View.VISIBLE : View.GONE);
         boolean archive = isCurrentArchive();
         fragmentGalleryImageViewerBinding.bottomControlsContainer.edit.setVisibility(archive ? View.INVISIBLE : View.VISIBLE);
-        fragmentGalleryImageViewerBinding.bottomControlsContainer.exif.setVisibility(archive ? View.INVISIBLE : View.VISIBLE);
+        fragmentGalleryImageViewerBinding.exifLayout.histogramContainer.setVisibility(archive ? View.GONE : View.VISIBLE);
         fragmentGalleryImageViewerBinding.topControlsContainer.galleryQuickCompareButton
                 .setVisibility(comparisonPosition() < 0 ? View.INVISIBLE : View.VISIBLE);
         fragmentGalleryImageViewerBinding.setMiniExifVisible(!archive && !fragmentGalleryImageViewerBinding.getButtonsVisible());
-        if (archive) {
-            isExifVisible = false;
-            fragmentGalleryImageViewerBinding.setExifDialogVisible(false);
-            resetScaleText();
-            clearExifBlur();
-        }
+        if (archive) resetScaleText();
     }
 
     private void rememberTransitionImage(int position) {
@@ -716,8 +704,9 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(getContext());
         builder.setMessage(R.string.sure_delete).setTitle(android.R.string.dialog_alert_title).setIcon(R.drawable.ic_delete).setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
                 .setPositiveButton(R.string.yes, (dialog, which) -> {
-                    indexToDelete = viewPager.getCurrentItem();
-                    GalleryFileOperations.deleteImageFiles(getActivity(), Collections.singletonList((ImageFile) galleryItems.get(indexToDelete).getFile()), this::handleImagesDeletedCallback);
+                    ImageFile file = (ImageFile) galleryItems.get(viewPager.getCurrentItem()).getFile();
+                    pendingDeleteUri = file.getFileUri().toString();
+                    GalleryFileOperations.deleteImageFiles(getActivity(), Collections.singletonList(file), this::handleImagesDeletedCallback);
                 });
         BlurSupport.show(builder.create());
     }
@@ -730,7 +719,6 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     }
 
     private void onExifButtonClick(View view) {
-        if (isCurrentArchive()) return;
         isExifVisible = !isExifVisible;
         fragmentGalleryImageViewerBinding.setExifDialogVisible(isExifVisible);
         updateExif();
@@ -750,7 +738,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 new ChangeBounds().setDuration(duration).setInterpolator(interpolator));
         fragmentGalleryImageViewerBinding.exifLayout.setDescriptionExpanded(isDescriptionExpanded);
         fragmentGalleryImageViewerBinding.exifLayout.executePendingBindings();
-        startDescriptionBlurClock(panel, duration, interpolator);
+        if (!isCurrentArchive()) startDescriptionBlurClock(panel, duration, interpolator);
         updateDescriptionToggleUi();
     }
 
@@ -839,25 +827,33 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (!isAdded() || viewPager == null) return;
         if (pageChanged) exifDialogViewModel.invalidatePendingHistogram();
         updateFileActions();
-        if (isCurrentArchive()) return;
+        viewPager.removeCallbacks(histogramUpdate);
         int position = viewPager.getCurrentItem();
         if (galleryItems != null && !galleryItems.isEmpty() && position < galleryItems.size()) {
             GalleryItem galleryItem = galleryItems.get(position);
             if (captionItem != galleryItem) {
                 captionItem = galleryItem;
-                exifDialogViewModel.getExifDataModel().setDescription(null);
-                exifDialogViewModel.getExifDataModel().setMiniText(galleryItem.getFile().getDisplayName());
+                exifDialogViewModel.showSelection(galleryItem.getFile());
             }
-            CustomSSIV page = getCurrentSSIV();
-            android.graphics.Point dimensions = page != null && page.isReady()
-                    ? new android.graphics.Point(page.getSWidth(), page.getSHeight()) : null;
-            exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem, dimensions);
-            exifDialogViewModel.preloadNeighbors(position > 0 ? galleryItems.get(position - 1) : null,
-                    position + 1 < galleryItems.size() ? galleryItems.get(position + 1) : null);
-            viewPager.removeCallbacks(histogramUpdate);
-            if (fragmentGalleryImageViewerBinding.getExifDialogVisible()) {
-                if (pageChanged) viewPager.postDelayed(histogramUpdate, 120);
-                else histogramUpdate.run();
+            boolean archive = galleryItem.getFile().isBurstArchive();
+            boolean detailsVisible = Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible());
+            if (archive && !detailsVisible) {
+                // An older ZIP can require streaming past its first RAW strip. Do not do
+                // that for a swipe or preview unless the details panel is actually open.
+                exifDialogViewModel.cancelPendingMetadata();
+            } else {
+                CustomSSIV page = archive ? null : getCurrentSSIV();
+                android.graphics.Point dimensions = page != null && page.isReady()
+                        ? new android.graphics.Point(page.getSWidth(), page.getSHeight()) : null;
+                exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem, dimensions);
+                if (!archive) {
+                    exifDialogViewModel.preloadNeighbors(position > 0 ? galleryItems.get(position - 1) : null,
+                            position + 1 < galleryItems.size() ? galleryItems.get(position + 1) : null);
+                    if (detailsVisible) {
+                        if (pageChanged) viewPager.postDelayed(histogramUpdate, 120);
+                        else histogramUpdate.run();
+                    }
+                }
             }
         }
         syncExifBlur();
@@ -873,8 +869,8 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             return;
         }
         boolean panelVisible = Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible());
-        if (!panelVisible || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            // Below API 33 there is no mask-after-blur; keep the opaque rounded panel.
+        if (!panelVisible || isCurrentArchive() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            // Archives have no photo preview; below API 33 there is no mask-after-blur.
             clearExifBlur();
             return;
         }
@@ -897,7 +893,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (!isAdded() || fragmentGalleryImageViewerBinding == null) {
             return;
         }
-        if (!Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible())) {
+        if (isCurrentArchive() || !Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible())) {
             return;
         }
         exifBlurRetries = 0;
@@ -915,7 +911,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (!isAdded() || fragmentGalleryImageViewerBinding == null) {
             return;
         }
-        if (!Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible())) {
+        if (isCurrentArchive() || !Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible())) {
             return;
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -1194,16 +1190,49 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private boolean isCompareMode() { return mode != null && mode.equalsIgnoreCase(Constants.COMPARE); }
 
+    private void showDeleteFeedback(String message) {
+        deleteFeedback.removeCallbacks(hideDeleteFeedback);
+        deleteFeedback.animate().cancel();
+        if (deleteFeedback.getVisibility() != View.VISIBLE) deleteFeedback.setAlpha(0f);
+        deleteFeedback.setVisibility(View.VISIBLE);
+        deleteFeedback.setText(message);
+        deleteFeedback.animate().alpha(1f).setDuration(Motion.durationShort3(requireContext()))
+                .setInterpolator(Motion.emphasized(requireContext())).start();
+        deleteFeedback.postDelayed(hideDeleteFeedback, DeleteFeedback.durationMillis(requireContext()));
+    }
+
     public void handleImagesDeletedCallback(boolean isDeleted) {
-        if (!isAdded()) return;
-        if (isDeleted && indexToDelete >= 0) {
-            galleryItems.remove(indexToDelete);
-            seek_position=indexToDelete;
-            if (!galleryItems.isEmpty()) initImageAdapter(galleryItems);
+        if (deleteFeedback == null || pendingDeleteUri == null) return;
+        String deletedUri = pendingDeleteUri;
+        pendingDeleteUri = null;
+        if (!isDeleted) {
+            showDeleteFeedback(getString(R.string.gallery_delete_failed));
+            return;
+        }
+        // A refresh while MediaStore asks for confirmation may reorder the folder.
+        for (int i = 0; i < galleryItems.size(); i++) {
+            if (deletedUri.equals(galleryItems.get(i).getFile().getFileUri().toString())) {
+                galleryItems.remove(i);
+                seek_position = i;
+                break;
+            }
+        }
+        String message = getString(R.string.image_deleted);
+        if (galleryItems.isEmpty()) {
+            viewModel.setUpdatePending(true);
+            androidx.navigation.NavBackStackEntry previous = navController.getPreviousBackStackEntry();
+            if (previous != null && previous.getDestination().getId() == R.id.imageLibraryFragment) {
+                Bundle result = new Bundle();
+                result.putString(DeleteFeedback.MESSAGE, message);
+                getParentFragmentManager().setFragmentResult(DeleteFeedback.RESULT_KEY, result);
+                navController.navigateUp();
+                return;
+            }
+            if (navController.navigateUp()) return;
+        } else {
+            initImageAdapter(galleryItems);
             updateExif();
-            Toast.makeText(getContext(), R.string.image_deleted, Toast.LENGTH_SHORT).show();
-            indexToDelete = -1;
-            if (galleryItems.isEmpty()) { viewModel.setUpdatePending(true); navController.navigateUp(); }
-        } else Toast.makeText(getContext(), "Deletion Failed!", Toast.LENGTH_SHORT).show();
+        }
+        showDeleteFeedback(message);
     }
 }

@@ -13,6 +13,8 @@ import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.util.Utilities;
 
 import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.text.NumberFormat;
 import java.util.Locale;
 import java.util.StringJoiner;
 
@@ -38,6 +40,46 @@ public final class GalleryExif {
         return details.length() == 0 ? filename : filename + "\n" + details;
     }
 
+    /** Reads burst details without opening any image decoder. */
+    @Nullable
+    static GalleryExif readArchive(ContentResolver resolver, Uri uri, String displayName) {
+        try (InputStream input = resolver.openInputStream(uri)) {
+            if (input != null) return fromArchive(BurstArchiveMetadata.read(input, displayName));
+        } catch (InterruptedIOException cancelled) {
+            return null;
+        } catch (Exception e) {
+            Log.d("GalleryExif", "Burst metadata unavailable: " + e.getMessage());
+        }
+        GalleryExif fallback = new GalleryExif();
+        fallback.date = BurstArchiveMetadata.captureDate(null, displayName);
+        return fallback;
+    }
+
+    private static GalleryExif fromArchive(BurstArchiveMetadata metadata) {
+        GalleryExif data = new GalleryExif();
+        data.make = metadata.make;
+        data.model = metadata.model;
+        data.date = metadata.date;
+        data.description = metadata.description;
+        if (metadata.width > 0 && metadata.height > 0) {
+            data.width = Integer.toString(metadata.width);
+            data.length = Integer.toString(metadata.height);
+            data.megapixels = String.format(Locale.US, "%.1f MP", (double) metadata.width * metadata.height / 1E6);
+        }
+        if (metadata.iso > 0) data.isoText = "ISO" + metadata.iso;
+        if (metadata.exposure > 0) data.exposureText = Utilities.formatExposureTime(metadata.exposure) + "s";
+        data.setLensDetails(metadata.aperture, metadata.focalLength);
+        return data;
+    }
+
+    private void setLensDetails(double aperture, double focalLength) {
+        NumberFormat lensValue = NumberFormat.getNumberInstance(Locale.getDefault());
+        lensValue.setGroupingUsed(false);
+        lensValue.setMaximumFractionDigits(3);
+        if (Double.isFinite(aperture) && aperture > 0) apertureText = "ƒ/" + lensValue.format(aperture);
+        if (Double.isFinite(focalLength) && focalLength > 0) focalText = lensValue.format(focalLength) + "mm";
+    }
+
     /** Runs on the metadata worker. */
     @Nullable
     public static GalleryExif read(ContentResolver contentResolver, Uri uri,
@@ -54,11 +96,12 @@ public final class GalleryExif {
             data.length = exifInterface.getAttribute(ExifInterface.TAG_IMAGE_LENGTH);
             String iso = exifInterface.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY);
             if (iso != null) data.isoText = "ISO" + iso;
-            String aperture = exifInterface.getAttribute(ExifInterface.TAG_F_NUMBER);
-            if (aperture != null) data.apertureText = "ƒ/" + aperture;
-            double focal = exifInterface.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0);
-            if (focal > 0) data.focalText = focal + "mm";
-            data.date = exifInterface.getAttribute(ExifInterface.TAG_DATETIME);
+            data.setLensDetails(exifInterface.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0),
+                    exifInterface.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0));
+            data.date = exifInterface.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
+            if (data.date == null || data.date.isEmpty()) {
+                data.date = exifInterface.getAttribute(ExifInterface.TAG_DATETIME);
+            }
             // getAttribute() sanitizes ASCII control characters (newlines -> '?'),
             // so decode the raw bytes to keep the parameter dump's line breaks.
             data.description = ExifDescriptionDecoder.decode(

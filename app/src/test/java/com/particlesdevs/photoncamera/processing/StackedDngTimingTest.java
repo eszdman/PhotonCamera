@@ -53,7 +53,7 @@ public class StackedDngTimingTest {
     }
 
     @Test
-    public void jpegMovesPerStageValuesIntoOrderedXmpWhileKeepingTotals() throws Exception {
+    public void renderedCaptureKeepsStageValuesInOrderedXmpAndTotalsInDescription() throws Exception {
         Parameters parameters = mock(Parameters.class, CALLS_REAL_METHODS);
         parameters.mergeTimeNs = 250_000_000;
         parameters.postProcessingTimeNs = 85_000_000;
@@ -65,7 +65,7 @@ public class StackedDngTimingTest {
         try (MockedStatic<PhotonCamera> camera = mockStatic(PhotonCamera.class);
              MockedStatic<PreferenceKeys> preferences = mockStatic(PreferenceKeys.class)) {
             camera.when(PhotonCamera::getSettings).thenReturn(new Settings());
-            data.setRenderedProcessing(parameters, false);
+            data.setRenderedProcessing(parameters);
         }
         assertTrue(data.IMAGE_DESCRIPTION.contains("TotalProcessingTime=335ms\n MergeTime=250ms\n PostProcessingTime=85ms"));
         assertTrue(data.IMAGE_DESCRIPTION.contains("FrameCount="));

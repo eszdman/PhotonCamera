@@ -129,7 +129,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         int start = Math.max(0, centerPos - 2);
         int end = Math.min(galleryItemList.size() - 1, centerPos + 2);
         for (int i = start; i <= end; i++) {
-            if (galleryItemList.get(i).getFile().isZip()) continue;
+            if (galleryItemList.get(i).getFile().isBurstArchive()) continue;
             if (hdrChecked[i] || hdrRequested[i] || hdrAvailable[i]) continue;
             String ext = "";
             try { ext = FileUtils.getExtension(galleryItemList.get(i).getFile().getDisplayName()); } catch (Exception ignored) {}
@@ -192,7 +192,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     @Override
     public void onBindViewHolder(@NonNull Holder holder, int position) {
         GalleryItem item = galleryItemList.get(position);
-        if (item.getFile().isZip()) {
+        if (item.getFile().isBurstArchive()) {
             TextView archive = holder.itemView.findViewById(R.id.archive_description);
             archive.setText(archive.getContext().getString(R.string.burst_archive_placeholder,
                     item.getFile().getDisplayName(), android.text.format.Formatter.formatFileSize(archive.getContext(), item.getFile().getSize())));
@@ -290,7 +290,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         prefetchHdrHeaders(appContext, centerPos);
         for (int i = Math.max(0, centerPos - 2); i <= Math.min(galleryItemList.size() - 1, centerPos + 2); i++) {
             GalleryItem item = galleryItemList.get(i);
-            if (item.getFile().isZip()) continue;
+            if (item.getFile().isBurstArchive()) continue;
             if (activeViews.containsKey(i)) continue;
             previewRequest(item).preload(PREVIEW_SIDE, PREVIEW_SIDE);
             if ("RAW".equals(item.getMediaTypeTag()) && Math.abs(centerPos - i) <= 1) {
@@ -376,7 +376,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
 
     @Override
     public int getItemViewType(int position) {
-        return galleryItemList.get(position).getFile().isZip() ? 1 : 0;
+        return galleryItemList.get(position).getFile().isBurstArchive() ? 1 : 0;
     }
 
     public boolean isHdrActive(int position) { return inBounds(position) && hdrActive[position]; }
@@ -388,7 +388,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
      */
     public void loadHdrForPosition(CustomSSIV scaleImageView, int position) {
         if (scaleImageView == null || !inBounds(position)) return;
-        if (galleryItemList.get(position).getFile().isZip()) return;
+        if (galleryItemList.get(position).getFile().isBurstArchive()) return;
         if (hdrRequested[position] || hdrActive[position]) return;
         Context ctx = scaleImageView.getContext();
         if (!UltraHdrGalleryUtil.isDeviceHdrCapable(ctx)) return;

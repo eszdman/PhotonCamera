@@ -141,21 +141,17 @@ public class UnlimitedProcessor extends ProcessorBase {
         } finally {
             Allocator.free(unlimitedBuffer);
         }
-        long renderStartNs;
         try (PostPipeline pipeline = new PostPipeline()) {
-            PhotonCamera.awaitVulkanPipelines();
-            renderStartNs = SystemClock.elapsedRealtimeNanos();
             pipeline.runCapture(unlimitedF16, parameters, frame);
         } finally {
             Allocator.free(unlimitedF16);
         }
-        parameters.postProcessingTimeNs = SystemClock.elapsedRealtimeNanos() - renderStartNs;
         Allocator.logStage(TAG, "post-raw-free");
         processingEventsListener.onProcessingFinished("Unlimited JPG Processing Finished");
         if (PhotonCamera.DEBUG) {
             parameters.peakMemoryMB = Allocator.getPeakMemoryMB();
         }
-        exifData.setRenderedProcessing(parameters, useHeic);
+        exifData.setRenderedProcessing(parameters);
         if (PhotonCamera.DEBUG) {
             Log.d(TAG, parameters.processingTimeDescription()
                     + " PeakMemory=" + parameters.peakMemoryMB + "MB");

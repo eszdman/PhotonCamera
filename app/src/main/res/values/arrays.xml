@@ -154,17 +154,25 @@
         <item>1920x1080</item>
         <item>1280x720</item>
     </string-array>
+    <string-array name="burst_container_entries">
+        <item>@string/off</item>
+        <item>@string/rawvideo_container_zip</item>
+        <item>CRAW</item>
+    </string-array>
+    <string-array name="burst_container_values" translatable="false">
+        <item>off</item>
+        <item>zip</item>
+        <item>craw</item>
+    </string-array>
     <string-array name="rawvideo_container_entries">
         <item>@string/rawvideo_container_dng</item>
         <item>@string/rawvideo_container_zip</item>
-        <item>@string/rawvideo_container_mcraw</item>
         <item>@string/rawvideo_container_craw_fast</item>
         <item>@string/rawvideo_container_craw_live</item>
     </string-array>
     <string-array name="rawvideo_container_entryvalues">
         <item>dng</item>
         <item>zip</item>
-        <item>mcraw</item>
         <item>craw_fast</item>
         <item>craw_live</item>
     </string-array>

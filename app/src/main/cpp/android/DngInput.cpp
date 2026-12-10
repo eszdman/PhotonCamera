@@ -1,9 +1,12 @@
-#include "DngInput.hpp"
+#include "MergedDng.hpp"
+#include "DngGainMaps.hpp"
+#include "encodeRaw.hpp"
 #include "halfConvert.h"
 #include <tinydng.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -163,8 +166,45 @@ float gain(const tinydng_gainmap& m,uint32_t x,uint32_t y,uint32_t width,uint32_
     auto at=[&](unsigned a,unsigned b){return m.pixels[(size_t(b)*m.map_points_h+a)*m.map_planes];};
     return (at(x0,y0)*(1-(px-x0))+at(x1,y0)*(px-x0))*(1-(py-y0))+(at(x0,y1)*(1-(px-x0))+at(x1,y1)*(px-x0))*(py-y0);
 }
+
+struct GainAxis {
+    unsigned first, second;
+    double fraction;
+};
+GainAxis gainAxis(unsigned coord, unsigned extent, double origin, double spacing, unsigned points) {
+    const double p=std::clamp(((coord+.5)/extent-origin)/spacing,0.,double(points-1));
+    const unsigned first=p;
+    return {first,std::min(first+1,points-1),p-first};
+}
+struct GainRow {
+    const float* first=nullptr;
+    const float* second=nullptr;
+    double fraction=0;
+    float at(const GainAxis& x) const {
+        // Same expression and final float rounding as gain(). Do not swap axes.
+        return (first[x.first]*(1-x.fraction)+first[x.second]*x.fraction)*(1-fraction)
+             + (second[x.first]*(1-x.fraction)+second[x.second]*x.fraction)*fraction;
+    }
+};
+using PhaseMaps = std::array<const tinydng_gainmap*,4>;
+bool getPhaseMaps(const tinydng_raw_info& raw, unsigned left, unsigned top, unsigned right, unsigned bottom,
+                  PhaseMaps& maps) {
+    // Bound the size of the column tables; unusual geometries use the generic loop.
+    if(raw.gainmap_count>maps.size() || (raw.gainmap_count && right-left>16384)) return false;
+    for(size_t i=0;i<raw.gainmap_count;++i) {
+        const auto& m=raw.gainmaps[i];
+        const unsigned xParity=(m.left^left)&1, yParity=(m.top^top)&1;
+        auto& slot=maps[yParity*2+xParity];
+        // The crop has even dimensions. Check both ends of this crop-relative
+        // phase so no bounds or pitch tests are needed inside the pixel loop.
+        if(slot || m.col_pitch!=2 || m.row_pitch!=2 || m.left>left+xParity || m.top>top+yParity ||
+           m.right<=right-2+xParity || m.bottom<=bottom-2+yParity) return false;
+        slot=&m;
+    }
+    return true;
+}
 } // namespace
-DngInput loadDng(const std::string& path,PostPipelineSettings& p,float noiseMultiplier) {
+DngInput loadDng(const std::string& path,PostPipelineSettings& p,float noiseMultiplier,bool readBurstExposure,MergedDngProfile* profile) {
     Document d; tinydng_error error{}; tinydng_config config{};
     config.max_image_pixels=100000000; config.max_images=128;
     d.context=tinydng_context_create(&config,&error); require(d.context,"Cannot allocate TinyDNG context");
@@ -230,7 +270,37 @@ DngInput loadDng(const std::string& path,PostPipelineSettings& p,float noiseMult
     color(colorInfo,p); p.tone.sensorPixels=result.size;
     const auto* exif=tinydng_document_exif(d.doc); unsigned orientation=image->exif.orientation;
     if(!orientation && exif) orientation=exif->orientation;
+    const auto& exposure = image->exif.has_iso || !exif ? image->exif : *exif;
+    if(exposure.has_iso && exposure.iso > 0 && exposure.iso <= INT32_MAX) result.iso = int(exposure.iso);
+    const char* description = image->exif.image_description;
+    if (!description && exif) description = exif->image_description;
+    if (readBurstExposure && description) {
+        const char* layer = std::strstr(description, "layerMpy=");
+        if (layer) {
+            char* end = nullptr;
+            result.layerMultiplier = std::strtof(layer + 9, &end);
+            require(end != layer+9 && std::isfinite(result.layerMultiplier) && result.layerMultiplier>0, "Invalid DNG burst exposure");
+        }
+    }
     require(orientation<=8,"Invalid DNG orientation");
+    if (profile) {
+        auto& out = profile->color;
+        auto copy = [](const auto& src, auto& dst) { std::copy(std::begin(src),std::end(src),std::begin(dst)); };
+        copy(colorInfo.color_matrix1, out.color_matrix1); copy(colorInfo.color_matrix2, out.color_matrix2);
+        copy(colorInfo.camera_calibration1, out.camera_calibration1); copy(colorInfo.camera_calibration2, out.camera_calibration2);
+        copy(colorInfo.forward_matrix1, out.forward_matrix1); copy(colorInfo.forward_matrix2, out.forward_matrix2);
+        copy(colorInfo.analog_balance, out.analog_balance); copy(colorInfo.as_shot_neutral, out.as_shot_neutral);
+        out.color_matrix_present = colorInfo.color_matrix_present;
+        out.camera_calibration_present = colorInfo.camera_calibration_present;
+        out.has_analog_balance = colorInfo.has_analog_balance; out.has_as_shot_neutral = colorInfo.has_as_shot_neutral;
+        out.calibration_illuminant1 = colorInfo.calibration_illuminant1;
+        out.calibration_illuminant2 = colorInfo.calibration_illuminant2;
+        profile->orientation = orientation ? orientation : 1;
+        if (exif && exif->make) profile->make = exif->make;
+        if (exif && exif->model) profile->model = exif->model;
+        if (exposure.has_exposure_time && exposure.exposure_time[1] > 0)
+            profile->exposure = double(exposure.exposure_time[0]) / exposure.exposure_time[1];
+    }
     // Display mirror flips the source Y axis, not the destination X axis.
     constexpr int rotations[]{0,0,180,180,0,90,90,270,270};
     p.display.rotationDegrees=rotations[orientation];
@@ -260,21 +330,128 @@ DngInput loadDng(const std::string& path,PostPipelineSettings& p,float noiseMult
     tinydng_decode_options decode{}; decode.num_threads=4;
     checked(tinydng_decode_image(d.context,d.doc,selected,&decode,&d.pixels,&error),error);
     require(d.pixels.data && (d.pixels.bits_per_sample==8 || d.pixels.bits_per_sample==16) && d.pixels.width==image->width && d.pixels.height==image->height && d.pixels.size>=uint64_t(image->width)*image->height*(d.pixels.bits_per_sample/8),"Invalid decoded DNG raster");
+    PhaseMaps phaseMaps{};
+    const bool phaseOnly=getPhaseMaps(r,left,top,right,bottom,phaseMaps);
+    std::array<std::vector<GainAxis>,4> gainColumns;
+    if(phaseOnly) for(unsigned phase=0;phase<phaseMaps.size();++phase) if(const auto* m=phaseMaps[phase]) {
+        auto& columns=gainColumns[phase];
+        columns.reserve(result.size.x/2);
+        for(unsigned x=left+(phase&1);x<right;x+=2)
+            columns.push_back(gainAxis(x,image->width,m->map_origin_h,m->map_spacing_h,m->map_points_h));
+    }
+
     result.pixels.resize(size_t(result.size.x)*result.size.y);
-    for(unsigned y=top;y<bottom;++y) for(unsigned x=left;x<right;++x) {
-        size_t index=size_t(y)*image->width+x; uint16_t sample;
-        if(d.pixels.bits_per_sample==8) sample=d.pixels.data[index]; else std::memcpy(&sample,d.pixels.data+2*index,2);
-        if(r.linearization_table_count) { require(sample<r.linearization_table_count,"DNG sample outside linearization table"); sample=r.linearization_table[sample]; }
-        double black=meta.black[((y-activeTop)%rows)*cols+(x-activeLeft)%cols];
-        if(!meta.deltaH.empty()) black+=meta.deltaH[x-activeLeft];
-        if(!meta.deltaV.empty()) black+=meta.deltaV[y-activeTop];
-        double white=r.white_level_present ? r.white_level[0] : (1u<<image->bits_per_sample)-1;
-        require(white>black && std::isfinite(black),"Invalid DNG black/white range");
-        float value=std::max(0.,(sample-black)/(white-black));
-        for(size_t i=0;i<r.gainmap_count;++i) value*=gain(r.gainmaps[i],x,y,image->width,image->height);
-        require(std::isfinite(value),"Nonfinite calibrated DNG sample");
-        result.pixels[size_t(y-top)*result.size.x+x-left]=f32ToF16(std::min(value,65504.f));
+    const double white=r.white_level_present ? r.white_level[0] : (1u<<image->bits_per_sample)-1;
+    const bool hasDeltaH=!meta.deltaH.empty(), hasDeltaV=!meta.deltaV.empty();
+    const unsigned sampleBytes=d.pixels.bits_per_sample/8;
+    for(unsigned y=top;y<bottom;++y) {
+        const unsigned rowPhase=((y-top)&1)*2;
+        GainRow gains[2];
+        if(phaseOnly) for(unsigned xParity=0;xParity<2;++xParity) if(const auto* m=phaseMaps[rowPhase+xParity]) {
+            const auto axis=gainAxis(y,image->height,m->map_origin_v,m->map_spacing_v,m->map_points_v);
+            gains[xParity]={m->pixels+size_t(axis.first)*m->map_points_h,
+                            m->pixels+size_t(axis.second)*m->map_points_h,axis.fraction};
+        }
+        const double* blackRow=meta.black.data()+((y-activeTop)%rows)*cols;
+        const double deltaV=hasDeltaV ? meta.deltaV[y-activeTop] : 0.;
+        // Without horizontal deltas, each row has at most two distinct levels.
+        double rowBlack[2]{}, rowRange[2]{};
+        if(!hasDeltaH) for(unsigned col=0;col<cols;++col) {
+            rowBlack[col]=blackRow[col];
+            if(hasDeltaV) rowBlack[col]+=deltaV;
+            rowRange[col]=white-rowBlack[col];
+        }
+        const auto* src=d.pixels.data+(size_t(y)*image->width+left)*sampleBytes;
+        auto* dst=result.pixels.data()+size_t(y-top)*result.size.x;
+        for(unsigned x=0;x<unsigned(result.size.x);++x) {
+            uint16_t sample;
+            if(sampleBytes==1) sample=src[x]; else std::memcpy(&sample,src+2*size_t(x),2);
+            if(r.linearization_table_count) { require(sample<r.linearization_table_count,"DNG sample outside linearization table"); sample=r.linearization_table[sample]; }
+            const unsigned col=(x+left-activeLeft)&(cols-1);
+            double black,range;
+            if(hasDeltaH) {
+                black=blackRow[col]+meta.deltaH[x+left-activeLeft];
+                if(hasDeltaV) black+=deltaV;
+                range=white-black;
+            } else {
+                black=rowBlack[col]; range=rowRange[col];
+            }
+            require(white>black && std::isfinite(black),"Invalid DNG black/white range");
+            float value=std::max(0.,(sample-black)/range);
+            if(phaseOnly) {
+                const auto& row=gains[x&1];
+                if(row.first) value*=row.at(gainColumns[rowPhase+(x&1)][x/2]);
+            } else {
+                for(size_t i=0;i<r.gainmap_count;++i) value*=gain(r.gainmaps[i],x+left,y,image->width,image->height);
+            }
+            require(std::isfinite(value),"Nonfinite calibrated DNG sample");
+            dst[x]=f32ToF16(std::min(value,65504.f));
+        }
     }
     return result;
+}
+
+void writeMergedDng(const std::string& path, const DngInput& merged, const PostPipelineSettings& p,
+                    MergedDngProfile& profile, double noiseS, double noiseO) {
+    const int w=merged.size.x, h=merged.size.y, phase=p.bayer.cfaPattern;
+    require(w>0 && h>0 && merged.pixels.size()==uint64_t(w)*h && phase>=0 && phase<4,
+            "Invalid merged Bayer plane");
+    auto raw=profile.color;
+    if (!raw.color_matrix_present) {
+        // CRAW stores the effective scene-calibrated raw-camera -> linear sRGB transform.
+        // DNG ColorMatrix is the reverse (XYZ -> camera), not the display RGB matrix.
+        Matrix sensor{}, display{};
+        std::copy(p.tone.sensorToIntermediate.begin(),p.tone.sensorToIntermediate.end(),sensor.begin());
+        std::copy(p.tone.intermediateToSRGB.begin(),p.tone.intermediateToSRGB.end(),display.begin());
+        const Matrix xyzToSrgb{3.2404542,-1.5371385,-.4985314,-.9692660,1.8760108,.0415560,.0556434,-.2040259,1.0572252};
+        auto xyzToCamera=multiply(inverse(multiply(display,sensor)),xyzToSrgb);
+        std::copy(xyzToCamera.begin(),xyzToCamera.end(),raw.color_matrix1);
+        std::copy(p.linear.whitePoint.begin(),p.linear.whitePoint.end(),raw.as_shot_neutral);
+        raw.color_matrix_present=raw.has_as_shot_neutral=1;
+        raw.calibration_illuminant1=TINYDNG_LIGHTSOURCE_D65;
+    }
+    raw.has_dng_version=raw.has_active_area=raw.black_level_present=raw.white_level_present=1;
+    raw.dng_version[0]=1; raw.dng_version[1]=3;
+    raw.active_area[2]=h; raw.active_area[3]=w; raw.white_level[0]=65535;
+    if (noiseS>0 && noiseO>=0 && std::isfinite(noiseS) && std::isfinite(noiseO)) {
+        raw.noise_profile_count=6;
+        for (int i=0;i<6;i+=2) { raw.noise_profile[i]=noiseS; raw.noise_profile[i+1]=noiseO; }
+    }
+    tinydng_gainmap maps[4]{}; std::vector<float> planes[4];
+    if (!profile.gain.empty()) {
+        const auto sz=p.bayer.mapSize;
+        require(profile.gain.size()==size_t(sz.x)*sz.y*4,"Invalid merged DNG shading grid");
+        buildDngGainMaps(maps,planes,phase,profile.gain.data(),0,0,w,h,sz.x,sz.y);
+        raw.gainmaps=maps; raw.gainmap_count=4;
+    }
+    tinydng_camera_metadata camera{};
+    camera.make=profile.make.empty()?nullptr:profile.make.c_str();
+    camera.model=profile.model.empty()?nullptr:profile.model.c_str();
+    camera.unique_model=camera.model?camera.model:"PhotonCamera burst";
+    camera.software="PhotonCamera";
+    camera.description=profile.description.empty() ? "PhotonCamera merged burst" : profile.description.c_str();
+    camera.orientation=profile.orientation; camera.iso=std::clamp(profile.iso,0,65535);
+    camera.exposure_seconds=profile.exposure;
+    camera.datetime=profile.datetime.empty()?nullptr:profile.datetime.c_str();
+    camera.f_number=profile.aperture; camera.focal_length_mm=profile.focalLength;
+    auto present=[](const double (&m)[9]) { return std::any_of(m,m+9,[](double x){return x!=0;}); };
+    if (raw.calibration_illuminant2 && present(raw.color_matrix2)) camera.color_matrix2=raw.color_matrix2;
+    if (present(raw.forward_matrix1)) camera.forward_matrix1=raw.forward_matrix1;
+    if (present(raw.forward_matrix2)) camera.forward_matrix2=raw.forward_matrix2;
+    if (present(raw.camera_calibration2)) camera.camera_calibration2=raw.camera_calibration2;
+    constexpr uint8_t rggb[]{0,1,1,2}; tinydng_cfa cfa{};
+    cfa.present=1; cfa.pattern_dim[0]=cfa.pattern_dim[1]=2; cfa.pattern_size=4;
+    for(int i=0;i<4;++i) cfa.pattern[i]=rggb[i^phase];
+    std::vector<uint16_t> pixels(merged.pixels.size()); const float black[4]{};
+    photon::encodeRawPlane(merged.pixels.data(),pixels.data(),w,h,65535,black);
+    tinydng_write_image image{}; image.width=w; image.height=h; image.samples_per_pixel=1;
+    image.bits_per_sample=16; image.cfa=&cfa; image.raw=&raw; image.camera=&camera;
+    image.xmp_packet=reinterpret_cast<const uint8_t*>(profile.xmp.data());
+    image.xmp_size=static_cast<uint32_t>(profile.xmp.size());
+    image.data=reinterpret_cast<const uint8_t*>(pixels.data()); image.data_size=pixels.size()*2;
+    tinydng_write_options options{}; options.as_dng=1; options.compression=TINYDNG_COMPRESSION_NEW_JPEG;
+    Document d; tinydng_error error{}; d.context=tinydng_context_create(nullptr,&error);
+    require(d.context,"Cannot allocate merged DNG writer");
+    checked(tinydng_write_file(d.context,path.c_str(),&image,&options,&error),error);
 }
 } // namespace photon::post

@@ -28,6 +28,15 @@ public class RawReprocessQueueTest {
         assertEquals(Arrays.asList("a.DNG", "b.dng"), visited);
     }
 
+    @Test public void admitsBurstsAndDngsTogetherButNotPendingArchives() {
+        RawReprocessQueue queue = new RawReprocessQueue();
+        assertEquals(3, queue.accept(Arrays.asList(input("still.DnG"), input("burst.ZIP"),
+                input("burst.CrAw"), input("burst.zip.pending"), input("burst.CrAw"))));
+        List<String> visited = new ArrayList<>();
+        queue.run(item -> { visited.add(item.name); return "output.jpg"; }, ignored -> {});
+        assertEquals(Arrays.asList("still.DnG", "burst.ZIP", "burst.CrAw"), visited);
+    }
+
     @Test public void rejectsEmptyAndBusyAndCopiesInputList() {
         RawReprocessQueue queue = new RawReprocessQueue();
         assertEquals(0, queue.accept(null));

@@ -57,7 +57,7 @@ public class CustomBinding {
     @BindingAdapter("loadImage")
     public static void loadImage(ImageView imageView, GalleryItem galleryItem) {
         if (galleryItem != null && galleryItem.getFile() != null && galleryItem.getFile().getFileUri() != null) {
-            if (galleryItem.getFile().isZip()) {
+            if (galleryItem.getFile().isBurstArchive()) {
                 Glide.with(imageView).clear(imageView);
                 imageView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
                 imageView.setImageResource(R.drawable.ic_photo_library);

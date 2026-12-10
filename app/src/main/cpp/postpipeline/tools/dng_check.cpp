@@ -1,4 +1,6 @@
-#include "android/DngInput.hpp"
+#include "android/MergedDng.hpp"
+#include <cstdio>
+#include <unistd.h>
 #include "halfConvert.h"
 #include <cmath>
 #include <iostream>
@@ -11,7 +13,19 @@ int main(int argc,char**argv) try {
     const int rotation[]{0,0,180,180,0,90,90,270,270};
     for(int o=1;o<=8;++o) for(auto endian:{"le","be"}) {
         PostPipelineSettings p;
-        auto d=loadDng(fixtures+"/test-"+std::to_string(o)+"-"+endian+".dng",p,1);
+        MergedDngProfile profile;
+        auto d=loadDng(fixtures+"/test-"+std::to_string(o)+"-"+endian+".dng",p,1,false,&profile);
+        char output[]="/tmp/photon-merged-check-XXXXXX";
+        int fd=mkstemp(output); check(fd>=0,"temporary DNG"); close(fd);
+        struct Cleanup { const char* path; ~Cleanup(){std::remove(path);} } cleanup{output};
+        writeMergedDng(output,d,p,profile,0.01,0.0001);
+        PostPipelineSettings replay;
+        auto saved=loadDng(output,replay,1);
+        check(saved.pixels==d.pixels,"merged DNG must retain linear Bayer samples");
+        check(replay.bayer.cfaPattern==p.bayer.cfaPattern && replay.linear.whitePoint==p.linear.whitePoint,
+              "merged DNG CFA and white balance");
+        check(replay.display.mirror==p.display.mirror && replay.display.rotationDegrees==p.display.rotationDegrees,
+              "merged DNG orientation");
         check(d.size.x==16&&d.size.y==16,"crop dimensions");check(p.bayer.cfaPattern==3,"odd crop CFA phase");
         check(d.pixels[0]==f32ToF16((512.f-3.5f)/(1023.f-3.5f)),"fractional black (first sample)");
         check(d.pixels[1]==f32ToF16((512.f-2.5f)/(1023.f-2.5f)),"fractional black (second sample)");

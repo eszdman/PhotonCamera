@@ -42,6 +42,13 @@ public final class ProcessingXmp {
                 + rdfDescription + "</rdf:RDF></x:xmpmeta>";
     }
 
+    /** RAW archives are saved before merge; record what was captured, not nonexistent processing timings. */
+    public static String burstInputPacket(String format, int frameCount) {
+        return packet("<rdf:Description rdf:about=\"\" xmlns:photon=\"" + NAMESPACE
+                + "\" photon:SourceFormat=\"" + attribute(format) + "\" photon:FrameCount=\"" + frameCount
+                + "\" photon:ProcessingStage=\"UnmergedCapture\"/>");
+    }
+
     /** Standard JPEG XMP APP1. Keep the even-byte padding used by the gain-map container. */
     public static byte[] app1(byte[] packet) {
         int size = 2 + IDENTIFIER.length + packet.length;

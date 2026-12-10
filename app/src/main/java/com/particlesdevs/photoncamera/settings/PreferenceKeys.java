@@ -12,7 +12,6 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
-import com.particlesdevs.photoncamera.util.McrawWriter;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -81,6 +80,18 @@ public class PreferenceKeys {
 
     public static void initialise(SettingsManager settingsManager) {
         preferenceKeys = new PreferenceKeys(settingsManager);
+        // Normalize before ListPreference reads the former switch's key.
+        Map<String, ?> preferences = settingsManager.getDefaultPreferences().getAll();
+        Object stored = preferences.get(Key.KEY_SAVE_BURST_DNGS.mValue);
+        String mode = BurstSaveMode.parse(stored).value;
+        if (stored != null && !mode.equals(stored)) {
+            settingsManager.set(SCOPE_GLOBAL, Key.KEY_SAVE_BURST_DNGS, mode);
+        }
+        Object container = preferences.get(Key.KEY_RAWVIDEO_CONTAINER.mValue);
+        String available = resolveRawVideoContainer(container, preferences.get(Key.KEY_RAWVIDEO_WRITE_ZIP.mValue));
+        if (!available.equals(container)) {
+            settingsManager.set(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, available);
+        }
     }
     public static void setDefaults(Context context) {
         SettingsManager settingsManager = preferenceKeys.settingsManager;
@@ -125,16 +136,7 @@ public class PreferenceKeys {
         settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_AUDIO_SOURCE, resources.getString(R.string.audio_source_default));
         settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_LENS_BAR_POSITION, resources.getString(R.string.pref_lens_bar_position_default));
         settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_DOWNSCALE_4X, false);
-        settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_WRITE_ZIP, true);
         settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CROP_169, true);
-        // Migrate the legacy "Write ZIP" switch into the container selector
-        // (true -> zip, false -> dng) the first time the new key is seen.
-        if (!settingsManager.getDefaultPreferences().contains(Key.KEY_RAWVIDEO_CONTAINER.mValue)) {
-            settingsManager.set(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER,
-                    settingsManager.getBoolean(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_WRITE_ZIP)
-                            ? CONTAINER_ZIP : CONTAINER_DNG);
-        }
-        settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, CONTAINER_ZIP);
 
         settingsManager.setDefaults(Key.CAMERA_ID, resources.getString(R.string.camera_id_default), new String[]{"0", "1"});
         settingsManager.setDefaults(Key.TONEMAP, resources.getString(R.string.tonemap_default), new String[]{resources.getString(R.string.tonemap_default)});
@@ -210,7 +212,11 @@ public class PreferenceKeys {
             // Normalize boolean values to the "1"/"0" String convention used by
             // SettingsManager/ManagedSwitchPreference. This also fixes up legacy
             // data that may have been serialized as a raw Boolean ("true"/"false").
-            if (value instanceof Boolean) {
+            if (Key.KEY_SAVE_BURST_DNGS.mValue.equals(key)) {
+                value = BurstSaveMode.parse(value).value;
+            } else if (Key.KEY_RAWVIDEO_CONTAINER.mValue.equals(key)) {
+                value = resolveRawVideoContainer(value, null);
+            } else if (value instanceof Boolean) {
                 value = ((Boolean) value) ? "1" : "0";
             }
             settingsManager.set(SCOPE_GLOBAL, key, value.toString());
@@ -335,10 +341,9 @@ public class PreferenceKeys {
         return getBool(Key.KEY_SAVE_HEIC);
     }
 
-    /** True when Save burst as ZIP is on. Keep the existing preference key so
-     * previously enabled burst saving continues to work. */
-    public static boolean isSaveBurstDngsOn() {
-        return getBool(Key.KEY_SAVE_BURST_DNGS);
+    public static BurstSaveMode getBurstSaveMode() {
+        return BurstSaveMode.parse(preferenceKeys.settingsManager.getString(SCOPE_GLOBAL,
+                Key.KEY_SAVE_BURST_DNGS, BurstSaveMode.OFF.value));
     }
 
     /** True when the current Save mode writes a DNG (RAW+JPEG, RAW). */
@@ -739,7 +744,6 @@ public class PreferenceKeys {
     /** Raw video container selector values. */
     public static final String CONTAINER_DNG = "dng";
     public static final String CONTAINER_ZIP = "zip";
-    public static final String CONTAINER_MCRAW = "mcraw";
     public static final String CONTAINER_CRAW_FAST = "craw_fast";
     public static final String CONTAINER_CRAW_LIVE = "craw_live";
 
@@ -747,19 +751,25 @@ public class PreferenceKeys {
         return CONTAINER_CRAW_FAST.equals(value) || CONTAINER_CRAW_LIVE.equals(value);
     }
 
-    public static String getRawVideoContainer() {
-        String value = preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, CONTAINER_ZIP);
-        if (CONTAINER_MCRAW.equals(value)) {
-            return McrawWriter.isAvailable() ? value : CONTAINER_ZIP;
+    private static String resolveRawVideoContainer(Object value, Object legacyWriteZip) {
+        if (value instanceof String) {
+            String container = (String) value;
+            if (isCrawContainer(container) || CONTAINER_DNG.equals(container) || CONTAINER_ZIP.equals(container)) {
+                return container;
+            }
         }
-        if (isCrawContainer(value) || CONTAINER_DNG.equals(value)) {
-            return value;
+        if (value == null && legacyWriteZip != null) {
+            // Old installs without a container selector still use the DNG/ZIP switch.
+            String legacyValue = legacyWriteZip.toString();
+            return "0".equals(legacyValue) || "false".equalsIgnoreCase(legacyValue) ? CONTAINER_DNG : CONTAINER_ZIP;
         }
-        return CONTAINER_ZIP;
+        // New installs and the retired MediaCinemaRAW option use CRAW Fast.
+        return CONTAINER_CRAW_FAST;
     }
 
-    public static boolean isRawVideoWriteZip() {
-        return CONTAINER_ZIP.equals(getRawVideoContainer());
+    public static String getRawVideoContainer() {
+        String value = preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, CONTAINER_CRAW_FAST);
+        return resolveRawVideoContainer(value, null);
     }
 
     public static boolean isRawVideoCrop169() {

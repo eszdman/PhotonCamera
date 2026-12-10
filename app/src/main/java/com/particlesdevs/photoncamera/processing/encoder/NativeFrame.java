@@ -19,6 +19,17 @@ public final class NativeFrame implements AutoCloseable {
     private long handle;
     private int width, height;
     private int gainWidth, gainHeight;
+    private String replayDescription, replayStages;
+
+    /** Attach facts about this render, not the processing timings of the source DNG. */
+    public void setReplayProcessing(String description, String stages) {
+        replayDescription = description;
+        replayStages = stages;
+    }
+
+    void applyReplayProcessing(ParseExif.ExifData exif) {
+        if (exif != null && replayDescription != null) exif.setReplayProcessing(replayDescription, replayStages);
+    }
 
     private synchronized void adopt(long frame, int w, int h, int gw, int gh) {
         if (handle != 0) throw new IllegalStateException("Capture already owns a rendered frame");
@@ -42,7 +53,7 @@ public final class NativeFrame implements AutoCloseable {
         int quality = hdr ? 95 : ImageSaver.JPG_QUALITY;
         byte[] app1 = null;
         if (exif != null) {
-            exif.setRenderedJpeg(width, height, quality);
+            exif.setRenderedSize(width, height);
             app1 = ParseExif.buildApp1Segment(exif);
             if (hdr && app1 == null) throw new IOException("Cannot build Ultra HDR EXIF");
             if (!hdr && app1 != null && !exif.timingRdf.isEmpty()) {
@@ -55,22 +66,20 @@ public final class NativeFrame implements AutoCloseable {
             else writeBase(handle, out.getFd(), quality, app1);
         }
         if (exif != null && app1 == null)
-            ImageSaver.Util.writeJpegExif(dest, width, height, quality, exif);
+            ImageSaver.Util.writeJpegExif(dest, exif);
     }
 
     synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr) throws Exception {
         requireOpen();
-        if (exif != null) {
-            exif.IMAGE_WIDTH = String.valueOf(width);
-            exif.IMAGE_LENGTH = String.valueOf(height);
-        }
+        if (exif != null) exif.setRenderedSize(width, height);
         ByteBuffer base = pixels(handle, false);
         if (hdr) {
             float max = normalizeGain(handle);
             UltraHdrHeicEncoder.encodeToFile(dest, base, width, height, pixels(handle, true),
                     gainWidth, gainHeight, max, exif);
         } else {
-            StillHeicEncoder.encodeToFile(dest, base, width, height, ExifBlob.fromExifData(exif), true);
+            StillHeicEncoder.encodeToFile(dest, base, width, height, ExifBlob.fromExifData(exif),
+                    true, exif == null ? null : exif.timingRdf);
         }
     }
 

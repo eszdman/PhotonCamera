@@ -1,0 +1,217 @@
+package com.particlesdevs.photoncamera.processing.postpipeline;
+
+import androidx.annotation.Keep;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.api.ExifLensValues;
+import com.particlesdevs.photoncamera.api.ParseExif;
+import com.particlesdevs.photoncamera.processing.ImagePath;
+import com.particlesdevs.photoncamera.processing.ProcessingDescription;
+import com.particlesdevs.photoncamera.processing.ProcessingXmp;
+import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
+import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Locale;
+
+/** Camera-independent replay through native ESD4D alignment/merge and the current post pipeline. */
+@Keep
+public final class BurstReprocessor {
+    private final File input, cacheDir;
+    private final boolean craw;
+    private final String dateFromName;
+    private final byte[] mergedPath; // Borrowed by the synchronous native merge only.
+    private final double[] tuning = TunableSettingsAdapter.mergePacket(
+            PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll());
+    private final float strength;
+    private final ProcessingDescription descriptionSettings;
+    private int frameCount;
+    private long archiveReadNs;
+    private String cameraId;
+    private Boolean hasGainMap;
+    private double focalLength = Double.NaN;
+    long mergeNs;
+    String mergeStages = "";
+
+    String describe(String timings) {
+        return descriptionSettings.format(hasGainMap, frameCount, cameraId, focalLength,
+                craw ? "CRAW" : "ZIP", timings, null);
+    }
+
+    String archiveReadStage() {
+        return String.format(Locale.ROOT, " readArchive=%.1f", archiveReadNs / 1e6);
+    }
+
+    // Called from native after merge, before writing the pre-tone-map DNG.
+    private byte[][] mergedMetadata(int count, long mergeNs, long archiveReadNs, double focalLength,
+                                    String wall, String gpu, String alignment) {
+        frameCount = count;
+        this.mergeNs = mergeNs;
+        this.archiveReadNs = archiveReadNs;
+        if (focalLength > 0) this.focalLength = focalLength;
+        mergeStages = "\n VulkanMergeWallMs=" + wall;
+        if (!gpu.isEmpty()) mergeStages += "\n VulkanMergeGpuMs=" + gpu;
+        if (!alignment.isEmpty()) mergeStages += "\n HalideWorkerOverlapMs=" + alignment;
+        if (mergedPath == null) return null;
+        String timings = ProcessingDescription.timingSummary(archiveReadNs + mergeNs, archiveReadNs, mergeNs, 0);
+        String description = "PhotonCamera merged burst\n\n" + describe(timings);
+        String packet = ProcessingXmp.packet(ProcessingXmp.rdfDescription(
+                mergeStages + "\n ReplayWallMs=" + archiveReadStage()));
+        return new byte[][]{description.getBytes(StandardCharsets.UTF_8), packet.getBytes(StandardCharsets.UTF_8)};
+    }
+
+    private BurstReprocessor(File input, File cacheDir, boolean craw, String displayName, File mergedDng,
+                             ProcessingDescription descriptionSettings) {
+        this.input = input; this.cacheDir = cacheDir; this.craw = craw;
+        this.dateFromName = ImagePath.captureDateTime(ImagePath.burstCaptureStem(displayName));
+        this.mergedPath = mergedDng == null ? null : path(mergedDng);
+        this.descriptionSettings = descriptionSettings;
+        this.strength = descriptionSettings.mergeStrength;
+    }
+
+    /** Synchronous: call on a worker thread. The caller owns and must close the returned frame. */
+    public static NativeFrame render(File input, File cacheDir) throws IOException {
+        return render(input, cacheDir, null);
+    }
+
+    /** Also write the merged, pre-tone-map Bayer plane to a new caller-owned staging file.
+     * Existing files are never replaced. A failed render removes its incomplete output. */
+    public static NativeFrame render(File input, File cacheDir, File mergedDng) throws IOException {
+        return render(input, cacheDir, mergedDng, null);
+    }
+
+    /** Keep the source display name when the input was staged from a content URI. */
+    public static NativeFrame render(File input, File cacheDir, String displayName, File mergedDng) throws IOException {
+        return render(input, cacheDir, mergedDng, null, displayName);
+    }
+
+    /** Package-private benchmark hook: retains the caller's native stage timings. */
+    static NativeFrame render(File input, File cacheDir, File mergedDng, NativePost post) throws IOException {
+        return render(input, cacheDir, mergedDng, post, input == null ? null : input.getName());
+    }
+
+    private static NativeFrame render(File input, File cacheDir, File mergedDng, NativePost post,
+                                      String displayName) throws IOException {
+        if (input == null || !input.isFile() || cacheDir == null || !cacheDir.isDirectory())
+            throw new IOException("Missing burst archive or cache directory");
+        int magic;
+        try (DataInputStream stream = new DataInputStream(new FileInputStream(input))) { magic = stream.readInt(); }
+        if (magic != 0x43524157 && magic != 0x504b0304) throw new IOException("Not a CRAW or ZIP burst");
+        NativeFrame frame = new NativeFrame();
+        boolean success = false, reserved = false;
+        try {
+            if (mergedDng != null) {
+                java.nio.file.Files.createFile(mergedDng.toPath());
+                reserved = true;
+            }
+            NativePost replay = post == null ? new NativePost() : post;
+            BurstReprocessor archive = new BurstReprocessor(input, cacheDir, magic == 0x43524157,
+                    displayName, mergedDng, replay.replayDescription);
+            replay.runArchive(archive, frame);
+            success = true;
+            return frame;
+        } catch (RuntimeException | LinkageError e) {
+            throw new IOException("Cannot reprocess burst: " + e.getMessage(), e);
+        } finally {
+            if (!success) {
+                frame.close();
+                if (reserved) java.nio.file.Files.deleteIfExists(mergedDng.toPath());
+            }
+        }
+    }
+
+    // JNI calls back synchronously while the stack-owned native collector is alive.
+    private void collect(long handle) throws IOException {
+        if (craw) readCraw(handle, path(input));
+        else {
+            boolean[] first = {true};
+            BurstZipReader.read(input, cacheDir, file -> {
+                addDng(handle, path(file));
+                if (first[0]) {
+                    ParseExif.ExifData exif = ParseExif.fromReprocessedDng(file);
+                    String date = exif.DATETIME_ORIGINAL != null ? exif.DATETIME_ORIGINAL : exif.DATETIME;
+                    captureMetadata(handle, exif.MAKE, exif.MODEL, date == null ? dateFromName : date,
+                            lensForDng(exif.F_NUMBER), lensForDng(exif.FOCAL_LENGTH));
+                }
+                first[0] = false;
+            });
+        }
+    }
+    private static byte[] path(File f) { return f.getAbsolutePath().getBytes(StandardCharsets.UTF_8); }
+    private static native void addDng(long handle, byte[] path) throws IOException;
+    private native void readCraw(long handle, byte[] path) throws IOException;
+
+    private static float[] array(JSONObject object, String key, int size) throws JSONException {
+        JSONArray source = object.getJSONArray(key);
+        if (source.length() != size) throw new JSONException("Invalid " + key);
+        float[] values = new float[size];
+        for (int i = 0; i < size; i++) {
+            values[i] = (float) source.getDouble(i);
+            if (!Float.isFinite(values[i])) throw new JSONException("Non-finite " + key);
+        }
+        return values;
+    }
+    private static JSONObject json(byte[] data) throws JSONException {
+        return new JSONObject(new String(data, StandardCharsets.UTF_8));
+    }
+    private void readMeta(long handle, byte[] bytes) throws IOException {
+        try {
+            JSONObject root = json(bytes), s = root.getJSONObject("sensor");
+            if (root.getInt("photon_burst_version") != 1) throw new IOException("Not a supported still CRAW");
+            JSONObject camera = root.optJSONObject("camera"), lens = root.optJSONObject("lens");
+            if (camera != null && !camera.isNull("camera_id")) cameraId = camera.optString("camera_id", null);
+            String date = root.optString("capture_datetime", "");
+            captureMetadata(handle, camera == null ? null : camera.optString("make", null),
+                    camera == null ? null : camera.optString("model", null),
+                    date.isEmpty() ? dateFromName : date,
+                    lensValue(lens, "aperture", "apertures"), lensValue(lens, "focal_length", "focal_lengths"));
+            int cfa = Arrays.asList("RGGB", "GRBG", "GBRG", "BGGR").indexOf(s.getString("cfa"));
+            int mw = 1, mh = 1;
+            float[] gain = {1,1,1,1};
+            hasGainMap = s.has("gain_map");
+            if (hasGainMap) {
+                mw = s.getInt("gain_map_width"); mh = s.getInt("gain_map_height");
+                if (mw < 1 || mh < 1 || (long) mw*mh > 65536) throw new IOException("Invalid CRAW gain map");
+                gain = array(s, "gain_map", 4*mw*mh);
+            }
+            calibrate(handle, s.getInt("width"), s.getInt("height"), cfa, s.getInt("white_level"),
+                    array(s,"black_level",4), root.getJSONObject("video").getInt("rotation"),
+                    array(s,"white_point",3), array(s,"sensor_to_intermediate",9), array(s,"intermediate_to_srgb",9),
+                    s.has("noise_profile") ? array(s,"noise_profile",6) : new float[6], mw, mh, gain);
+        } catch (JSONException e) { throw new IOException("Invalid CRAW calibration: " + e.getMessage(), e); }
+    }
+    private double[] readFrameMeta(byte[] bytes) throws IOException {
+        try {
+            JSONObject frame = json(bytes);
+            return new double[]{frame.getInt("iso"), frame.getDouble("layer_mpy"),
+                    frame.optLong("exposure_ns", 0) * 1e-9,
+                    lensForDng(frame.optString("aperture", null)),
+                    lensForDng(frame.optString("focal_length", null))};
+        } catch (JSONException e) { throw new IOException("Invalid CRAW exposure metadata", e); }
+    }
+    private static double lensValue(JSONObject lens, String selected, String available) {
+        if (lens == null) return 0;
+        double value = lensForDng(lens.optString(selected, null));
+        if (value > 0) return value;
+        // Older still archives saved only available values. A fixed lens is unambiguous;
+        // never guess which entry was used on cameras with multiple apertures/focal lengths.
+        JSONArray values = lens.optJSONArray(available);
+        return values != null && values.length() == 1 ? lensForDng(values.optString(0, null)) : 0;
+    }
+    private static double lensForDng(String value) {
+        if (value == null) return 0;
+        try {
+            String[] parts = value.split("/", -1);
+            double number = parts.length == 1 ? Double.parseDouble(parts[0])
+                    : parts.length == 2 ? Double.parseDouble(parts[0]) / Double.parseDouble(parts[1]) : 0;
+            return ExifLensValues.forTinyDng(number);
+        } catch (NumberFormatException ignored) { return 0; }
+    }
+    private static native void captureMetadata(long handle, String make, String model, String datetime,
+            double aperture, double focalLength) throws IOException;
+    private static native void calibrate(long handle, int w, int h, int cfa, int white, float[] black, int rotation,
+            float[] neutral, float[] sensorMatrix, float[] displayMatrix, float[] noise, int mw, int mh, float[] gain) throws IOException;
+}

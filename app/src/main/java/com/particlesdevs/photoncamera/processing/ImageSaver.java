@@ -125,10 +125,7 @@ public class ImageSaver {
     }
 
     public static class Util {
-        public static void writeJpegExif(Path file, int width, int height, int quality,
-                                         ParseExif.ExifData exif) throws IOException {
-            if (exif == null) return;
-            exif.setRenderedJpeg(width, height, quality);
+        public static void writeJpegExif(Path file, ParseExif.ExifData exif) throws IOException {
             ExifInterface inter = ParseExif.setJpegAttributes(file.toFile(), exif);
             if (inter == null) throw new IOException("Cannot open rendered JPEG for EXIF");
             if (!exif.timingRdf.isEmpty())
@@ -169,28 +166,71 @@ public class ImageSaver {
             }
         }
 
+        private interface RawConsumer { void write(ByteBuffer raw) throws IOException; }
+
+        /** Export borrows the merge buffer; unpack at most one frame at a time. */
+        private static void withRaw16(BurstFrame frame, RawConsumer consumer) throws IOException {
+            if (frame.packedBits == 0) {
+                consumer.write(frame.buffer);
+                return;
+            }
+            int pixels = Math.multiplyExact(frame.width, frame.height);
+            ByteBuffer raw = Allocator.allocate(Math.multiplyExact(pixels, 2));
+            if (raw == null) throw new IOException("Burst frame unpack allocation failed");
+            try {
+                Allocator.unpack16(raw, frame.buffer, pixels, frame.packedBits);
+                consumer.write(raw);
+            } finally {
+                Allocator.free(raw);
+            }
+        }
+
+        public static boolean saveBurstCraw(String stem, ArrayList<BurstFrame> frames,
+                Parameters p, CameraCharacteristics characteristics, CaptureResult result,
+                double[] noise) {
+            try {
+                long origin = frames.get(0).timestamp;
+                for (BurstFrame frame : frames) origin = Math.min(origin, frame.timestamp);
+                final long firstTs = origin;
+                String metadata = BurstCrawMetadata.build(characteristics, result,
+                        PhotonCamera.getSettings().mCameraID, p, noise, origin,
+                        ImagePath.captureDateTime(stem), frames.size());
+                BurstArchiveStore.saveCraw(PhotonCamera.getAppContext(), stem, metadata, writer -> {
+                    long previous = -1;
+                    for (BurstFrame frame : frames) {
+                        // Preserve merge order (anchor first), even if not chronological. Keep
+                        // the real capture timestamp in frame metadata for exact replay.
+                        long ts = Math.max(previous + 1, frame.timestamp - firstTs);
+                        previous = ts;
+                        String frameMetadata;
+                        try {
+                            frameMetadata = new org.json.JSONObject().put("sensor_timestamp_ns", frame.timestamp)
+                                    .put("exposure_ns", Math.round(frame.exposureTime * 1e9))
+                                    .put("iso", frame.iso).put("layer_mpy", frame.layerMpy).toString();
+                        } catch (org.json.JSONException e) { throw new IOException("Invalid burst metadata", e); }
+                        withRaw16(frame, raw -> writer.writeRaw16Frame(raw, frame.width, frame.height,
+                                p.cfaPattern, ts, frameMetadata));
+                    }
+                });
+                return true;
+            } catch (Exception e) {
+                Log.e(TAG, "Burst CRAW save failed: " + Log.getStackTraceString(e));
+                return false;
+            }
+        }
+
         /** Saves the merge inputs in one ZIP; borrowed input buffers remain owned by the caller. */
         public static boolean saveBurstZip(String stem, ArrayList<BurstFrame> frames,
                                             Parameters parameters, short[] sensorBlackLevel,
                                             int sensorWhiteLevel, double[] singleFrameNoise) {
             try {
+                String description = parameters.burstInputDescription(frames.size());
+                String xmp = ProcessingXmp.burstInputPacket("ZIP", frames.size());
+                String captureDate = ImagePath.captureDateTime(stem);
                 BurstArchiveStore.save(PhotonCamera.getAppContext(), stem, frames.size(), (index, output) -> {
                     BurstFrame frame = frames.get(index);
-                    ByteBuffer unpacked = null;
-                    try {
-                        ByteBuffer raw = frame.buffer;
-                        if (frame.packedBits > 0) {
-                            unpacked = Allocator.allocate(frame.width * frame.height * 2);
-                            if (unpacked == null) throw new IOException("Burst frame unpack allocation failed");
-                            Allocator.unpack16(unpacked, frame.buffer,
-                                    frame.width * frame.height, frame.packedBits);
-                            raw = unpacked;
-                        }
-                        writeBurstFrameDng(output, raw, parameters, frame, sensorBlackLevel,
-                                sensorWhiteLevel, singleFrameNoise);
-                    } finally {
-                        if (unpacked != null) Allocator.free(unpacked);
-                    }
+                    withRaw16(frame, raw -> writeBurstFrameDng(output, raw, parameters, frame,
+                            sensorBlackLevel, sensorWhiteLevel, singleFrameNoise, description, xmp, captureDate));
                 });
                 return true;
             } catch (Exception e) {
@@ -203,7 +243,8 @@ public class ImageSaver {
         private static void writeBurstFrameDng(OutputStream output, ByteBuffer raw,
                                                 Parameters parameters, BurstFrame frame,
                                                 short[] sensorBlackLevel, int sensorWhiteLevel,
-                                                double[] singleFrameNoise) {
+                                                double[] singleFrameNoise, String description,
+                                                String xmp, String captureDate) {
             DngCreator dngCreator = new DngCreator();
             try {
                 dngCreator.setParameters(parameters);
@@ -216,8 +257,10 @@ public class ImageSaver {
                     dngCreator.setNoiseProfile(singleFrameNoise);
                 }
                 dngCreator.setDescription(String.format(java.util.Locale.ROOT,
-                        "PhotonCamera burst frame layerMpy=%.4f timestamp=%d ns",
-                        frame.layerMpy, frame.timestamp));
+                        "PhotonCamera burst frame layerMpy=%.4f timestamp=%d ns\n\n%s",
+                        frame.layerMpy, frame.timestamp, description));
+                dngCreator.setXmpPacket(xmp);
+                if (captureDate != null) dngCreator.setDateTime(captureDate);
                 dngCreator.writeBuffer(output, raw, frame.width, frame.height);
             } finally {
                 dngCreator.close();

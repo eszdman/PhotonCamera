@@ -65,6 +65,7 @@ public final class StillEncoder {
         Path output = dest;
         Path temp = null;
         try {
+            frame.applyReplayProcessing(exif);
             temp = Files.createTempFile(dest.toAbsolutePath().getParent(), ".photon-", heic ? ".heic" : ".jpg");
             if (heic) {
                 try {

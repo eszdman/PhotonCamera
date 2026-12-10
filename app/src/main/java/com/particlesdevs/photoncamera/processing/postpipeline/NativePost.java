@@ -4,6 +4,7 @@ import androidx.annotation.Keep;
 
 import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.ProcessingDescription;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
@@ -16,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.Map;
 
 /** Android capture metadata for one synchronous C++ post render. */
@@ -25,6 +27,8 @@ final class NativePost {
 
     String wallStages = "", gpuStages = "";
     long prepareAssetsNs;
+    long rawInputNs; // Read/decode/calibrate DNG, or collect/merge/export an archive.
+    long postProcessingNs; // Common native boundary after the normalized input is ready.
     final int width, height, sensorMode, cfa, rotation, mapWidth, mapHeight;
     int fullWidth, fullHeight, kernelWidth, kernelHeight, hsvWidth, hsvHeight, sensorWidth, sensorHeight;
     final boolean denoise, mirror, wideAspect, hdr;
@@ -33,10 +37,12 @@ final class NativePost {
     final float[] whitePoint, gainMap, sensorMatrix, displayMatrix, blackLevel;
     float[] hsv, aberration;
     final String[] preferences;
+    final ProcessingDescription replayDescription;
     final String cache = PhotonCamera.getAppContext().getCacheDir().getAbsolutePath();
 
     NativePost(PostPipeline pipeline, Parameters p, boolean wideAspect) {
         Settings settings = PhotonCamera.getSettings();
+        replayDescription = null;
         dngNoiseMultiplier = 1;
         this.wideAspect = wideAspect;
         width = p.rawSize.x;
@@ -112,14 +118,15 @@ final class NativePost {
         mapWidth = mapHeight = 1;
         mirror = false;
         wideAspect = PreferenceKeys.getBool(PreferenceKeys.Key.KEY_WIDE169);
-        denoise = PreferenceKeys.isHdrxNrOn();
+        replayDescription = ProcessingDescription.forReplay();
+        denoise = replayDescription.denoise;
         hdr = PreferenceKeys.isUltraHdrOn();
         noiseS = noiseO = kernelSigma = 0;
-        dngNoiseMultiplier = (float) Math.pow(2, PreferenceKeys.getFloat(PreferenceKeys.Key.KEY_NOISESTR_SEEKBAR));
-        saturation = (float) PreferenceKeys.getSaturationValue();
-        contrast = (float) PreferenceKeys.getContrastValue();
-        shadows = PreferenceKeys.getFloat(PreferenceKeys.Key.KEY_SHADOWS_SEEKBAR);
-        sharpness = PreferenceKeys.getSharpnessValue();
+        dngNoiseMultiplier = (float) Math.pow(2, replayDescription.noiseStrength);
+        saturation = replayDescription.saturation;
+        contrast = replayDescription.contrast;
+        shadows = replayDescription.shadows;
+        sharpness = replayDescription.sharpness;
         whitePoint = new float[]{1, 1, 1};
         blackLevel = new float[4];
         gainMap = new float[]{1, 1, 1, 1};
@@ -136,15 +143,41 @@ final class NativePost {
     }
 
     void runDng(File input, NativeFrame frame) throws java.io.IOException {
+        runFile(pathBytes(input), null, frame);
+    }
+
+    void runArchive(BurstReprocessor archive, NativeFrame frame) throws java.io.IOException {
+        runFile(null, archive, frame);
+    }
+
+    private void runFile(byte[] path, BurstReprocessor archive, NativeFrame frame) throws java.io.IOException {
+        PhotonCamera.awaitVulkanPipelines();
+        long start = android.os.SystemClock.elapsedRealtimeNanos();
         File watermark = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
         File lut = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
         ImageNoiseEstimator.ensureLoaded();
-        renderDng(pathBytes(input), PhotonCamera.getAppContext().getAssets(),
+        prepareAssetsNs = android.os.SystemClock.elapsedRealtimeNanos() - start;
+        renderFile(path, archive, PhotonCamera.getAppContext().getAssets(),
                 PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
                 lut == null ? null : pathBytes(lut), frame);
+        long elapsed = android.os.SystemClock.elapsedRealtimeNanos() - start;
+        long mergeNs = archive == null ? 0 : archive.mergeNs;
+        String timings = ProcessingDescription.timingSummary(elapsed, rawInputNs - mergeNs,
+                mergeNs, postProcessingNs);
+        // A single input file can contain a raster already merged from multiple RAW frames.
+        String description = archive == null
+                ? replayDescription.format(null, null, null, Double.NaN, "DNG", timings, null)
+                : archive.describe(timings);
+        String stages = (archive == null ? "" : archive.mergeStages)
+                + String.format(Locale.ROOT, "\n ReplayWallMs= prepareAssets=%.1f rawInput=%.1f total=%.1f",
+                        prepareAssetsNs / 1e6, rawInputNs / 1e6, elapsed / 1e6)
+                + (archive == null ? "" : archive.archiveReadStage())
+                + "\n VulkanPostWallMs=" + wallStages;
+        if (!gpuStages.isEmpty()) stages += "\n VulkanPostGpuMs=" + gpuStages;
+        frame.setReplayProcessing(description, stages);
     }
 
-    private native void renderDng(byte[] input, android.content.res.AssetManager assets,
+    private native void renderFile(byte[] input, BurstReprocessor archive, android.content.res.AssetManager assets,
                                   byte[] watermark, byte[] lut, NativeFrame frame) throws java.io.IOException;
 
     void run(ByteBuffer raw, ShortBuffer kernels, NativeFrame frame) {

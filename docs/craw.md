@@ -1,0 +1,58 @@
+# PhotonCamera CRAW integration
+
+Android and host tests fetch [CinematicRAWStudio-Encoder](https://github.com/matthew777777/CinematicRAWStudio-Encoder)
+at commit `9bc1f30f71fe45b19344033ecb58bb3cf5a6a399` through
+[CMake FetchContent](../app/src/main/cpp/cmake/Craw.cmake). The first configure needs Git
+and network access; subsequent configurations can reuse the fetched source in the build directory.
+The upstream tools and tests are not built. The Apache-2.0 [license](../app/src/main/assets/licenses/craw/LICENSE)
+and [notice](../app/src/main/assets/licenses/craw/NOTICE) are included as Android assets.
+
+A small [build-time patch](../app/src/main/cpp/cmake/craw-writer-fd.patch) makes the writer
+accept a POSIX file descriptor (duplicates it for SAF without reopening `/proc` or
+truncating again) and closes the stream if header/META construction fails. The codec is unmodified.
+The app labels codec 1 Fast and codec 3 Live (the pinned upstream calls codec 1 Balanced).
+PhotonCamera's [still-burst reader](../app/src/main/cpp/android/StillReader.cpp) is app-owned
+and uses the fetched dependency's CRC32C implementation.
+
+RAW video defaults to CRAW Fast. The old MediaCinemaRAW recording selection migrates
+to CRAW Fast; existing recordings are not touched. CRAW Live, ZIP, and DNG folders
+remain available.
+
+RAW10 is unpacked without losing low bits. RAW16 keeps all 16 storage bits,
+independent of potentially stale camera white-level calibration. Optional crop
+and same-colour binning follow the app's RAW video settings. The container stores
+actual output geometry, original sensor calibration, source crop and binning.
+Audio is interleaved PCM16; gyro and accelerometer retain separate sample times.
+Camera2 shading maps are deduplicated into LSHD chunks referenced by frames.
+Device capture testing is needed to establish sustained frame rates.
+
+Validation:
+
+- `cmake -S app/src/test/cpp/craw -B /tmp/craw-tests -DCMAKE_BUILD_TYPE=Release`
+- `cmake --build /tmp/craw-tests -j4`
+- `ctest --test-dir /tmp/craw-tests --output-on-failure`
+- `python3 app/src/test/cpp/craw/verify.py /path/to/CinematicRAWStudio-Spec/reference /tmp/craw-tests/cases`
+
+The reference check requires NumPy. It decodes 32 cases independently and checks
+chunk CRCs, shading, interleaved PCM, sensor timestamps, ordering and trailer.
+`DeviceSmoke.java` also exercises the production JNI bridge under Android
+`app_process`, without opening the camera/microphone or installing the app.
+Compile it with CrawWriter, RawContainerWriter, CrawMetadata and a test-only
+SimpleStorageHelper stub returning -1; dex it with the SDK, then run with the
+built libcraw.so and matching libc++_shared.so on the device library path.
+
+Camera2 values absent on a device are omitted. Gyro and accelerometer are the
+IMU types supported by the upstream format. REALTIME cameras share the sensor
+clock; UNKNOWN camera clocks use an explicitly marked first-frame estimate.
+LSHD frame references point to maps remapped to the stored crop; source_lshd_ref
+retains each original active-array map. Calibration and all available Camera2
+characteristic/result keys are retained alongside the CRAW schema fields.
+
+Still-burst CRAW files keep camera, lens, capture date and frame exposure in
+container/frame JSON rather than a JPEG EXIF segment. New still bursts include
+`image_description` (multiline plain text) and `xmp` (UTF-8 XMP XML) in their
+container metadata. ZIP bursts put the equivalent description and XMP in their
+DNG members. These are unmerged inputs, so their XMP identifies the source and
+frame count, not processing timings. Replaying an archive writes real merge
+timings into the merged DNG and real merge/post timings into the rendered
+JPEG or HEIC.

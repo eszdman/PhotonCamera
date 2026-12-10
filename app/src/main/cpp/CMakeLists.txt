@@ -194,24 +194,9 @@ add_library(flacRecorder SHARED
     ${SRC_DIR}/flacRecorder.cpp
 )
 
-# Gradle checks whether the optional encoder sources are present in this checkout.
-option(PHOTON_BUILD_MCRAW "Build the MediaCinemaRAW encoder" ON)
-set(mcraw_dir "${SRC_DIR}/mediacinemaraw")
-if(PHOTON_BUILD_MCRAW AND IS_DIRECTORY "${mcraw_dir}")
-    file(GLOB mcraw_sources CONFIGURE_DEPENDS "${mcraw_dir}/*.cpp" "${mcraw_dir}/src/*.cpp")
-    add_library(mcraw SHARED ${mcraw_sources})
-    target_include_directories(mcraw PRIVATE "${mcraw_dir}/include")
-    # Real-time recording needs an optimized encoder even in debug builds.
-    target_compile_options(mcraw PRIVATE -O3)
-    target_link_libraries(mcraw PRIVATE log)
-endif()
-
-# Pinned, vendored CinematicRAWStudio encoder (no network fetch at build time).
-set(CRAW_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(CRAW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-add_subdirectory(craw/vendor)
+include(cmake/Craw.cmake)
 target_compile_options(CrawEncoder PRIVATE -O3)
-add_library(craw SHARED craw/craw_jni.cpp)
+add_library(craw SHARED android/craw_jni.cpp)
 target_compile_features(craw PRIVATE cxx_std_20)
 target_compile_options(craw PRIVATE -O3)
 target_link_libraries(craw PRIVATE CRAW::Encoder)
@@ -315,12 +300,13 @@ add_subdirectory(esd4d)
 add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)
 target_compile_features(image_noise_jni PRIVATE cxx_std_17)
 add_library(esd4d_jni OBJECT android/tunableMetadata.cpp android/esd4dStartup.cpp android/postCapture.cpp
-        android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp android/galleryHistogram.cpp android/DngInput.cpp)
+        android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp android/galleryHistogram.cpp android/DngInput.cpp
+        android/ArchiveInput.cpp)
 set_property(SOURCE android/UnlimitedRaw.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 if(TARGET burstreplay)
     target_compile_definitions(esd4d_jni PRIVATE PHOTON_BURST_REPLAY)
     target_include_directories(esd4d_jni PRIVATE ../../androidTest/cpp)
 endif()
 target_include_directories(esd4d_jni PRIVATE "${tinydng_v3_SOURCE_DIR}" "${tinydng_v3_SOURCE_DIR}/examples/common")
-target_link_libraries(esd4d_jni PUBLIC photon_esd4d)
+target_link_libraries(esd4d_jni PUBLIC photon_esd4d PRIVATE photon_craw_still)
 target_link_libraries(ncnnMl PRIVATE image_noise_jni esd4d_jni allocator jnigraphics dl tinydng)

@@ -1,7 +1,6 @@
 package com.particlesdevs.photoncamera.gallery.files;
 
 import android.net.Uri;
-import java.util.Locale;
 
 /**
  * Created by Vibhor Srivastava on October 14, 2021
@@ -9,8 +8,11 @@ import java.util.Locale;
 public abstract class MediaFile {
 
     public boolean isZip() {
-        String name = getDisplayName();
-        return name != null && name.toLowerCase(Locale.ROOT).endsWith(".zip");
+        return RawInputType.of(getDisplayName()) == RawInputType.ZIP;
+    }
+
+    public boolean isBurstArchive() {
+        return RawInputType.of(getDisplayName()).isArchive();
     }
 
     public abstract long getId();

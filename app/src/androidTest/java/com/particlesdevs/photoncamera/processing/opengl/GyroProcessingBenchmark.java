@@ -82,7 +82,7 @@ public class GyroProcessingBenchmark {
         CaptureRequest savedRequest=CaptureController.mCaptureRequest;
         CaptureController savedController=PhotonCamera.getCaptureController();
         try {
-            settings.set(SettingsManager.SCOPE_GLOBAL,PreferenceKeys.Key.KEY_SAVE_BURST_DNGS,false);
+            settings.set(SettingsManager.SCOPE_GLOBAL,PreferenceKeys.Key.KEY_SAVE_BURST_DNGS,"off");
             prefs.edit().putInt(PREFIX+"enablenoisestore",0)
                     .putString(PREFIX+"alignerselect","halide").commit();
             PhotonCamera.getSettings().mCameraID=cameraId;

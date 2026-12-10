@@ -133,5 +133,7 @@
                 app:layout_constraintTop_toTopOf="parent"
                 tools:visibility="visible" />
 
+        <include layout="@layout/gallery_viewer_delete_feedback" />
+
     </androidx.constraintlayout.widget.ConstraintLayout>
 </layout>

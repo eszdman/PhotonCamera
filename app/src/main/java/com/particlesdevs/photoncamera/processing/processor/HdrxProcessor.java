@@ -26,6 +26,7 @@ import com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
+import com.particlesdevs.photoncamera.settings.BurstSaveMode;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.util.Allocator;
 
@@ -332,17 +333,13 @@ public class HdrxProcessor extends ProcessorBase {
 
 
         // Export the exact merge inputs before ESD4D replaces their buffers
-        // with fp16. Stream each DNG into the ZIP while the original buffers
-        // are still alive, including when the shot uses RAW-only save mode.
-        if (PreferenceKeys.isSaveBurstDngsOn() && images.size() > 1) {
-            short[] sensorBlackLevel = new short[4];
-            for (int i = 0; i < 4; i++) {
-                sensorBlackLevel[i] = (short) processingParameters.blackLevel[i];
-            }
+        // with fp16, including when the shot uses RAW-only save mode.
+        BurstSaveMode burstMode = PreferenceKeys.getBurstSaveMode();
+        if (burstMode != BurstSaveMode.OFF && images.size() > 1) {
             ArrayList<ImageSaver.Util.BurstFrame> burstFrames = new ArrayList<>();
             for (ImageFrame frame : images) {
                 if (frame.buffer == null || frame.fp16) {
-                    Log.w(TAG, "Burst ZIP: frame " + frame.number + " has no raw buffer");
+                    Log.w(TAG, "Burst archive: frame " + frame.number + " has no raw buffer");
                     break;
                 }
                 burstFrames.add(new ImageSaver.Util.BurstFrame(frame.buffer, frame.packedBits,
@@ -351,12 +348,20 @@ public class HdrxProcessor extends ProcessorBase {
             }
             String name = dngFile.getFileName().toString();
             String stem = name.substring(0, name.lastIndexOf('.'));
-            boolean archiveSaved = burstFrames.size() == images.size()
-                    && ImageSaver.Util.saveBurstZip(stem, burstFrames, processingParameters,
-                    sensorBlackLevel, processingParameters.whiteLevel,
-                    singleFrameNoiseModel(processingParameters));
-            // The archive is already published by BurstArchiveStore. A ZIP is
-            // not an image thumbnail and does not need the image media scanner.
+            boolean archiveSaved = false;
+            if (burstFrames.size() == images.size()) {
+                double[] noise = singleFrameNoiseModel(processingParameters);
+                if (burstMode == BurstSaveMode.CRAW) {
+                    archiveSaved = ImageSaver.Util.saveBurstCraw(stem, burstFrames, processingParameters,
+                            characteristics, captureResult, noise);
+                } else {
+                    short[] sensorBlackLevel = new short[4];
+                    for (int i = 0; i < 4; i++) sensorBlackLevel[i] = (short) processingParameters.blackLevel[i];
+                    archiveSaved = ImageSaver.Util.saveBurstZip(stem, burstFrames, processingParameters,
+                            sensorBlackLevel, processingParameters.whiteLevel, noise);
+                }
+            }
+            // BurstArchiveStore publishes the container; no thumbnail or media scan needed.
             if (!archiveSaved) processingEventsListener.notifyImageSavedStatus(false, null);
         }
 
@@ -459,7 +464,6 @@ public class HdrxProcessor extends ProcessorBase {
             postSetupNs = renderCallStartNs - renderStartNs;
             pipeline.runCapture(output, processingParameters, rendered);
             renderNs = SystemClock.elapsedRealtimeNanos() - renderCallStartNs;
-            processingParameters.postProcessingTimeNs = postSetupNs + renderNs;
             Allocator.logStage(TAG, "post-render");
             Allocator.logProc(TAG, "post-render");
         } finally {
@@ -474,7 +478,7 @@ public class HdrxProcessor extends ProcessorBase {
         if (PhotonCamera.DEBUG) {
             processingParameters.peakMemoryMB = Allocator.getPeakMemoryMB();
         }
-        exifData.setRenderedProcessing(processingParameters, useHeic);
+        exifData.setRenderedProcessing(processingParameters);
         if (PhotonCamera.DEBUG) {
             Log.d(TAG, processingParameters.processingTimeDescription()
                     + " PeakMemory=" + processingParameters.peakMemoryMB + "MB");

@@ -1,10 +1,11 @@
 package com.particlesdevs.photoncamera.gallery.helper;
 
+import com.particlesdevs.photoncamera.gallery.files.RawInputType;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /** Android-free admission, immutable input snapshots and sequential batch accounting. */
@@ -47,15 +48,14 @@ final class RawReprocessQueue {
     private boolean running;
     private volatile boolean stopped;
 
-    /** Returns zero when rejected; only accepted DNGs count toward the total. */
+    /** Returns zero when rejected; only accepted RAW inputs count toward the total. */
     synchronized int accept(List<Input> inputs) {
         if (running || stopped || inputs == null) return 0;
         List<Input> snapshot = new ArrayList<>();
         Set<String> uris = new HashSet<>();
         Set<String> paths = new HashSet<>();
         for (Input input : inputs) {
-            if (input == null || input.name == null
-                    || !input.name.toLowerCase(Locale.ROOT).endsWith(".dng")) continue;
+            if (input == null || RawInputType.of(input.name) == RawInputType.OTHER) continue;
             boolean hasUri = input.uri != null && !input.uri.isEmpty();
             boolean hasPath = input.path != null && !input.path.isEmpty();
             // Invalid/unavailable inputs remain failures rather than silently disappearing.

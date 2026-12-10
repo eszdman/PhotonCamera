@@ -135,6 +135,15 @@ public class BurstArchiveGalleryTest {
     }
 
     @Test
+    public void crawIsAReprocessableArchiveEvenForAnOpaqueDocumentUri() {
+        ImageFile craw = new ImageFile(-3, Uri.parse("content://documents/42"), "burst.CRAW", 1, 10, "");
+        assertTrue(craw.isBurstArchive());
+        assertTrue(com.particlesdevs.photoncamera.gallery.helper.GalleryRawReprocessor.isRaw(craw));
+        assertEquals("application/octet-stream", GalleryShare.createIntent(Collections.singletonList(craw)).getType());
+        assertEquals(1, new ImageAdapter(Collections.singletonList(new GalleryItem(craw))).getItemViewType(0));
+    }
+
+    @Test
     public void sharesZipSelectionsAndMixedSelectionsWithReadableClipUris() {
         ImageFile zip = new ImageFile(-1, Uri.parse("content://test/archive.zip"), "archive.ZIP", 1, 1, "");
         ImageFile zip2 = new ImageFile(-2, Uri.parse("content://test/archive2.zip"), "archive2.zip", 1, 1, "");

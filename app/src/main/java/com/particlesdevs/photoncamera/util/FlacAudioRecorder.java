@@ -1,39 +1,16 @@
 package com.particlesdevs.photoncamera.util;
 
-import static androidx.core.content.ContextCompat.getSystemService;
-
 import android.annotation.SuppressLint;
-import android.content.Context;
-import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
-import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
-import android.os.Build;
-
-import androidx.core.content.ContextCompat;
-
-import com.particlesdevs.photoncamera.app.PhotonCamera;
-import com.particlesdevs.photoncamera.util.Log;
 
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
-import java.util.Arrays;
 
-/**
- * Records microphone audio and encodes it to an uncompressed FLAC file.
- * Uses AudioRecord with UNPROCESSED source for raw microphone data,
- * and technicallyflac (via JNI) for FLAC encoding.
- *
- * Output: verbatim (uncompressed) FLAC, 44100 Hz, stereo, 16-bit.
- *
- * Supports directing capture towards the front (user-facing) or rear
- * microphone via the API 29+ setPreferredMicrophoneDirection API.
- * Two instances can be started concurrently to record both mic locations
- * when the device supports simultaneous capture.
- */
+/** Records 48 kHz PCM16 microphone audio to a FLAC sidecar or directly to CRAW. */
 public class FlacAudioRecorder {
     /** Receives raw PCM chunks; timestamps are System.nanoTime()-based. */
     public interface PcmSink { void onPcm(long timestampNs, short[] samples, int channels); }
@@ -41,8 +18,7 @@ public class FlacAudioRecorder {
 
     private static final int SAMPLE_RATE = 48000;
 
-    // 6000 stereo frames = 24000 bytes per chunk, matching the chunk size of
-    // genuine MediaCinemaRAW recordings (~125ms).
+    // 6000 sample frames per chunk (125 ms at 48 kHz).
     private static final int BLOCK_SAMPLES = 6000;
     private static final int BIT_DEPTH = 16;
 
@@ -67,8 +43,7 @@ public class FlacAudioRecorder {
 
     /**
      * Records raw microphone PCM and delivers it to the sink instead of
-     * encoding a FLAC file. Used when the audio is embedded into a
-     * MediaCinemaRAW container.
+     * encoding a FLAC file. Used for embedded CRAW audio.
      */
     public synchronized boolean start(PcmSink sink) {
         if (recording || sink == null) return false;
@@ -82,7 +57,7 @@ public class FlacAudioRecorder {
         }
         pcmSink = sink;
         recording = true;
-        recordThread = new Thread(this::recordLoop, "MediaCinemaRAW-Audio");
+        recordThread = new Thread(this::recordLoop, "CrawAudioRecorder");
         recordThread.setDaemon(true);
         recordThread.start();
         return true;

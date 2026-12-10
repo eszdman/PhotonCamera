@@ -41,6 +41,7 @@ public final class GalleryShare {
 
     private static String mimeType(MediaFile file) {
         if (file.isZip()) return BurstArchiveStore.MIME_TYPE;
+        if (file.isBurstArchive()) return "application/octet-stream";
         String name = file.getDisplayName();
         String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);

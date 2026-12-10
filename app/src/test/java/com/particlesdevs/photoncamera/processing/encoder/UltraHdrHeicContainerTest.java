@@ -1,12 +1,21 @@
 package com.particlesdevs.photoncamera.processing.encoder;
 
-import org.junit.Test;
+import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 
+import org.junit.Test;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+
+import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+
+import javax.xml.parsers.DocumentBuilderFactory;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -14,6 +23,11 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class UltraHdrHeicContainerTest {
+
+    private static final String RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    private static final String TIMING_NS = "https://particlesdevs.com/ns/photoncamera/1.0/";
+    private static final String HDRGM_NS = "http://ns.adobe.com/hdr-gain-map/1.0/";
+    private static final String TIMING = ProcessingXmp.rdfDescription("Replay= Merge<&é=1.25");
 
     private static byte[] singleImageHeic(byte[] mediaPayload, int w, int h, byte[] hvcC) {
         return multiImageHeic(new byte[][]{mediaPayload}, new int[]{w}, new int[]{h},
@@ -828,6 +842,131 @@ public class UltraHdrHeicContainerTest {
         assertEquals(5, bb.getInt(30)); // maxN
         assertEquals(2, bb.getInt(34)); // maxD
         assertEquals(64, bb.getInt(50)); // baseOffD
+    }
+
+    @Test
+    public void sdrTimingXmpIsPrimaryMimeItemWithoutExif() throws Exception {
+        byte[] image = bytes(64, (byte) 0xA5);
+        byte[] base = singleImageHeicFullIspe(image, 64, 48, new byte[]{1, 2, 3});
+        byte[] out = IsoBmff.concat(UltraHdrHeicContainer.withMetadataParts(base, null, TIMING));
+        UltraHdrHeicContainer.Meta meta = readMeta(out);
+
+        assertEquals(2, meta.infeTypes.size()); // primary + XMP, no Exif
+        assertArrayEquals(new int[]{64, 48}, UltraHdrHeicContainer.primarySize(out));
+        assertArrayEquals(image, readItem(out, meta, meta.primaryItemId));
+        assertTiming(readXml(readXmp(out, meta, meta.primaryItemId)));
+
+        assertArrayEquals(UltraHdrHeicContainer.injectExif(base, null),
+                IsoBmff.concat(UltraHdrHeicContainer.withMetadataParts(base, null, "")));
+    }
+
+    @Test
+    public void sdrTimingXmpCoexistsWithExifAndGrid() throws Exception {
+        byte[] tileA = bytes(64, (byte) 0xA5);
+        byte[] tileB = bytes(16, (byte) 0x11);
+        byte[] base = gridHeicIdat(tileA, tileB, 0);
+        byte[] exif = exifPayloadOf(minimalTiff());
+        byte[] out = IsoBmff.concat(UltraHdrHeicContainer.withMetadataParts(base, exif, TIMING));
+        UltraHdrHeicContainer.Meta meta = readMeta(out);
+
+        assertEquals(5, meta.infeTypes.size()); // two tiles + grid + Exif + XMP
+        assertEquals("grid", meta.infeTypes.get(meta.primaryItemId));
+        assertArrayEquals(tileA, readItem(out, meta, 1));
+        assertArrayEquals(tileB, readItem(out, meta, 2));
+        assertTrue(UltraHdrHeicContainer.parseIrefEntries(meta.irefPayload, meta.irefVersion)
+                .stream().anyMatch(ref -> ref.type.equals("dimg") && ref.from == meta.primaryItemId
+                        && ref.to.equals(Arrays.asList(1, 2))));
+        assertArrayEquals(ExifBlob.heifExifItemBody(exif),
+                readItem(out, meta, describedBy(meta, meta.primaryItemId, "Exif")));
+        assertTiming(readXml(readXmp(out, meta, meta.primaryItemId)));
+    }
+
+    @Test
+    public void ultraHdrTimingXmpPreservesPrimaryAndGainMetadata() throws Exception {
+        UltraHdrHeicContainer.Inputs in = inputs(null);
+        byte[] untimed = UltraHdrHeicContainer.merge(in);
+        in.timingRdf = TIMING;
+        byte[] out = UltraHdrHeicContainer.merge(in);
+        UltraHdrHeicContainer.Meta meta = readMeta(out);
+        int gainId = UltraHdrHeicContainer.parseIrefEntries(meta.irefPayload, meta.irefVersion)
+                .stream().filter(ref -> ref.type.equals("auxl")
+                        && ref.to.equals(Collections.singletonList(meta.primaryItemId)))
+                .findFirst().get().from;
+        assertEquals(2, meta.infeTypes.values().stream().filter("mime"::equals).count());
+        byte[] gainXmp = readXmp(out, meta, gainId);
+        assertArrayEquals(readXmp(untimed, readMeta(untimed), gainId), gainXmp);
+
+        Document primary = readXml(readXmp(out, meta, meta.primaryItemId));
+        assertTiming(primary);
+        Element hdr = (Element) primary.getElementsByTagNameNS(RDF_NS, "Description").item(0);
+        assertEquals("1.0", hdr.getAttributeNS(HDRGM_NS, "Version"));
+        String itemNs = "http://ns.google.com/photos/1.0/container/item/";
+        Element gain = (Element) primary.getElementsByTagNameNS(
+                "http://ns.google.com/photos/1.0/container/", "Item").item(1);
+        assertEquals("GainMap", gain.getAttributeNS(itemNs, "Semantic"));
+        assertEquals("image/heic", gain.getAttributeNS(itemNs, "Mime"));
+        assertEquals(Integer.toString(gainXmp.length), gain.getAttributeNS(itemNs, "Length"));
+    }
+
+    private static UltraHdrHeicContainer.Meta readMeta(byte[] heic) {
+        return UltraHdrHeicContainer.parseMeta(findBox(IsoBmff.parse(heic), "meta").payload);
+    }
+
+    private static int describedBy(UltraHdrHeicContainer.Meta meta, int imageId, String metadataType) {
+        int id = -1;
+        for (UltraHdrHeicContainer.IrefEntry ref :
+                UltraHdrHeicContainer.parseIrefEntries(meta.irefPayload, meta.irefVersion)) {
+            if (ref.type.equals("cdsc") && ref.to.contains(imageId)
+                    && metadataType.equals(meta.infeTypes.get(ref.from))) {
+                assertEquals("duplicate " + metadataType, -1, id);
+                assertEquals(Collections.singletonList(imageId), ref.to);
+                id = ref.from;
+            }
+        }
+        assertTrue("missing " + metadataType + " reference for item " + imageId, id > 0);
+        return id;
+    }
+
+    private static byte[] readXmp(byte[] heic, UltraHdrHeicContainer.Meta meta, int imageId) {
+        int id = describedBy(meta, imageId, "mime");
+        byte[] iinf = meta.iinfPayload;
+        int start = IsoBmff.fullVersion(iinf) == 0 ? 6 : 8;
+        for (IsoBmff.Box box : IsoBmff.parse(iinf, start, iinf.length - start)) {
+            if (box.type.equals("infe") && IsoBmff.u16(box.payload, 4) == id) {
+                assertEquals(2, IsoBmff.fullVersion(box.payload));
+                String[] fields = new String(box.payload, 12, box.payload.length - 12,
+                        StandardCharsets.UTF_8).split("\0", -1);
+                assertEquals("application/rdf+xml", fields[1]);
+                assertEquals("", fields[2]); // no content encoding
+                return readItem(heic, meta, id);
+            }
+        }
+        throw new AssertionError("missing XMP item " + id);
+    }
+
+    private static byte[] readItem(byte[] heic, UltraHdrHeicContainer.Meta meta, int id) {
+        List<UltraHdrHeicContainer.Extent> extents = UltraHdrHeicContainer.ilocExtents(meta.ilocPayload, id);
+        assertEquals(1, extents.size());
+        UltraHdrHeicContainer.Extent extent = extents.get(0);
+        long[] mdat = IsoBmff.boxDataRange(heic, "mdat");
+        assertEquals(0, extent.construction);
+        assertTrue(extent.offset >= mdat[0] && extent.offset + extent.length <= mdat[0] + mdat[1]);
+        return Arrays.copyOfRange(heic, (int) extent.offset, (int) (extent.offset + extent.length));
+    }
+
+    private static Document readXml(byte[] packet) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        return factory.newDocumentBuilder().parse(new ByteArrayInputStream(packet));
+    }
+
+    private static void assertTiming(Document xmp) {
+        assertEquals(1, xmp.getElementsByTagNameNS(TIMING_NS, "ProcessingTimings").getLength());
+        Element timing = (Element) ((Element) xmp.getElementsByTagNameNS(TIMING_NS,
+                "ProcessingTimings").item(0)).getElementsByTagNameNS(RDF_NS, "li").item(0);
+        assertEquals("Replay", timing.getAttributeNS(TIMING_NS, "Group"));
+        assertEquals("Merge<&é", timing.getAttributeNS(TIMING_NS, "Stage"));
+        assertEquals("1.25", timing.getAttributeNS(TIMING_NS, "Milliseconds"));
     }
 
     private static IsoBmff.Box findBox(List<IsoBmff.Box> boxes, String type) {
