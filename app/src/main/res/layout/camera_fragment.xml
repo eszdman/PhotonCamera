@@ -35,7 +35,7 @@
         <!--    Block 1-->
         <!--    Contains viewfinder,bottombar and manualbar-->
         <!--    this boxing has been done in order to exclude topbar from layout parameter adjustments-->
-        <androidx.constraintlayout.widget.ConstraintLayout
+        <com.particlesdevs.photoncamera.ui.camera.CameraControlsLayout
                 android:id="@+id/camera_container"
                 android:layout_width="0dp"
                 android:layout_height="0dp"
@@ -63,7 +63,7 @@
                     app:layout_constraintVertical_bias="0.0" />
 
             <!--    Block 1.2-->
-            <!-- Aspect-ratio reference for sizing the manual palette independently of the controls. -->
+            <!-- Preferred boundary between preview controls and shutter/mode rows. -->
             <FrameLayout
                     android:id="@+id/dummy_reference_view"
                     android:layout_width="match_parent"
@@ -159,7 +159,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="8dp"
-                    app:layout_constraintBottom_toTopOf="@+id/layout_bottombar"
+                    app:layout_constraintBottom_toTopOf="@+id/bottom_controls_boundary"
                     app:layout_constraintStart_toStartOf="parent"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintHorizontal_bias="0.5">
@@ -209,7 +209,7 @@
                     layout="@layout/manual_palette"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    app:layout_constraintBottom_toTopOf="@+id/layout_bottombar"
+                    app:layout_constraintBottom_toTopOf="@+id/bottom_controls_boundary"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
                     tools:visibility="visible"
@@ -232,13 +232,21 @@
                     android:layout_marginTop="8dp" />
 
             <!--    Block 1.6-->
-            <!-- Measure the shutter and mode rows first. A tall finder can extend
-                 behind them rather than squeezing them into the remaining strip. -->
+            <!-- CameraControlsLayout positions this boundary after measuring the actual
+                 rows. Normal windows use the preview edge; compact ones reserve room
+                 for the manual toggle and bottom-docked rows. -->
+            <androidx.constraintlayout.widget.Guideline
+                    android:id="@+id/bottom_controls_boundary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    app:layout_constraintGuide_end="0dp" />
             <include
                     android:id="@+id/layout_bottombar"
                     layout="@layout/layout_main_bottombar"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    app:layout_constraintTop_toBottomOf="@id/bottom_controls_boundary"
                     app:layout_constraintBottom_toBottomOf="parent"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
@@ -254,7 +262,7 @@
                     android:layout_height="0dp"
                     android:elevation="@dimen/standard_20"
                     app:layout_constraintHeight_max="300dp"
-                    app:layout_constraintBottom_toTopOf="@id/layout_bottombar"
+                    app:layout_constraintBottom_toTopOf="@id/bottom_controls_boundary"
                     app:layout_constraintTop_toTopOf="parent"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
@@ -262,7 +270,7 @@
                     bindRotate="@{uimodel}"
                     android:layout_marginTop="16dp"
                     android:layout_marginBottom="16dp" />
-        </androidx.constraintlayout.widget.ConstraintLayout>
+        </com.particlesdevs.photoncamera.ui.camera.CameraControlsLayout>
 
         <include
                 android:id="@+id/layout_topbar"

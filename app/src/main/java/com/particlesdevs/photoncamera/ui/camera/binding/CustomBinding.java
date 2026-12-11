@@ -140,15 +140,39 @@ public class CustomBinding {
         }
     }
 
+    private static final View.OnLayoutChangeListener topBarWindowResize =
+            (root, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int width = right - left;
+                int height = bottom - top;
+                if (width != oldRight - oldLeft || height != oldBottom - oldTop) {
+                    updateTopBarMargin(root.findViewById(R.id.layout_topbar), width, height);
+                }
+            };
+
     @BindingAdapter("adjustTopBar")
-    public static void adjustTopBar(View topbar, float displayAspectRatio) {
-        if (displayAspectRatio > 16f / 9) {
-            ConstraintLayout.LayoutParams params = (ConstraintLayout.LayoutParams) topbar.getLayoutParams();
-            DisplayMetrics displayMetrics = topbar.getResources().getDisplayMetrics();
-            float dpHeight = displayMetrics.heightPixels / displayMetrics.density;
-            float dpWidth = displayMetrics.widthPixels / displayMetrics.density;
-            float dpmargin = (dpHeight - (dpWidth / 9f * 16f));
-            params.topMargin = (int) dpmargin;
+    public static void adjustTopBar(View topbar, float ignoredDisplayAspectRatio) {
+        View root = (View) topbar.getParent();
+        if (root == null) return;
+        // Resizing a floating window need not recreate the fragment or rebind the model.
+        root.removeOnLayoutChangeListener(topBarWindowResize);
+        root.addOnLayoutChangeListener(topBarWindowResize);
+        DisplayMetrics metrics = topbar.getResources().getDisplayMetrics();
+        if (root.isLaidOut()) {
+            updateTopBarMargin(topbar, root.getWidth(), root.getHeight());
+        } else {
+            updateTopBarMargin(topbar, metrics.widthPixels, metrics.heightPixels);
+        }
+    }
+
+    private static void updateTopBarMargin(View topbar, int width, int height) {
+        if (width <= 0 || height <= 0) return;
+        // Preserve the tall portrait layout's inset; a shorter window has no surplus height.
+        float density = topbar.getResources().getDisplayMetrics().density;
+        int margin = Math.max(0, (int) ((height - width * (16f / 9f)) / density));
+        ConstraintLayout.LayoutParams params = (ConstraintLayout.LayoutParams) topbar.getLayoutParams();
+        if (params.topMargin != margin) {
+            params.topMargin = margin;
+            topbar.setLayoutParams(params);
         }
     }
     

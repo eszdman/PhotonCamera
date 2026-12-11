@@ -21,6 +21,7 @@
 package com.particlesdevs.photoncamera.ui.camera.views.settingsbar;
 
 import android.content.Context;
+import android.graphics.drawable.InsetDrawable;
 import android.util.TypedValue;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
@@ -117,10 +118,13 @@ public class SettingsBarEntryView extends LinearLayout {
                 button.setId(buttonModel.getId());
                 button.setImageResource(buttonModel.getButtonDrawableId());
                 button.setImageTintList(AppCompatResources.getColorStateList(context, R.color.cam_icon_tint));
-                button.setBackgroundResource(R.drawable.aux_button_background);
+                // Keep the 48dp touch target without enlarging its 40dp highlight or 24dp icon.
+                button.setBackground(new InsetDrawable(
+                        AppCompatResources.getDrawable(context, R.drawable.aux_button_background), dp(4)));
                 button.setContentDescription(context.getText(buttonModel.getButtonStateNameStringId()));
-                button.setPadding(dp(8), dp(8), dp(8), dp(8));
-                button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                int iconPadding = dp(12);
+                button.setPadding(iconPadding, iconPadding, iconPadding, iconPadding);
+                button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
                 button.setOnClickListener(buttonModel.getButtonClickListener());
                 button.setSelected(buttonModel.isSelected());
                 LayoutParams buttonParam = new LayoutParams(dp(48), dp(48));
