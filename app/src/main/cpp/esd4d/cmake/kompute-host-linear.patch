@@ -1,0 +1,194 @@
+diff --git a/src/Image.cpp b/src/Image.cpp
+index a146e5f..74170cd 100644
+--- a/src/Image.cpp
++++ b/src/Image.cpp
+@@ -13,15 +13,22 @@ Image::Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
+ 
+ Image::Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
+              std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height,
+-             uint32_t channels, bool storage, DataTypes type)
++             uint32_t channels, bool storage, DataTypes type, bool hostReadable)
+   : Memory(physicalDevice, device, type, MemoryTypes::eStorage, width, height)
+ {
+     mHalfStorage = storage;
++    mHostReadable = hostReadable;
+     vk::SamplerCreateInfo info;
+     info.magFilter = info.minFilter = type == DataTypes::eUnsignedShort ? vk::Filter::eLinear : vk::Filter::eNearest;
+     info.addressModeU = info.addressModeV = info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+     mLinearSampler = device->createSamplerUnique(info);
+-    init(nullptr, 0, channels, vk::ImageTiling::eOptimal);
++    try {
++        init(nullptr, 0, channels, hostReadable ? vk::ImageTiling::eLinear : vk::ImageTiling::eOptimal);
++        if (hostReadable) prepareHostMapping();
++    } catch (...) {
++        destroy();
++        throw;
++    }
+ }
+ 
+ void
+@@ -294,7 +301,8 @@ Image::recordPrimaryMemoryBarrier(const vk::CommandBuffer& commandBuffer,
+     // but this requires a command buffer, which we don't have at image
+     // creation time, so use the first memory barrier we see to also
+     // transition the image layout.
+-    if (this->mPrimaryImageLayout == vk::ImageLayout::eUndefined)
++    if (this->mPrimaryImageLayout == vk::ImageLayout::eUndefined ||
++        (mHostReadable && dstAccessMask == vk::AccessFlagBits::eHostRead))
+         dstImageLayout = vk::ImageLayout::eGeneral;
+     else
+         dstImageLayout = this->mPrimaryImageLayout;
+@@ -545,7 +553,7 @@ Image::allocateMemoryCreateGPUResources()
+     this->mPrimaryMemory = std::make_shared<vk::DeviceMemory>();
+     this->allocateBindMemory(this->mPrimaryImage,
+                              this->mPrimaryMemory,
+-                             this->getPrimaryMemoryPropertyFlags());
++                             mHostReadable ? vk::MemoryPropertyFlagBits::eHostVisible : this->getPrimaryMemoryPropertyFlags());
+     this->mFreePrimaryMemory = true;
+ 
+     if (this->mMemoryType == MemoryTypes::eDevice) {
+@@ -596,7 +604,15 @@ Image::createImage(std::shared_ptr<vk::Image> image,
+     imageInfo.initialLayout = vk::ImageLayout::eUndefined;
+     imageInfo.tiling = imageTiling;
+ 
+-    this->mDevice->createImage(&imageInfo, nullptr, image.get());
++    if (mHostReadable) {
++        const auto features = mPhysicalDevice->getFormatProperties(imageInfo.format).linearTilingFeatures;
++        const auto limits = mPhysicalDevice->getImageFormatProperties(imageInfo.format, imageInfo.imageType,
++            imageTiling, imageUsageFlags, imageInfo.flags);
++        if (getX() > limits.maxExtent.width || getY() > limits.maxExtent.height ||
++            (mDataType == DataTypes::eUnsignedShort && !(features & vk::FormatFeatureFlagBits::eSampledImageFilterLinear)))
++            throw UnsupportedHostImage("Unsupported linear sampled/storage image for post histogram");
++    }
++    *image = mDevice->createImage(imageInfo);
+ }
+ 
+ void
+@@ -615,17 +631,25 @@ Image::allocateBindMemory(std::shared_ptr<vk::Image> image,
+ 
+     uint32_t memoryTypeIndex = -1;
+     bool memoryTypeIndexFound = false;
++    int bestScore = -1;
+     for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; i++) {
+-        if (memoryRequirements.memoryTypeBits & (1 << i)) {
++        if (memoryRequirements.memoryTypeBits & (1u << i)) {
+             if (((memoryProperties.memoryTypes[i]).propertyFlags &
+                  memoryPropertyFlags) == memoryPropertyFlags) {
+-                memoryTypeIndex = i;
+-                memoryTypeIndexFound = true;
+-                break;
++                const auto flags = memoryProperties.memoryTypes[i].propertyFlags;
++                const int score = (flags & vk::MemoryPropertyFlagBits::eHostCached ? 2 : 0) +
++                                  (flags & vk::MemoryPropertyFlagBits::eHostCoherent ? 1 : 0);
++                if (score > bestScore) {
++                    bestScore = score;
++                    memoryTypeIndex = i;
++                    memoryTypeIndexFound = true;
++                }
++                if (!mHostReadable) break;
+             }
+         }
+     }
+     if (!memoryTypeIndexFound) {
++        if (mHostReadable) throw UnsupportedHostImage("No host-visible memory type for linear post image");
+         throw std::runtime_error(
+           "Memory type index for image creation not found");
+     }
+@@ -639,9 +663,38 @@ Image::allocateBindMemory(std::shared_ptr<vk::Image> image,
+     vk::MemoryAllocateInfo memoryAllocateInfo(memoryRequirements.size,
+                                               memoryTypeIndex);
+ 
+-    this->mDevice->allocateMemory(&memoryAllocateInfo, nullptr, memory.get());
++    vk::MemoryDedicatedAllocateInfo dedicated(*image, {});
++    if (mHostReadable) {
++        memoryAllocateInfo.pNext = &dedicated;
++        mHostCoherent = bool(memoryProperties.memoryTypes[memoryTypeIndex].propertyFlags &
++                             vk::MemoryPropertyFlagBits::eHostCoherent);
++    }
++    auto allocation = mDevice->allocateMemoryUnique(memoryAllocateInfo);
++    mDevice->bindImageMemory(*image, *allocation, 0);
++    *memory = allocation.release();
++}
++
++void
++Image::prepareHostMapping()
++{
++    mHostLayout = mDevice->getImageSubresourceLayout(*mPrimaryImage, {vk::ImageAspectFlagBits::eColor, 0, 0});
++    const auto allocation = mDevice->getImageMemoryRequirements(*mPrimaryImage).size;
++    const vk::DeviceSize row = vk::DeviceSize(getX()) * mNumChannels * dataTypeMemorySize();
++    if (allocation > SIZE_MAX || mHostLayout.offset > allocation || row > allocation - mHostLayout.offset ||
++        mHostLayout.rowPitch < row || mHostLayout.rowPitch > INT32_MAX ||
++        getY() - 1 > (allocation - mHostLayout.offset - row) / mHostLayout.rowPitch)
++        throw UnsupportedHostImage("Linear histogram plane layout exceeds host address or pitch limits");
++    mHostMapping = static_cast<uint8_t*>(mDevice->mapMemory(*mPrimaryMemory, 0, VK_WHOLE_SIZE));
++}
+ 
+-    this->mDevice->bindImageMemory(*image, *memory, 0);
++Image::ReadView
++Image::hostReadView()
++{
++    if (!mHostReadable || mTiling != vk::ImageTiling::eLinear || mPrimaryImageLayout != vk::ImageLayout::eGeneral)
++        throw std::logic_error("Histogram requires a synchronized linear GENERAL-layout image");
++    if (!mHostCoherent)
++        mDevice->invalidateMappedMemoryRanges(vk::MappedMemoryRange(*mPrimaryMemory, 0, VK_WHOLE_SIZE));
++    return {mHostMapping + mHostLayout.offset, static_cast<int>(mHostLayout.rowPitch)};
+ }
+ 
+ void
+@@ -661,6 +714,10 @@ Image::destroy()
+         this->mImageView = nullptr;
+     }
+ 
++    if (mHostMapping) {
++        mDevice->unmapMemory(*mPrimaryMemory);
++        mHostMapping = nullptr;
++    }
+     mLinearSampler.reset();
+     if (this->mFreePrimaryImage) {
+         if (!this->mPrimaryImage) {
+diff --git a/src/include/kompute/Image.hpp b/src/include/kompute/Image.hpp
+index 93ca218..f3004a2 100644
+--- a/src/include/kompute/Image.hpp
++++ b/src/include/kompute/Image.hpp
+@@ -26,7 +26,15 @@ class Image : public Memory
+           uint32_t channels = 1, bool storage = false, bool fullPrecision = false);
+     Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
+           std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height,
+-          uint32_t channels, bool storage, DataTypes type);
++          uint32_t channels, bool storage, DataTypes type, bool hostReadable = false);
++
++    // Call only after a GENERAL-layout device-to-host barrier and its fence.
++    class UnsupportedHostImage : public std::runtime_error {
++      public: using std::runtime_error::runtime_error;
++    };
++    bool hostReadable() const { return mHostReadable; }
++    struct ReadView { const uint8_t* pixels; int rowBytes; };
++    ReadView hostReadView();
+ 
+     /**
+      *  Constructor with data provided which would be used to create the
+@@ -323,6 +331,10 @@ class Image : public Memory
+     // -------------- ALWAYS OWNED RESOURCES
+     uint32_t mNumChannels;
+     bool mHalfStorage = false;
++    bool mHostReadable = false, mHostCoherent = false;
++    uint8_t* mHostMapping = nullptr;
++    vk::SubresourceLayout mHostLayout{};
++    void prepareHostMapping();
+     vk::UniqueSampler mLinearSampler;
+     vk::DescriptorImageInfo mDescriptorImageInfo;
+     vk::ImageLayout mPrimaryImageLayout = vk::ImageLayout::eUndefined;
+diff --git a/src/include/kompute/Manager.hpp b/src/include/kompute/Manager.hpp
+index efb8344..b3cf0d6 100644
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -300,8 +300,8 @@ class Manager
+         return postImage(width, height, channels, Memory::DataTypes::eUnsignedShort);
+     }
+     std::shared_ptr<Image> postImage(uint32_t width, uint32_t height, uint32_t channels,
+-                                     Memory::DataTypes type) {
+-        auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height, channels, true, type);
++                                     Memory::DataTypes type, bool hostReadable = false) {
++        auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height, channels, true, type, hostReadable);
+         if (mManageResources) mManagedMemObjects.push_back(image);
+         return image;
+     }

@@ -20,8 +20,8 @@ set(KOMPUTE_OPT_DISABLE_VULKAN_VERSION_CHECK ON CACHE BOOL "")
 # compute-only loader path as desktop (no Android surface extensions).
 find_package(Git REQUIRED)
 set(kompute_patch_command "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}"
-    "-DPATCH_NAMES=uniform-buffer,pipeline-cache,linear-sampler,queue-priority,fp16-storage,half-images,timestamp-device,post-image-formats,image-bindings"
-    "-DPATCH_SERIES_TIP=image-bindings" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake")
+    "-DPATCH_NAMES=uniform-buffer,pipeline-cache,linear-sampler,queue-priority,fp16-storage,half-images,timestamp-device,post-image-formats,image-bindings,host-linear"
+    "-DPATCH_SERIES_TIP=host-linear" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchKompute.cmake")
 FetchContent_Declare(kompute
     PATCH_COMMAND ${kompute_patch_command}
     URL https://codeload.github.com/KomputeProject/kompute/tar.gz/267e019ec419ae57f634b341983b60972924b58f)
