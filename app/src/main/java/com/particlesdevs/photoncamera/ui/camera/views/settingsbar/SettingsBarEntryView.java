@@ -118,12 +118,12 @@ public class SettingsBarEntryView extends LinearLayout {
                 button.setId(buttonModel.getId());
                 button.setImageResource(buttonModel.getButtonDrawableId());
                 button.setImageTintList(AppCompatResources.getColorStateList(context, R.color.cam_icon_tint));
-                // Keep the 48dp touch target without enlarging its 40dp highlight or 24dp icon.
+                // CENTER_INSIDE preserves each drawable's native size, including icons larger than 24dp.
+                int visualInset = dp(4);
                 button.setBackground(new InsetDrawable(
-                        AppCompatResources.getDrawable(context, R.drawable.aux_button_background), dp(4)));
+                        AppCompatResources.getDrawable(context, R.drawable.aux_button_background), visualInset));
                 button.setContentDescription(context.getText(buttonModel.getButtonStateNameStringId()));
-                int iconPadding = dp(12);
-                button.setPadding(iconPadding, iconPadding, iconPadding, iconPadding);
+                button.setPadding(visualInset, visualInset, visualInset, visualInset);
                 button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
                 button.setOnClickListener(buttonModel.getButtonClickListener());
                 button.setSelected(buttonModel.isSelected());
