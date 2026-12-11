@@ -153,7 +153,20 @@ void testMergeReplay() {
     const auto base = packBayer(options.sensor, frames[0].pixels, frames[0].format, 1);
     for (bool coverage : {false, true}) {
         options.tunables.mergeType = coverage ? MergeType::cfaCoverage : MergeType::current;
+        PackedQuads previous = base;
+        unsigned inspections = 0;
+        bool observedWarp = false;
+        options.inspectMerge = [&](size_t, float, float, float, const uint32_t* before,
+                                   const uint32_t* aligned, const uint32_t* after) {
+            require(std::equal(previous.begin(), previous.end(), before), "Inspection read the wrong previous image");
+            observedWarp |= !std::equal(previous.begin(), previous.end(), aligned);
+            previous.assign(after, after + base.size());
+            ++inspections;
+        };
         auto capture = processBurst(options, frames, context);
+        require(inspections == frames.size() - 1 && observedWarp &&
+                unpackBayer(capture.geometry, previous) == capture.normalizedBayer,
+                "Inspection lost an aligned or output image");
         require(capture.appliedNoise.s == options.sensorNoise.s && capture.appliedNoise.o == options.sensorNoise.o &&
                     !capture.measuredNoise && capture.noiseConfidence == 0,
                 "Disabled estimator did not retain the supplied model");
@@ -165,6 +178,23 @@ void testMergeReplay() {
         }
         require(capture.normalizedBayer == replay.normalizedBayer(), "Capture and packed-frame replay differ");
     }
+    // Identical exposures and samples receive unit robust weights, so the two
+    // FP32 support images must give (1+1+1+1)^2 / (1+1+1+1) = 4 samples.
+    options.inspectMerge = {};
+    options.tunables.mergeType = MergeType::current;
+    options.tunables.exportDenoiseSupport = true;
+    motion = Warp{};
+    for (auto& frame : frames) {
+        frame.layerMultiplier = 1;
+        std::fill(frame.pixels.begin(), frame.pixels.end(), f32ToF16(.25f));
+    }
+    const auto uniform = processBurst(options, frames, context);
+    const auto& support = uniform.denoiseSupport;
+    require(support && support->frames == int(frames.size()) &&
+            support->effective.size() == base.size() / 2 &&
+            std::all_of(support->effective.begin(), support->effective.end(),
+                        [&](float n) { return std::abs(n - float(frames.size())) < 1e-4f; }),
+            "Equal-weight burst changed denoiser effective sample counts");
 }
 
 void testHalfPacking() {

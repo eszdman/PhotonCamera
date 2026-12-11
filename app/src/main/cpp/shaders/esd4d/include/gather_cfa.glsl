@@ -59,8 +59,6 @@ vec4 gatherCfa(ivec2 quad, vec2 displacement) {
         float expectedMass = (green ? 3.14159265 : 1.57079633) * sigma * sigma;
         mass[lane] /= max(expectedMass, 1.0);
     }
-    ivec2 size = warpSize();
-    int weightIndex = (size.y + quad.y) * size.x + quad.x;
-    destination[weightIndex] = uvec2(packHalf2x16(mass.rg), packHalf2x16(mass.ba));
+    imageStore(DestinationCoverage, quad, mass);
     return value;
 }

@@ -2,7 +2,7 @@
 // Created by eszdman on 06.09.2026.
 //
 
-#ifndef ESD4D_BUFFER_BACKEND
+#ifndef ESD4D_VULKAN
 #define LAYOUT //
 LAYOUT
 precision highp float;

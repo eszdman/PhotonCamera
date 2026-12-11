@@ -5,12 +5,14 @@
 #ifndef PHOTON_MERGE_INPUTS_GLSL
 #define PHOTON_MERGE_INPUTS_GLSL
 
-// Each Bayer quad occupies eight bytes, as in the RGBA16F GLES images.
-layout(std430, set=0, binding=0) readonly buffer Base { uvec2 base[]; };
-layout(std430, set=0, binding=1) readonly buffer Aligned { uvec2 aligned[]; };
-layout(std430, set=0, binding=2) writeonly buffer Output { uvec2 merged[]; };
-layout(std430, set=0, binding=3) buffer Support { float support[]; };
-layout(std430, set=0, binding=4) readonly buffer KernelMap { uvec2 kernels[]; };
+layout(rgba16f, binding=0) uniform readonly image2D Base;
+layout(rgba16f, binding=1) uniform readonly image2D Aligned;
+layout(rgba16f, binding=2) uniform writeonly image2D Output;
+layout(r32f, binding=3) uniform image2D Support;
+layout(rgba16f, binding=4) uniform readonly image2D KernelMap;
+layout(rgba16f, binding=5) uniform readonly image2D AlignedCoverage;
+layout(rgba32f, binding=6) uniform image2D LaneSupport;
+layout(r32f, binding=7) uniform image2D SquaredSupport;
 
 #include "merge_parameters.glsl"
 

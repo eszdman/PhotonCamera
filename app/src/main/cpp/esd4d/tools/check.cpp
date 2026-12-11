@@ -18,6 +18,20 @@ int main() try {
         map[i] = 0x3c003c00;     // sigma X/Y = 1
         map[i + 1] = 0x3c000000; // correlation = 0
     }
+    // A constant image hides row-pitch, lane-order and half/uint conversion bugs.
+    // Use distinct finite binary16 values in every lane across odd-width rows.
+    {
+        Geometry odd{19, 15, 0, 1, 10, 8};
+        PackedQuads pattern(19 * 16 * 2);
+        for (size_t i = 0; i < pattern.size(); ++i)
+            pattern[i] = uint32_t(0x3000 + 2 * i) | (uint32_t(0x3001 + 2 * i) << 16);
+        RobustMerge roundtrip(odd, pattern, map);
+        if (roundtrip.result() != pattern)
+            throw std::runtime_error("RGBA16F reference upload/readback changed Bayer lanes");
+        roundtrip.addAligned(pattern, 0, 16, 1);
+        if (roundtrip.result() != pattern)
+            throw std::runtime_error("RGBA16F combine changed identical input lanes");
+    }
     RobustMerge burst(g, base, map);
     auto check = [&](std::uint32_t expected) {
         auto output = burst.result();

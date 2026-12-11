@@ -4,5 +4,5 @@
 //
 
 #extension GL_GOOGLE_include_directive : require
-#include "combine_buffers.glsl"
+#include "combine_images.glsl"
 #include "merge/mergeCombineWeight1Residual.glsl"

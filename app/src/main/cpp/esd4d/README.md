@@ -33,13 +33,11 @@ generate per-site weights.
 Once burst calibration finishes, the merge feeds Vulkan through two reusable
 upload slots. The CPU can pack the next Bayer frame while the GPU warps and
 combines the previous one. Reusing a slot waits for its fence, and requesting
-the final Bayer plane drains the queue. By default, both slots share the
-device-side source and warp output. Enable **ESD4D → Merge → Mapped Vulkan Bayer
-input** to let an integrated Vulkan GPU read each slot's coherent mapped Bayer
-buffer directly. Desktop replay accepts `mappedBayerInput=true` in its tunables.
-Other Vulkan devices use staged uploads. Android capture timings report
-`acquireMappedBayerInput` when the path is active. RAW collection, CPU Bayer
-preparation, motion uploads and merged-output readback still run as before.
+the final Bayer plane drains the queue. CPU-written staging buffers transfer
+packed pixels to Vulkan images; they are not bound as storage buffers in either
+merge pass. Warp and combine exchange the aligned image directly without a
+buffer round trip. The legacy `mappedBayerInput` setting is still accepted for
+saved settings and replay compatibility, but it no longer changes the upload path.
 
 PostPipeline and ESD4D share the typed shader API. `setVar` supplies a reflected
 shader parameter. `setVars(params)` copies the full generated `Shader::Parameters`
@@ -60,10 +58,11 @@ same guide and its noise sigma. Optional hot-pixel repair uses the resolved
 coefficients and refreshes the packed Bayer reference for merging. It matches each
 alternate to the reference, warps the CFA samples and accumulates on Vulkan.
 The warp, robust/scheduled merge and block-matcher scoring share GLSL with the
-GLES implementation. Packed FP16 storage buffers and explicit tap interpolation
-avoid format-dependent storage-image and sampler features. Burst accumulation
-uses full-frame buffers and requires five storage descriptors and eight bytes
-per packed Bayer quad within the device's storage-buffer range.
+GLES implementation. The Vulkan warp and combine passes use `imageLoad` and
+`imageStore` on RGBA16F Bayer quads (eight bytes per quad); interpolation is
+still explicit. Motion vectors, kernel parameters, coverage, and support weights
+also use storage images. The merge requires the frame to fit a 2D image and the
+device to support the combine layout's eight storage-image descriptors.
 
 Workgroup shape depends on the shader and the Vulkan device ID. The profiled
 Radeon RX 9070 XT uses 64 × 1 for KernelNet, robust combine, and the Lanczos2

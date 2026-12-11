@@ -2,11 +2,14 @@
 # Created by eszdman on 22.11.2026.
 #
 
-"""Export one typed tensor/push-constant interface per family of compiled SPIR-V variants."""
+"""Export one typed descriptor/parameter interface per family of compiled SPIR-V variants."""
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+
+STORAGE_FORMATS = {'Rgba16f': 'eR16G16B16A16Sfloat', 'Rgba32f': 'eR32G32B32A32Sfloat', 'R32f': 'eR32Sfloat'}
 
 
 def reflect(disassembler, path):
@@ -31,8 +34,16 @@ def reflect(disassembler, path):
         return scalar(key), 4
 
     ports, fields, uniform = [], [], None
-    for var, ptr, storage in re.findall(r'(%\w+) = OpVariable (%\w+) (Uniform|StorageBuffer|PushConstant)\b', asm):
+    non_writable = set(re.findall(r'OpDecorate (%\w+) NonWritable\b', asm))
+    for var, ptr, storage in re.findall(r'(%\w+) = OpVariable (%\w+) (UniformConstant|Uniform|StorageBuffer|PushConstant)\b', asm):
         block = types[ptr][-1]
+        if storage == 'UniformConstant':
+            image = types[block]
+            if (len(image) != 8 or image[0] != 'Image' or image[2:7] != ['2D', '0', '0', '0', '2'] or
+                    image[7] not in STORAGE_FORMATS or types[image[1]] != ['Float', '32']):
+                raise ValueError(f'{path}: unsupported image descriptor {var}')
+            ports.append((int(slots[var]), names[var], STORAGE_FORMATS[image[7]], var not in non_writable, True))
+            continue
         if storage == 'StorageBuffer' or (storage == 'Uniform' and f'OpDecorate {block} BufferBlock' in asm):
             words = set()
             for member in types[block][1:]:
@@ -41,7 +52,7 @@ def reflect(disassembler, path):
                 words.add(scalar(member))
             if len(words) != 1:
                 raise ValueError(f'{path}: heterogeneous buffer {block}')
-            ports.append((int(slots[var]), names[block], words.pop(), f'OpDecorate {var} NonWritable' not in asm))
+            ports.append((int(slots[var]), names[block], words.pop(), var not in non_writable, False))
             continue
         if storage == 'Uniform':
             uniform = int(slots[var])
@@ -65,6 +76,8 @@ def main():
     families, variants = {}, []
     for name, family, row in re.findall(r'ESD_VARIANT\("(\w+)", (\w+), (true|false)\)', catalog.read_text()):
         layout = reflect(dis, catalog.parent / (name + '.spv'))
+        if family in ('warp', 'combine') and not all(port[4] for port in layout[0]):
+            raise ValueError(f'{name}: warp/combine must use storage images only')
         if families.setdefault(family, layout) != layout:
             raise ValueError(f'{name}: interface differs from other {family} variants')
         if row == "false":  # The runtime picks the matching workgroup for the physical device.
@@ -86,8 +99,15 @@ def main():
         for name, typ, size, offset in fields:
             lines.extend([f'    static_assert(offsetof(Parameters, {name}) == {offset});',
                           f'    static constexpr auto {name} = &Parameters::{name};'])
-        for slot, name, typ, writable in ports:
-            lines.append(f'    static constexpr gpu::TensorPort<{family}, {slot}, {typ}, {str(writable).lower()}> {name}{{}};')
+        lines.append('    static std::vector<kp::Algorithm::ImageBinding> imageBindings() { return {')
+        for slot, _, fmt, _, image in ports:
+            if image:
+                lines.append(f'        {{{slot}, vk::Format::{fmt}, vk::DescriptorType::eStorageImage}},')
+        lines.append('    }; }')
+        for slot, name, typ, writable, image in ports:
+            access = str(writable).lower()
+            port = f'StorageImagePort<{family}, {slot}, {access}>' if image else f'TensorPort<{family}, {slot}, {typ}, {access}>'
+            lines.append(f'    static constexpr gpu::{port} {name}{{}};')
         lines.append('};')
     lines.append('} // namespace photon::esd4d::shaders\nnamespace photon::esd4d::assets {')
     for name, family in variants:

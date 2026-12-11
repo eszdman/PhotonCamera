@@ -50,9 +50,8 @@ struct MergeFramesSettings {
     TUNABLE_OPTION("Merge", "Export denoiser support", "Retain effective sample counts for sparse kernelDenoise v3 on equal-exposure robust Bayer bursts")
     bool exportDenoiseSupport = true;
 
-    TUNABLE_OPTION("Merge", "Mapped Vulkan Bayer input",
-            "Let integrated Vulkan GPUs read each alternate Bayer frame directly from its mapped buffer. "
-            "Disable to compare with staged uploads")
+    TUNABLE_OPTION("Merge", "Mapped Vulkan Bayer input (legacy)",
+            "Retained for replay compatibility. Image-based merge always stages Bayer uploads")
     bool mappedBayerInput = false;
 
     TUNABLE("Merge", "Network merge noise multiplier",
@@ -137,6 +136,7 @@ void setCombineParameters(Program& combine, const MergeQueue::Recording& frame, 
     combine.setVar(CombineShader::noiseO, noiseO);
     combine.setVar(CombineShader::exposure, exposure);
     combine.setVar(CombineShader::frameIndex, frame.frameIndex);
+    combine.setVar(CombineShader::squaredSupportEnabled, uint32_t(frame.trackSupport));
     combine.setVar(CombineShader::weight, 1.f / frame.exposureCount);
 }
 } // namespace
@@ -160,7 +160,7 @@ void MergeFrames::run(BurstState& state) {
             return f.layerMultiplier == state.frames.front().layerMultiplier;
         });
     MergeQueue queue(state.context, geometry, std::exchange(state.reference.quads, {}),
-                     state.result.kernelMap, mode, settings.mappedBayerInput, track, bool(options.inspectMerge));
+                     state.result.kernelMap, mode, track);
     state.mark("referenceUpload");
     alignment.releaseReferenceForMerge();
     const float strength = std::exp2(options.mergeStrength);
@@ -193,28 +193,24 @@ void MergeFrames::run(BurstState& state) {
         auto warp = gpu.useProgram(gpu.warpPass, warpShader(field, mode == CombineMode::coverage));
         setWarpParameters(warp, gpu.geometry, field, exposure);
         warp.bindInputs(WarpShader::Source(gpu.source), WarpShader::Accumulator(gpu.previous),
-                        WarpShader::Motion(gpu.motion))
+                        WarpShader::Motion(gpu.motion), WarpShader::DestinationCoverage(gpu.alignedCoverage))
             .writeTo(WarpShader::Destination(gpu.aligned));
-        gpu.makeReadable(gpu.aligned);
+        gpu.publishWarp();
 
         gpu.mark("combine");
         auto combine = gpu.useProgram(gpu.combinePass, combineAsset);
         setCombineParameters(combine, gpu, noiseS, noiseO, exposure);
         combine.bindInputs(CombineShader::Base(gpu.previous), CombineShader::Aligned(gpu.aligned),
-                           CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap))
+                           CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap),
+                           CombineShader::AlignedCoverage(gpu.alignedCoverage), CombineShader::LaneSupport(gpu.laneSupport),
+                           CombineShader::SquaredSupport(gpu.squaredSupport))
                .writeTo(CombineShader::Output(gpu.next));
         const float weight = 1.f / gpu.exposureCount;
         queue.submit(gpu);
         if (options.inspectMerge) {
-            queue.wait();
-            std::vector<std::shared_ptr<kp::Memory>> planes{gpu.previous, gpu.aligned, gpu.next};
-            auto readback = gpu.gpu.sequence();
-            readback->record<kp::OpMemoryBarrier>(planes, vk::AccessFlagBits::eShaderWrite,
-                vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader,
-                vk::PipelineStageFlagBits::eTransfer);
-            readback->eval<kp::OpSyncLocal>(planes);
+            auto planes = queue.inspect(gpu);
             options.inspectMerge(matched->index, weight, noiseS, noiseO,
-                                 gpu.previous->data(), gpu.aligned->data(), gpu.next->data());
+                                 planes[0]->data(), planes[1]->data(), planes[2]->data());
         }
         state.mark("recordAndSubmit");
         matched.reset();
@@ -250,16 +246,18 @@ void mergeStagedFrame(MergeQueue& queue, CombineMode mode, const Warp* field, fl
             warp.setVar(WarpShader::cfaNoiseO, noiseO);
         }
         warp.bindInputs(WarpShader::Source(gpu.source), WarpShader::Accumulator(gpu.previous),
-                        WarpShader::Motion(gpu.motion))
+                        WarpShader::Motion(gpu.motion), WarpShader::DestinationCoverage(gpu.alignedCoverage))
             .writeTo(WarpShader::Destination(gpu.aligned));
-        gpu.makeReadable(gpu.aligned);
+        gpu.publishWarp();
         samples = gpu.aligned;
     }
     gpu.mark("combine");
     auto combine = gpu.useProgram(gpu.combinePass, combineShader(mode));
     setCombineParameters(combine, gpu, noiseS, noiseO, exposure);
     combine.bindInputs(CombineShader::Base(gpu.previous), CombineShader::Aligned(samples),
-                       CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap))
+                       CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap),
+                       CombineShader::AlignedCoverage(gpu.alignedCoverage), CombineShader::LaneSupport(gpu.laneSupport),
+                       CombineShader::SquaredSupport(gpu.squaredSupport))
            .writeTo(CombineShader::Output(gpu.next));
     queue.submit(gpu);
 }

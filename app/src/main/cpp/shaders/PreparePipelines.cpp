@@ -29,9 +29,10 @@ struct Variant {
     const char* name;
     Layout layout;
     bool row;
+    post::ImageBindings (*images)();
 };
 constexpr Variant variants[] = {
-#define ESD_VARIANT(name, family, row) {name, layoutFor<esd4d::shaders::family>(), row},
+#define ESD_VARIANT(name, family, row) {name, layoutFor<esd4d::shaders::family>(), row, &esd4d::shaders::family::imageBindings},
 #include "esd4d_shader_catalog.inc"
 #undef ESD_VARIANT
 };
@@ -101,8 +102,11 @@ size_t prepareShaders(kp::Manager& gpu, const std::vector<uint64_t>& cached, std
         ++prepared;
     };
     const bool useRows = esd4d::usesRowShaders(gpu);
-    for (const auto& variant : variants)
-        if (!variant.row || useRows) prepare(variant.name, variant.layout, esd4d::shader);
+    for (const auto& variant : variants) {
+        if (variant.row && !useRows) continue;
+        // Unlike PostPipeline, merge needs no extended storage-image formats or linear sampler.
+        prepare(variant.name, variant.layout, esd4d::shader, variant.images());
+    }
 
     if (gpu.supportsHalfImages()) {
         post::forEachPostShader([&](auto pass) {

@@ -4,7 +4,7 @@
 //
 
 #extension GL_GOOGLE_include_directive : require
-#include "combine_buffers.glsl"
+#include "combine_images.glsl"
 
 vec4 validCfaSites(ivec2 p) {
     vec2 raw = vec2(2 * p - cfaShift);
@@ -26,10 +26,7 @@ vec4 residualRobustWeight(vec4 penalty, float scale) {
 #if CFA_COVERAGE
 // Keep the pooled motion gate unless a single Bayer lane disagrees with both neighborhoods.
 vec4 frameFraction(ivec2 p, float accept, vec4 baseValue, vec4 frame) {
-    ivec2 size = outputSize();
-    int count = size.x * size.y;
-    int k = indexOf(p);
-    vec4 mass = decodeQuad(aligned[count + k]);
+    vec4 mass = readMass(p);
     vec4 laneAccept = vec4(accept);
     vec4 recover = vec4(0.0);
     vec4 sigma = sqrt(max(max(baseValue, frame) * noiseS + noiseO, vec4(NOISE_EPS)));
@@ -60,17 +57,12 @@ vec4 frameFraction(ivec2 p, float accept, vec4 baseValue, vec4 frame) {
         laneAccept = mix(laneAccept, vec4(1.0), recover) * (1.0 - reject);
     }
     vec4 contribution = laneAccept * mass;
-    vec4 fraction;
-    for (int lane = 0; lane < 4; ++lane) {
-        int i = count + 4 * k + lane;
-        float prior = supportInitialized ? support[i] : 1.0;
-        // A stuck reference site must be able to recover after many rejected alternates.
-        prior = mix(prior, 1.0, recover[lane]);
-        float total = prior + contribution[lane];
-        support[i] = total;
-        fraction[lane] = contribution[lane] / total;
-    }
-    return fraction;
+    vec4 prior = supportInitialized ? readLaneSupport(p) : vec4(1.0);
+    // A stuck reference site must be able to recover after many rejected alternates.
+    prior = mix(prior, vec4(1.0), recover);
+    vec4 total = prior + contribution;
+    writeLaneSupport(p, total);
+    return contribution / total;
 }
 #endif
 

@@ -13,14 +13,14 @@ inline CombineMode combineMode(bool robust, bool coverage) {
     return robust ? CombineMode::robust : CombineMode::scheduled;
 }
 
-using QuadBuffer = std::shared_ptr<kp::TensorT<std::uint32_t>>;
-using FloatBuffer = std::shared_ptr<kp::TensorT<float>>;
+using MergeImage = std::shared_ptr<kp::Image>;
+using PackedStaging = std::shared_ptr<kp::TensorT<std::uint32_t>>;
 
 // One sequence per alternate. Each slot owns its host writes and fence.
 class MergeQueue {
   public:
     MergeQueue(gpu::ComputeContext&, Geometry, const PackedQuads& reference, const PackedQuads& kernelMap,
-               CombineMode, bool mappedInput, bool trackDenoiseSupport = false, bool readAligned = false);
+               CombineMode, bool trackDenoiseSupport = false);
     ~MergeQueue();
     MergeQueue(const MergeQueue&) = delete;
     MergeQueue& operator=(const MergeQueue&) = delete;
@@ -35,8 +35,9 @@ class MergeQueue {
         std::unique_ptr<GpuTimings> timestamps;
         TensorPass& warpPass;
         TensorPass& combinePass;
-        QuadBuffer source, previous, next, aligned, kernelMap;
-        FloatBuffer motion, support;
+        MergeImage source, previous, next, aligned, kernelMap, motion, support;
+        MergeImage alignedCoverage, laneSupport, squaredSupport;
+        bool trackSupport;
         std::uint32_t frameIndex;
         std::uint32_t& exposureCount;
 
@@ -46,21 +47,23 @@ class MergeQueue {
                                    geometry.rawHalfHeight + geometry.shiftY);
         }
         void mark(const char* stage) { if (timestamps) timestamps->begin(stage); }
-        void makeReadable(const QuadBuffer& written);
+        void publishWarp();
     };
 
     Recording beginFrame(const Warp*, float noiseS, float noiseO, float exposure, CaptureTimings* gpuTimings);
     void submit(Recording&);
     void wait();
     std::vector<float> effectiveCounts();
-    kp::TensorT<std::uint32_t>& readAccumulator(CaptureTimings* timings = nullptr);
+    PackedStaging readAccumulator(CaptureTimings* timings = nullptr);
+    std::array<PackedStaging, 3> inspect(const Recording&);
     std::vector<std::uint16_t> normalizedBayer(CaptureTimings*);
 
   private:
     struct Slot {
         TensorPass warpPass, combinePass;
-        QuadBuffer upload;
-        FloatBuffer motion;
+        PackedStaging upload;
+        MergeImage motion;
+        std::shared_ptr<kp::TensorT<float>> motionUpload;
         std::shared_ptr<kp::Sequence> pending;
         std::unique_ptr<GpuTimings> timestamps;
         void wait();
@@ -68,11 +71,10 @@ class MergeQueue {
 
     kp::Manager& gpu;
     Geometry geometry;
-    bool mappedBayerInput;
-    std::array<QuadBuffer, 2> accumulator;
-    QuadBuffer aligned, kernelMap;
-    FloatBuffer support;
-    QuadBuffer sourceFrame;
+    size_t packedWords;
+    bool trackSupport;
+    std::array<MergeImage, 2> accumulator;
+    MergeImage aligned, kernelMap, support, sourceFrame, alignedCoverage, laneSupport, squaredSupport;
     std::array<Slot, 2> slots;
     std::uint32_t frames = 0;
     // The reference already contributes one long exposure.
@@ -80,7 +82,7 @@ class MergeQueue {
 
     std::uint32_t* inputData(CaptureTimings* = nullptr);
     void uploadMotion(kp::Sequence&, Slot&, const Warp&);
-    QuadBuffer recordInputUpload(kp::Sequence&, Slot&, unsigned current, const Warp*);
+    MergeImage recordInputUpload(kp::Sequence&, Slot&, const Warp*);
 };
 
 void mergeStagedFrame(MergeQueue&, CombineMode, const Warp*, float noiseS, float noiseO, float exposure,

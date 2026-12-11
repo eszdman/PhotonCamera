@@ -27,6 +27,18 @@ struct TensorPort {
     Bound operator()(const std::shared_ptr<kp::TensorT<Word>>& tensor) const { return {tensor}; }
 };
 
+template <class Shader, unsigned Slot, bool Writable>
+struct StorageImagePort {
+    using Owner = Shader;
+    static constexpr unsigned slot = Slot;
+    static constexpr bool writable = Writable;
+    struct Bound {
+        using Port = StorageImagePort;
+        std::shared_ptr<kp::Memory> memory;
+    };
+    Bound operator()(const std::shared_ptr<kp::Image>& image) const { return {image}; }
+};
+
 // A cache belongs to one device and, for writable uniforms, one in-flight frame slot.
 // The slot owner waits for its fence before updating its host-visible staging data.
 template <class ShaderLibrary>
@@ -64,15 +76,18 @@ class TensorPass {
                 const auto shape = exactGroups ? ImageWorkgroup{} : ShaderLibrary::workgroup(gpu, asset, extent[1]);
                 const auto groups = exactGroups ? extent : shape.groups(extent[0], extent[1], extent[2]);
                 Buffers buffers(bindings.begin(), bindings.end());
+                std::vector<typename Shader::Parameters> push;
                 if constexpr (Shader::uniform) {
                     auto params = vars;
                     buffers.push_back(gpu.tensor(&params, 1, sizeof(params), kp::Memory::DataTypes::eCustom,
                                                  kp::Memory::MemoryTypes::eDevice, true));
-                    algorithm = gpu.algorithm(buffers, ShaderLibrary::load(asset, shape), groups);
                 } else {
-                    algorithm = gpu.algorithm<float, typename Shader::Parameters>(
-                        buffers, ShaderLibrary::load(asset, shape), groups, {}, {vars});
+                    push.push_back(vars);
                 }
+                auto next = gpu.algorithm();
+                next->setImageBindings(Shader::imageBindings());
+                next->rebuild(buffers, ShaderLibrary::load(asset, shape), groups, std::vector<float>{}, push);
+                algorithm = std::move(next);
                 pass.asset_ = asset;
                 pass.extent_ = extent;
                 pass.exactGroups_ = exactGroups;

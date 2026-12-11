@@ -10,13 +10,18 @@ void checkMergeLimits(const gpu::ComputeContext& context, const Geometry& g, boo
     const auto limits = context.device().getDeviceProperties().limits;
     const auto width = std::uint64_t(g.rawHalfWidth) + g.shiftX;
     const auto height = std::uint64_t(g.rawHalfHeight) + g.shiftY;
-    const unsigned bytesPerQuad = cfaCoverage ? 5 * sizeof(float) : 8;
-    if (width * height > limits.maxStorageBufferRange / bytesPerQuad ||
-        std::uint64_t(g.kernelWidth) * g.kernelHeight > limits.maxStorageBufferRange / 8)
-        throw std::length_error("Bayer plane exceeds Vulkan maxStorageBufferRange");
+    // RGBA16F, RGBA32F and R32F are core Vulkan sampled/storage formats in
+    // optimal tiling; no filtering or extended storage-image format feature is used.
+    // Kompute also represents byte counts for images and staging tensors in 32 bits.
+    const auto dim = limits.maxImageDimension2D;
+    if (width > dim || height > dim || uint32_t(g.kernelWidth) > dim || uint32_t(g.kernelHeight) > dim ||
+        width * height > INT32_MAX / (cfaCoverage ? 16u : 8u) ||
+        std::uint64_t(g.kernelWidth) * g.kernelHeight > INT32_MAX / 8u)
+        throw std::length_error("Bayer or kernel plane exceeds Vulkan image/staging extent");
     if ((width + 7) / 8 > limits.maxComputeWorkGroupCount[0] ||
         (height + 7) / 8 > limits.maxComputeWorkGroupCount[1] ||
-        limits.maxPerStageDescriptorStorageBuffers < 5 || limits.maxDescriptorSetStorageBuffers < 5)
+        limits.maxPerStageDescriptorStorageImages < 8 || limits.maxDescriptorSetStorageImages < 8 ||
+        limits.maxPerStageResources < 8)
         throw std::runtime_error("Merge dispatch exceeds Vulkan device limits");
 }
 
@@ -26,19 +31,19 @@ struct RobustMerge::Replay {
     MergeQueue queue;
 
     Replay(std::shared_ptr<gpu::ComputeContext> ctx, Geometry g, const PackedQuads& base, const PackedQuads& kernels,
-           CombineMode selected, bool mappedInput)
+           CombineMode selected)
         : context(std::move(ctx)), mode(selected),
-          queue(*context, g, base, kernels, mode, mappedInput) {}
+          queue(*context, g, base, kernels, mode) {}
 };
 
 RobustMerge::RobustMerge(Geometry geometry, const PackedQuads& reference, const PackedQuads& kernelMap, bool robust)
     : RobustMerge(std::make_shared<gpu::ComputeContext>(), geometry, reference, kernelMap, robust) {}
 
 RobustMerge::RobustMerge(std::shared_ptr<gpu::ComputeContext> context, Geometry geometry, const PackedQuads& reference,
-                         const PackedQuads& kernelMap, bool robust, bool mappedInput, bool coverage) {
+                         const PackedQuads& kernelMap, bool robust, bool /*legacyMappedInput*/, bool coverage) {
     if (!context) throw std::invalid_argument("Missing compute context");
     replay_ = std::make_unique<Replay>(std::move(context), geometry, reference, kernelMap,
-                                       combineMode(robust, coverage), mappedInput);
+                                       combineMode(robust, coverage));
 }
 RobustMerge::~RobustMerge() = default;
 
@@ -71,7 +76,7 @@ void RobustMerge::submitBayer(const Sensor& sensor, const std::vector<std::uint1
     if (timings) timings->mark("recordAndSubmit");
 }
 
-PackedQuads RobustMerge::result() const { return replay_->queue.readAccumulator().vector(); }
+PackedQuads RobustMerge::result() const { return replay_->queue.readAccumulator()->vector(); }
 
 std::vector<std::uint16_t> RobustMerge::normalizedBayer(CaptureTimings* timings) const {
     return replay_->queue.normalizedBayer(timings);

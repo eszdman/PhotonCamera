@@ -14,6 +14,7 @@ layout(push_constant) uniform MergeParameters {
     float exposure;
     uint frameIndex;
     float weight;
+    uint squaredSupportEnabled;
 };
 
 #endif
