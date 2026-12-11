@@ -134,7 +134,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
     } catch(const std::exception& e) { report(env,e); }
 }
 extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_postpipeline_BurstReprocessor_readCraw(
-        JNIEnv* env,jobject self,jlong h,jbyteArray filename) {
+        JNIEnv* env,jobject self,jlong h,jbyteArray filename,jlong availableBytes) {
     try {
         auto& c=collector(h); auto cls=env->GetObjectClass(self);
         auto meta=env->GetMethodID(cls,"readMeta","(J[B)V"); check(env);
@@ -154,7 +154,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             c.append(std::move(f.pixels),SampleFormat::SensorU16,int(v[0]),float(v[1]));
         },[&](const photon::crawstill::FrameTiming& timing){
             c.recordCrawTiming(timing);
-        });
+        }, availableBytes);
     } catch(const std::exception& e) { report(env,e); }
 }
 

@@ -75,6 +75,19 @@ int main(int argc,char** argv) {
         photon::crawstill::read(argv[1],[](const auto& s){ if(s!="container") throw std::runtime_error("META"); },
             [&](const auto& s,auto f){if(s!="frame" || f.cfa!=phase || raw.at(i++)!=f.pixels) throw std::runtime_error("FRAM");});
         if(i!=2) return 3;
+        // The reader keeps a 1 MiB compressed buffer for this small fixture.
+        // Both decoded frames must fit before it delivers the first one.
+        const uint64_t required=(1u<<20)+2*raw[0].size()*sizeof(uint16_t);
+        size_t delivered=0;
+        const auto count=[&](const auto&,auto){ ++delivered; };
+        try {
+            photon::crawstill::read(argv[1],[](const auto&){},count,{},required-1);
+            throw std::runtime_error("Insufficient memory accepted");
+        } catch (const std::runtime_error& e) {
+            if (std::string(e.what())!="Not enough available memory to load CRAW burst" || delivered) throw;
+        }
+        photon::crawstill::read(argv[1],[](const auto&){},count,{},required);
+        if (delivered!=2) return 5;
     }
     std::fstream corrupt(argv[1],std::ios::in|std::ios::out|std::ios::binary); corrupt.seekp(32); corrupt.put('!'); corrupt.close();
     bool rejected=false;

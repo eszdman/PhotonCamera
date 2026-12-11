@@ -17,5 +17,5 @@ struct FrameTiming {
 // I/O and the chunk checksum are measured separately from pixel decoding.
 void read(const std::string& path, const std::function<void(const std::string&)>& metadata,
           const std::function<void(const std::string&, Frame&&)>& frame,
-          const std::function<void(const FrameTiming&)>& timing = {});
+          const std::function<void(const FrameTiming&)>& timing = {}, uint64_t availableBytes = UINT64_MAX);
 }
