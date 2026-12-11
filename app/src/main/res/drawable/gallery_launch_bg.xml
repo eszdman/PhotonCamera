@@ -35,10 +35,10 @@
                     android:endX="215.5"
                     android:endY="334">
                 <item
-                        android:color="#FF63A4DF"
+                        android:color="#5a5281"
                         android:offset="0"/>
                 <item
-                        android:color="#FF45399B"
+                        android:color="#373162"
                         android:offset="1"/>
             </gradient>
         </aapt:attr>
@@ -54,10 +54,10 @@
                         android:endX="216"
                         android:endY="259">
                     <item
-                            android:color="#FF362E96"
+                            android:color="#2a2357"
                             android:offset="0"/>
                     <item
-                            android:color="#FF030150"
+                            android:color="#0b0724"
                             android:offset="1"/>
                 </gradient>
             </aapt:attr>
