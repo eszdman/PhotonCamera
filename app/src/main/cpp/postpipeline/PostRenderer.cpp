@@ -74,7 +74,8 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
     validateLinear(gpu.getDeviceProperties().limits, image, window, raw);
     auto sequence = gpu.sequence();
     PostState state{gpu, *sequence, image, settings, {}, {}, {}};
-    const auto output = state.rgba(image);
+    state.preferHostReadableRgb = settings.blackLevels.enable;
+    const auto output = state.workingRgb(image);
     state.rgb = state.destination = output;
     if constexpr (std::is_same_v<Sample, uint16_t>) {
         state.mergedBayer = {state.uploadHalf(cfa.data(), image, 1), image};
@@ -157,7 +158,9 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     s.gpuTimings = &stamps;
     s.freshKernelMap = std::move(freshKernelMap);
     stamps.begin("input");
-    const auto sink = s.sdr(oriented);
+    s.preferHostReadableRgb = linearSettings.blackLevels.enable ||
+                     p.graph.tonePipeline != settings::PostPipeline::TonePipeline::off;
+    const auto sink = s.sdr(oriented, ultraHdrGainMap != nullptr);
     s.captureSize = capture;
     s.mergeKernelMap = &p.kernelMap;
     s.denoiseSupport = p.denoiseSupport.get();
@@ -168,7 +171,7 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     s.freshKernelOrigin = {-offset.x, -offset.y};
     s.kernelOrigin = {shiftX - offset.x, shiftY - offset.y};
     s.kernelSigma = p.kernelSigma;
-    s.rgb = s.destination = s.rgba(image);
+    s.rgb = s.destination = s.workingRgb(image);
     if (rgbInput) {
         std::vector<uint32_t> input(sampleCount / 3 * 2);
         for (size_t i = 0; i < sampleCount / 3; ++i) {

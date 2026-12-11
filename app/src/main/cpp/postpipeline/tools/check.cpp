@@ -3,6 +3,8 @@
 //
 
 #include "PostGraph.hpp"
+#include "photon_histogram.hpp"
+#include "postpipeline/nodes/Histogram.hpp"
 #include "Burst.hpp"
 #include "halfConvert.h"
 #include "remap_packed.hpp"
@@ -117,8 +119,12 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
     auto seq = gpu.sequence();
     LinearSettings settings;
     PostState state{gpu, *seq, size, settings, {}, {}, {}};
-    state.rgb = {state.uploadHalf(pixels.data(), size, 4), size};
-    for (int bins : {16, 255, 256, 257, 1024}) {
+    const Rgba linear{state.uploadHalf(pixels.data(), size, 4, true), size};
+    const Rgba optimal{state.uploadHalf(pixels.data(), size, 4), size};
+    require(!optimal.memory->hostReadable(), "Test needs an optimal texture to exercise readback");
+    std::cout << "Histogram texture paths: preferred RGBA16F="
+              << (linear.memory->hostReadable() ? "mapped" : "staged") << ", optimal=staged\n";
+    for (int bins : {16, 255, 256, 257, 1024, 16384}) {
         std::vector<uint32_t> expected(3 * bins);
         for (int y = 0; y < size.y; y += 3) {
             for (int x = 0; x < size.x; x += 3) {
@@ -127,7 +133,8 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
                 ++expected[2 * bins + (bins - 1) / 2];
             }
         }
-        require(state.rgbHistogram(bins, {1, 1, 1}) == expected, "RGB histogram bin counts");
+        for (const auto& texture : {linear, optimal})
+            require(rgbHistogram(state, texture, bins, {1, 1, 1}) == expected, "FP16 texture histogram parity");
     }
     SdrImage bitmap{size, {}};
     std::vector<uint32_t> expected(3 * 256);
@@ -142,7 +149,26 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
             }
         }
     }
-    require(rgbHistogram(context, bitmap, 256) == expected, "RGBA8 gallery histogram bin counts");
+    std::vector<uint32_t> counts(3 * 256);
+    require(photon::histogram::rgba8(bitmap.pixels.data(), size.x, size.y, 4 * size.x, 256, counts.data()) == 0 &&
+            counts == expected, "RGBA8 gallery histogram bin counts");
+    // Pooled SDR channels use every pixel; scene luma is sampled on the 3×3 lattice.
+    std::array<uint32_t, 512> pooled{};
+    std::vector<uint16_t> luma;
+    for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x) {
+        const auto word = bitmap.pixels[y * size.x + x];
+        for (int shift : {0, 8, 16}) ++pooled[(word >> shift) & 255];
+        const int value = (x + 2 * y) % 9;
+        luma.push_back(f32ToF16(value / 8.f));
+        if (x % 3 == 0 && y % 3 == 0) ++pooled[256 + value * 255 / 8];
+    }
+    const Scalar stagedScene{state.uploadHalf(luma.data(), size, 1), size};
+    const Scalar mappedScene{state.uploadHalf(luma.data(), size, 1, true), size};
+    for (const auto& base : {state.uploadSdr(bitmap), state.uploadSdr(bitmap, true)}) {
+        require(rgbHistogram(state, base, 256) == expected, "RGBA8 data/texture parity");
+        for (const auto& scene : {stagedScene, mappedScene})
+            require(gainmapHistogram(state, base, scene) == pooled, "Mixed-storage gain-map histogram parity");
+    }
 }
 void checkTunables() {
     PostPipelineSettings shot;

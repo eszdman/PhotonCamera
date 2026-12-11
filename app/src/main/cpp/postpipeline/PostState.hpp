@@ -46,13 +46,13 @@ struct PostState {
     float adaptiveWhitePoint = 1, rawClipLevel = 1;
 
     // CPU-facing half data is tightly packed. Optimal-tiled images use a single transfer at the boundary.
-    std::shared_ptr<kp::Image> uploadHalf(const void* data, Size size, unsigned channels) const;
+    std::shared_ptr<kp::Image> uploadHalf(const void* data, Size size, unsigned channels, bool hostReadable = false) const;
     Rgba uploadRgba(const RgbaImage& data) const {
         return {uploadHalf(data.pixels.data(), data.size, 4), data.size};
     }
     Scalar uploadCalibrated(const std::vector<float>& values, Size size) const;
-    Sdr sdr(Size size) const;
-    Sdr uploadSdr(const SdrImage& image) const;
+    Sdr sdr(Size size, bool hostReadable = false) const;
+    Sdr uploadSdr(const SdrImage& image, bool hostReadable = false) const;
     Plane<Format::r32f> uploadR32f(const std::vector<float>& values, Size size) const;
     Plane<Format::rgba32f> uploadRgba32f(const std::vector<float>& values, Size size) const;
     Plane<Format::r32ui> uintImage(Size size) const;
@@ -63,25 +63,34 @@ struct PostState {
     std::shared_ptr<kp::TensorT<uint32_t>> readbackSdr(const Sdr& plane, bool resumeStage = true);
     std::vector<uint32_t> readbackRgba(const Rgba& plane);
 
-    // Consecutive R, G, B bins sampled on a scale-3 lattice.
-    std::vector<uint32_t> rgbHistogram(int bins, std::array<float, 3> exposure, float offset = 0);
+    // Synchronous views in request order. Keep each view alive while reading its
+    // pixels: owner retains either the mapped image or a packed staging buffer.
+    struct HostPlane { const void* pixels; int rowBytes; std::shared_ptr<kp::Memory> owner; };
+    std::vector<HostPlane> readTextureViews(std::initializer_list<std::shared_ptr<kp::Image>> images);
     const DenoiseSupport* validDenoiseSupport() const;
     void sparseNlm(const DenoiseSupport& support, const std::array<float, 3>& gains,
                    Plane<Format::r32f> counts, int iterations);
 
+    bool preferHostReadableRgb = false;
+    Rgba workingRgb(Size size) const { return rgba(size, preferHostReadableRgb); }
+
     Rgba nextRgb() {
         if (rgb.memory != destination.memory) return destination;
-        if (!alternate.memory) alternate = rgba(image);
+        if (!alternate.memory) alternate = workingRgb(image);
         return alternate;
     }
 
-    Scalar scalar(Size size) const { return {postImage(size, 1), size}; }
+    Scalar scalar(Size size, bool hostReadable = false) const {
+        return {postImage(size, 1, kp::Memory::DataTypes::eUnsignedShort, hostReadable), size};
+    }
     Plane<Format::rg16f> rg(Size size) const { return {postImage(size, 2), size}; }
-    Rgba rgba(Size size) const { return {postImage(size, 4), size}; }
+    Rgba rgba(Size size, bool hostReadable = false) const {
+        return {postImage(size, 4, kp::Memory::DataTypes::eUnsignedShort, hostReadable), size};
+    }
 
   private:
     std::shared_ptr<kp::Image> postImage(Size size, unsigned channels,
-        kp::Memory::DataTypes type = kp::Memory::DataTypes::eUnsignedShort) const;
+        kp::Memory::DataTypes type = kp::Memory::DataTypes::eUnsignedShort, bool hostReadable = false) const;
     template <class T> void uploadImage(const std::vector<T>& values, const std::shared_ptr<kp::Image>& image) const {
         auto host = gpu.tensorT(values, kp::Memory::MemoryTypes::eHost);
         sequence.record<kp::OpCopy>(Resources{host, image});

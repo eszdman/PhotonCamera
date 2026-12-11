@@ -70,6 +70,7 @@ struct AutoExposureCurve {
 
 #ifndef PHOTON_DISCOVER_TUNABLES
 #include "PostNodes.hpp"
+#include "Histogram.hpp"
 #include "halfConvert.h"
 #include <algorithm>
 #include <numeric>
@@ -134,7 +135,7 @@ void AutoExposureCurve::run(PostState& s) {
     extent[1] = std::max(extent[1],
                          float(std::pow((std::cbrt(double(extent[0])) + std::cbrt(double(extent[2]))) * .5, 3)));
     for (int c = 0; c < 3; ++c) inverse[c] = 1 / extent[c];
-    auto hist = s.rgbHistogram(n, inverse);
+    auto hist = rgbHistogram(s, s.rgb, n, inverse);
     std::vector<float> mapped(3 * n);
     auto measure = [&] {
         for (int c = 0; c < 3; ++c)

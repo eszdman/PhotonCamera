@@ -75,9 +75,9 @@ dispatches exceeding the device's row-count limit use 8 × 8.
 
 Install Python 3, Clang for tunable discovery, CMake, a C++17 compiler, the Vulkan SDK/loader and a compute-capable
 driver. Put the host tools `glslc`, `spirv-opt`, `spirv-val`, and `spirv-dis` on PATH. Install the Halide
-development package for the default precise matcher. With Halide available,
-CMake builds the included generator and caches its native kernels. Without
-Halide, bursts use supplied motion or identity alignment.
+21 development package for the shared PostPipeline histogram kernels and the default precise matcher.
+CMake builds the included generators and caches their native kernels. Disabling the local Halide
+alignment option still allows supplied motion or identity alignment, but does not disable histogram generation.
 
 From the app directory run
 

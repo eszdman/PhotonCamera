@@ -74,7 +74,7 @@ void KernelNetworkDenoise::run(PostState& s) {
     kernel.setVar(net_weights::Extent,{4.f*kernels.size.x,float(fresh ? s.image.y : s.kernelExtentY)});
     kernel.bindInputs(net_weights::Kernels(kernels)).writeTo(weights);
     std::array<Rgba,4> neighbors;
-    neighbors[0] = s.rgba(s.image);
+    neighbors[0] = s.workingRgb(s.image);
     const auto variance = s.rgba(s.image);
     auto var = s.passes.useProgram<net_variance>(s.image);
     var.setVar(net_variance::Noise,noise);

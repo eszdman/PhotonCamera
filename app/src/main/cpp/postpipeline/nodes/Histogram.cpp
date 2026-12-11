@@ -1,46 +1,54 @@
-#include "postpipeline/PostState.hpp"
-#include "rgb_histogram.hpp"
-#include "sdr_histogram.hpp"
+#include "Histogram.hpp"
+#include "photon_histogram.hpp"
 #include <stdexcept>
 
 namespace photon::post {
 namespace {
-template <class Shader, Format F>
-std::vector<uint32_t> histogram(PostState& state, const Plane<F>& input, int bins,
-                                std::array<float, 3> exposure, float offset) {
+void checkBins(int bins) {
     if (bins < 16 || bins > 16384) throw std::invalid_argument("Invalid post histogram size");
-    auto counts = state.gpu.tensorT(std::vector<uint32_t>(3 * bins, 0));
-    state.upload({counts});
-    typename Shader::Parameters p;
-    p.bins = bins;
-    for (int c = 0; c < 3; ++c) p.exposure[c] = exposure[c] * float(bins - 1);
-    p.binOffset = offset;
-    // Common histograms fit in 3 KiB of shared memory. Each lane counts a 4x4
-    // patch of the scale-3 lattice before the group merges its nonempty bins.
-    p.samplesPerAxis = bins <= 256 ? 4 : 1;
-    const int step = 3 * p.samplesPerAxis;
-    Size grid{(input.size.x - 1) / step + 1, (input.size.y - 1) / step + 1};
-    auto pass = state.passes.useProgram<Shader>(grid);
-    pass.setVars(p);
-    pass.bindInputs(Shader::InputBuffer(input)).writeTo(Shader::Histogram({counts, {bins, 3}}));
-    state.download({counts});
-    return counts->vector();
+}
+
+template <Format F> void checkPlane(const Plane<F>& plane) {
+    const auto& image = plane.memory;
+    constexpr unsigned channels = F == Format::rgba16f ? 4 : 1;
+    constexpr auto type = F == Format::rgba8 ? kp::Memory::DataTypes::eUnsignedInt : kp::Memory::DataTypes::eUnsignedShort;
+    if (!image || plane.size.x < 1 || plane.size.y < 1 || unsigned(plane.size.x) != image->getX() ||
+        unsigned(plane.size.y) != image->getY() || image->getNumChannels() != channels || image->dataType() != type)
+        throw std::invalid_argument("Invalid histogram texture");
 }
 } // namespace
 
-std::vector<uint32_t> PostState::rgbHistogram(int bins, std::array<float, 3> exposure, float offset) {
-    return histogram<shaders::rgb_histogram>(*this, rgb, bins, exposure, offset);
+std::vector<uint32_t> rgbHistogram(PostState& frame, const Rgba& input, int bins, std::array<float, 3> exposure, float offset) {
+    checkBins(bins);
+    checkPlane(input);
+    const auto views = frame.readTextureViews({input.memory});
+    std::vector<uint32_t> counts(3 * bins);
+    if (photon::histogram::rgba16f(views[0].pixels, input.size.x, input.size.y, views[0].rowBytes,
+                                   bins, exposure, offset, counts.data()) != 0)
+        throw std::runtime_error("Halide RGBA16F histogram failed");
+    return counts;
 }
 
-std::vector<uint32_t> rgbHistogram(gpu::ComputeContext& context, const SdrImage& image, int bins) {
-    const auto size = image.size;
-    if (size.x <= 0 || size.y <= 0 || image.pixels.size() != uint64_t(size.x) * size.y)
-        throw std::invalid_argument("Invalid RGBA8 histogram dimensions");
-    auto& gpu = context.device();
-    gpu.clear(); // Drop expired resource handles from the worker's previous image.
-    auto sequence = gpu.sequence();
-    LinearSettings settings;
-    PostState state{gpu, *sequence, size, settings, {}, {}, {}};
-    return histogram<shaders::sdr_histogram>(state, state.uploadSdr(image), bins, {1, 1, 1}, 0);
+std::vector<uint32_t> rgbHistogram(PostState& frame, const Sdr& input, int bins) {
+    checkBins(bins);
+    checkPlane(input);
+    const auto views = frame.readTextureViews({input.memory});
+    std::vector<uint32_t> counts(3 * bins);
+    if (photon::histogram::rgba8(views[0].pixels, input.size.x, input.size.y, views[0].rowBytes, bins, counts.data()) != 0)
+        throw std::runtime_error("Halide RGBA8 histogram failed");
+    return counts;
+}
+
+std::array<uint32_t, 512> gainmapHistogram(PostState& frame, const Sdr& base, const Scalar& scene) {
+    checkPlane(base);
+    checkPlane(scene);
+    if (base.size.x != scene.size.x || base.size.y != scene.size.y)
+        throw std::invalid_argument("Gain-map base and scene dimensions differ");
+    const auto views = frame.readTextureViews({base.memory, scene.memory});
+    std::array<uint32_t, 512> counts;
+    if (photon::histogram::gainmap(views[0].pixels, views[0].rowBytes, views[1].pixels, views[1].rowBytes,
+                                   base.size.x, base.size.y, counts.data()) != 0)
+        throw std::runtime_error("Halide gain-map histogram failed");
+    return counts;
 }
 } // namespace photon::post

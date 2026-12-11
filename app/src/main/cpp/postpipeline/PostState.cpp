@@ -10,24 +10,62 @@ namespace photon::post {
 namespace {
 using DataType = kp::Memory::DataTypes;
 using MemoryType = kp::Memory::MemoryTypes;
+
+// Leave a copied texture ready for the graph's next sampled/storage binding.
+class CopyTextureToHost final : public kp::OpBase {
+  public:
+    CopyTextureToHost(std::shared_ptr<kp::Image> image, std::shared_ptr<kp::Tensor> host)
+        : image_(std::move(image)), host_(std::move(host)) {}
+    void record(const vk::CommandBuffer& cmd) override {
+        using Access = vk::AccessFlagBits;
+        using Stage = vk::PipelineStageFlagBits;
+        image_->recordPrimaryImageBarrier(cmd, Access::eMemoryWrite, Access::eTransferRead,
+            Stage::eAllCommands, Stage::eTransfer, vk::ImageLayout::eTransferSrcOptimal);
+        const vk::BufferImageCopy region(0, 0, 0, {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                        {0, 0, 0}, {image_->getX(), image_->getY(), 1});
+        cmd.copyImageToBuffer(*image_->getPrimaryImage(), vk::ImageLayout::eTransferSrcOptimal,
+                              *host_->getPrimaryBuffer(), region);
+        image_->recordPrimaryImageBarrier(cmd, Access::eTransferRead,
+            static_cast<Access>(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT),
+            Stage::eTransfer, Stage::eComputeShader, vk::ImageLayout::eGeneral);
+        host_->recordPrimaryMemoryBarrier(cmd, Access::eTransferWrite, Access::eHostRead,
+                                         Stage::eTransfer, Stage::eHost);
+    }
+    void preEval(const vk::CommandBuffer&) override {}
+    void postEval(const vk::CommandBuffer&) override {}
+  private:
+    std::shared_ptr<kp::Image> image_;
+    std::shared_ptr<kp::Tensor> host_;
+};
 }
 
-std::shared_ptr<kp::Image> PostState::postImage(Size size, unsigned channels, DataType type) const {
+std::shared_ptr<kp::Image> PostState::postImage(Size size, unsigned channels, DataType type, bool hostReadable) const {
     if (!fitsPostImage(gpu.getDeviceProperties().limits, size))
         throw std::length_error("Post image exceeds Vulkan image dimensions");
+    if (hostReadable) {
+        try {
+            return gpu.postImage(size.x, size.y, channels, type, true);
+        } catch (const vk::FormatNotSupportedError&) {
+            // Linear tiling is optional for this combination of format and image usages.
+        } catch (const vk::MemoryMapFailedError&) {
+            // Unable to map the producer; keep an optimal texture and use staged reads.
+        } catch (const kp::Image::UnsupportedHostImage&) {
+            // The extent/filtering, host layout or host-visible memory type is unavailable.
+        }
+    }
     return gpu.postImage(size.x, size.y, channels, type);
 }
 
-Sdr PostState::sdr(Size size) const {
+Sdr PostState::sdr(Size size, bool hostReadable) const {
     // Keep packed RGBA8 exact in an R32_UINT image until CPU readback.
-    return {postImage(size, 1, DataType::eUnsignedInt), size};
+    return {postImage(size, 1, DataType::eUnsignedInt, hostReadable), size};
 }
 
-Sdr PostState::uploadSdr(const SdrImage& data) const {
+Sdr PostState::uploadSdr(const SdrImage& data, bool hostReadable) const {
     const auto size = data.size;
     if (size.x <= 0 || size.y <= 0 || data.pixels.size() != uint64_t(size.x) * size.y)
         throw std::invalid_argument("Invalid RGBA8 pixel data");
-    auto plane = sdr(size);
+    auto plane = sdr(size, hostReadable);
     uploadImage(data.pixels, plane.memory);
     return plane;
 }
@@ -63,8 +101,8 @@ const DenoiseSupport* PostState::validDenoiseSupport() const {
     return denoiseSupport->effective.size() == samples ? denoiseSupport : nullptr;
 }
 
-std::shared_ptr<kp::Image> PostState::uploadHalf(const void* data, Size size, unsigned channels) const {
-    auto image = postImage(size, channels);
+std::shared_ptr<kp::Image> PostState::uploadHalf(const void* data, Size size, unsigned channels, bool hostReadable) const {
+    auto image = postImage(size, channels, DataType::eUnsignedShort, hostReadable);
     const size_t elements = size_t(size.x) * size.y * channels;
     auto staging = gpu.tensorT<uint16_t>(elements, MemoryType::eHost);
     std::memcpy(staging->data(), data, elements * sizeof(uint16_t));
@@ -116,6 +154,37 @@ std::vector<uint32_t> PostState::readbackRgba(const Rgba& plane) {
     std::vector<uint32_t> packed(pixels * 2);
     std::memcpy(packed.data(), host->data(), packed.size() * sizeof(uint32_t));
     return packed;
+}
+
+std::vector<PostState::HostPlane> PostState::readTextureViews(std::initializer_list<std::shared_ptr<kp::Image>> images) {
+    std::vector<HostPlane> views;
+    views.reserve(images.size());
+    for (const auto& image : images) {
+        if (image->hostReadable()) {
+            sequence.record<kp::OpMemoryBarrier>(Resources{image}, vk::AccessFlagBits::eMemoryWrite,
+                vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eHost);
+            views.push_back({nullptr, 0, image});
+        } else {
+            const uint64_t row = uint64_t(image->getX()) * image->getNumChannels() * image->dataTypeMemorySize();
+            if (row > INT32_MAX || row * image->getY() > INT32_MAX)
+                throw std::length_error("Texture exceeds host buffer limits");
+            auto host = gpu.tensorT<uint8_t>(size_t(row * image->getY()), MemoryType::eHost);
+            sequence.record(std::make_shared<CopyTextureToHost>(image, host));
+            views.push_back({nullptr, int(row), host});
+        }
+    }
+    // All requested views share a single fence, including mixed mapped/staged inputs.
+    submitReadback(true);
+    for (auto& view : views) {
+        if (view.owner->type() == kp::Memory::Type::eImage) {
+            const auto mapped = std::static_pointer_cast<kp::Image>(view.owner)->hostReadView();
+            view.pixels = mapped.pixels;
+            view.rowBytes = mapped.rowBytes;
+        } else {
+            view.pixels = view.owner->rawData(); // eHost tensors require HOST_COHERENT memory.
+        }
+    }
+    return views;
 }
 
 void PostState::download(const Resources& buffers, bool resumeStage) {

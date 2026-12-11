@@ -33,7 +33,7 @@ void CaptureSceneLuma::run(PostState& s) {
     }
     Size oriented = target_;
     if (display_.rotationDegrees % 180) std::swap(oriented.x, oriented.y);
-    s.sceneLuma = s.scalar(oriented);
+    s.sceneLuma = s.scalar(oriented, true);
     auto program = s.passes.useProgram<scene_luma>();
     program.setVar(scene_luma::rotate, (4 - display_.rotationDegrees / 90) % 4);
     program.setVar(scene_luma::mirror, int(display_.mirror));

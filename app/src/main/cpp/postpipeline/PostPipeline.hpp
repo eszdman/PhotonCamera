@@ -46,8 +46,6 @@ struct SdrImage {
     Size size;
     std::vector<std::uint32_t> pixels;
 };
-// Three consecutive channels of bin counts, sampled every third pixel in each dimension.
-std::vector<uint32_t> rgbHistogram(gpu::ComputeContext&, const SdrImage&, int bins);
 
 struct DisplaySettings {
     settings::LocalLaplacian2 localContrast;
