@@ -4,6 +4,8 @@ import android.app.Application;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import com.particlesdevs.photoncamera.util.Log;
 
 import androidx.annotation.NonNull;
@@ -37,6 +39,7 @@ public class CameraFragmentViewModel extends AndroidViewModel {
     private String galleryThumbName;
     private CompletableFuture<String> galleryThumbCaption;
     private final ExecutorService thumbnailMetadata = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger thumbnailGeneration = new AtomicInteger();
     //listen to device orientation changes
     private CustomOrientationEventListener mCustomOrientationEventListener;
@@ -112,9 +115,12 @@ public class CameraFragmentViewModel extends AndroidViewModel {
                 GalleryExif exif = GalleryExif.read(getApplication().getContentResolver(), displayedUri, null);
                 return exif == null ? name : exif.caption(name);
             }, thumbnailMetadata);
-            Glide.with(getApplication())
+            // A Glide memory-cache hit can call the target inline in into().
+            mainHandler.post(() -> {
+                if (thumbnailGeneration.get() != generation) return;
+                Glide.with(getApplication())
                     .asBitmap()
-                    .load(lastImageUri)
+                    .load(displayedUri)
                     .override(200)
                     .into(new CustomTarget<Bitmap>() {
                         @Override
@@ -131,6 +137,7 @@ public class CameraFragmentViewModel extends AndroidViewModel {
 
                         }
                     });
+            });
         }
     }
 
