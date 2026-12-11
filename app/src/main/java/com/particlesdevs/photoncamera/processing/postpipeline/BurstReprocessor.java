@@ -1,5 +1,6 @@
 package com.particlesdevs.photoncamera.processing.postpipeline;
 
+import android.app.ActivityManager;
 import androidx.annotation.Keep;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.api.ExifLensValues;
@@ -129,8 +130,14 @@ public final class BurstReprocessor {
 
     // JNI calls back synchronously while the stack-owned native collector is alive.
     private void collect(long handle) throws IOException {
-        if (craw) readCraw(handle, path(input));
-        else {
+        if (craw) {
+            ActivityManager manager = PhotonCamera.getAppContext().getSystemService(ActivityManager.class);
+            if (manager == null) throw new IOException("Cannot determine available memory for CRAW replay");
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            manager.getMemoryInfo(memory);
+            // Leave Android's low-memory reserve untouched; these are native buffers.
+            readCraw(handle, path(input), Math.max(0L, memory.availMem - memory.threshold));
+        } else {
             boolean[] first = {true};
             BurstZipReader.read(input, cacheDir, file -> {
                 addDng(handle, path(file));
@@ -146,7 +153,7 @@ public final class BurstReprocessor {
     }
     private static byte[] path(File f) { return f.getAbsolutePath().getBytes(StandardCharsets.UTF_8); }
     private static native void addDng(long handle, byte[] path) throws IOException;
-    private native void readCraw(long handle, byte[] path) throws IOException;
+    private native void readCraw(long handle, byte[] path, long availableBytes) throws IOException;
 
     private static float[] array(JSONObject object, String key, int size) throws JSONException {
         JSONArray source = object.getJSONArray(key);

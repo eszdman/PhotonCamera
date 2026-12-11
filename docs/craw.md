@@ -1,9 +1,9 @@
 # PhotonCamera CRAW integration
 
 Android and host tests fetch [CinematicRAWStudio-Encoder](https://github.com/matthew777777/CinematicRAWStudio-Encoder)
-at commit `9bc1f30f71fe45b19344033ecb58bb3cf5a6a399` and
+at commit `07ed3df29e33f22979178986691540dc3cf1bbbc` and
 [CinematicRAWStudio-Decoder](https://github.com/matthew777777/CinematicRAWStudio-Decoder)
-at commit `87319c4871acad1d801aa044470c6123c458d6a4` through
+at commit `a902ec922c1ab2f36195c80438d03611e9718569` through
 [CMake FetchContent](../app/src/main/cpp/cmake/Craw.cmake). The first configure needs Git
 and network access; subsequent configurations can reuse the fetched source in the build directory.
 The upstream tools and tests are not built. The Apache-2.0 [license](../app/src/main/assets/licenses/craw/LICENSE),
@@ -16,7 +16,10 @@ truncating again) and closes the stream if header/META construction fails. The c
 The app labels codec 1 Fast and codec 3 Live (the pinned upstream calls codec 1 Balanced).
 PhotonCamera's [still-burst adapter](../app/src/main/cpp/android/StillReader.cpp) streams bounded
 chunks, checks that the archive matches the app's still-burst layout, and passes
-compressed frame payloads to the official `CRAW::Decoder` library.
+compressed frame payloads to the official `CRAW::Decoder` library. Before decoding the
+first frame, Gallery checks that the decoded burst and compressed chunk buffer fit in
+Android's currently available RAM above its low-memory threshold. This is a load-time
+estimate, not a reservation for the subsequent merge.
 
 RAW video defaults to CRAW Fast. The old MediaCinemaRAW recording selection migrates
 to CRAW Fast; existing recordings are not touched. CRAW Live, ZIP, and DNG folders
