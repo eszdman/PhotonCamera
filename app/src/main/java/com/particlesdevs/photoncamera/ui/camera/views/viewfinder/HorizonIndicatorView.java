@@ -6,16 +6,12 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Typeface;
 import android.util.AttributeSet;
 import android.view.Surface;
 import android.view.View;
 import androidx.annotation.Nullable;
 
-import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.control.Gyro;
-
-import java.util.Locale;
 
 /**
  * A custom view that draws a rotating horizon line and orientation-aware target marks.
@@ -23,62 +19,40 @@ import java.util.Locale;
  */
 public class HorizonIndicatorView extends View {
 
+    private final float density;
     private final Paint linePaint;
     private final Paint reticlePaint;
     private final Paint targetPaint;
+    private final Paint pitchPaint;
     private float rollAngle = 0f;
     private float pitchAngle = 0f;
     private float yawAngle = 0f;
     private int currentDisplayRotation = Surface.ROTATION_0;
-    private final int LINE_LENGTH_PX = 400;
     private boolean isViewfinderMagnified = false;
     int offset = 350; // so that the focus loupe is not too close to the virtual horizon
 
-    private final Paint debugTextPaintYellow;
-    private final Paint debugTextPaintRed;
-    private final Paint debugTextPaintGreen;
     private Gyro gyro;
 
     private boolean isVisible = true;
 
     public HorizonIndicatorView(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
-        linePaint = new Paint();
-        linePaint.setColor(Color.YELLOW);
-        linePaint.setStrokeWidth(5f);
-        linePaint.setAntiAlias(true);
+        density = getResources().getDisplayMetrics().density;
+        linePaint = createStroke(2f, 245);
+        targetPaint = createStroke(2f, 160);
+        pitchPaint = new Paint(targetPaint);
+        reticlePaint = createStroke(1.5f, 245);
+    }
 
-        reticlePaint = new Paint();
-        reticlePaint.setColor(Color.YELLOW);
-        reticlePaint.setStrokeWidth(5f);
-        reticlePaint.setAntiAlias(true);
-        reticlePaint.setAlpha(150);
-
-        targetPaint = new Paint();
-        targetPaint.setColor(Color.MAGENTA);
-        targetPaint.setStrokeWidth(5f);
-        targetPaint.setAntiAlias(true);
-
-        debugTextPaintYellow = new Paint();
-        debugTextPaintYellow.setColor(Color.YELLOW);
-        debugTextPaintYellow.setTextSize(40f);
-        debugTextPaintYellow.setTextAlign(Paint.Align.CENTER);
-        debugTextPaintYellow.setAntiAlias(true);
-        debugTextPaintYellow.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-
-        debugTextPaintGreen = new Paint();
-        debugTextPaintGreen.setColor(Color.GREEN);
-        debugTextPaintGreen.setTextSize(40f);
-        debugTextPaintGreen.setTextAlign(Paint.Align.CENTER);
-        debugTextPaintGreen.setAntiAlias(true);
-        debugTextPaintGreen.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-
-        debugTextPaintRed = new Paint();
-        debugTextPaintRed.setColor(Color.MAGENTA);
-        debugTextPaintRed.setTextSize(40f);
-        debugTextPaintRed.setTextAlign(Paint.Align.CENTER);
-        debugTextPaintRed.setAntiAlias(true);
-        debugTextPaintRed.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+    private Paint createStroke(float widthDp, int alpha) {
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(widthDp * density);
+        paint.setColor(Color.WHITE);
+        paint.setAlpha(alpha);
+        paint.setShadowLayer(1.5f * density, 0f, 0.5f * density, 0x80000000);
+        return paint;
     }
 
     /**
@@ -139,34 +113,38 @@ public class HorizonIndicatorView extends View {
         /*if (isViewfinderMagnified && PhotonCamera.getSettings().useAlternateLoupe) {
             centerY -= offset;
         }*/
-            float lineHalf = LINE_LENGTH_PX / 2f;
+            float lineHalf = 68f * density;
+            float centerGap = 11f * density;
             float pitchDist = 2 * abs(pitchAngle);
 
-            // rotating part
             canvas.save();
             canvas.rotate(-rollAngle, centerX, centerY);
-            canvas.drawLine(centerX - lineHalf, centerY, centerX + lineHalf, centerY, linePaint);
-            canvas.drawLine(centerX - lineHalf / 2, centerY + pitchDist, centerX + lineHalf / 2, centerY + pitchDist, targetPaint);
-            canvas.drawLine(centerX - lineHalf / 2, centerY - pitchDist, centerX + lineHalf / 2, centerY - pitchDist, targetPaint);
+            // Fade the continuous guides as they converge on the center ring.
+            float pitchHalf = lineHalf / 2;
+            float fade = Math.min(1f, pitchDist / centerGap);
+            pitchPaint.setAlpha(Math.round(targetPaint.getAlpha() * fade));
+            canvas.drawLine(centerX - pitchHalf, centerY - pitchDist,
+                    centerX + pitchHalf, centerY - pitchDist, pitchPaint);
+            canvas.drawLine(centerX - pitchHalf, centerY + pitchDist,
+                    centerX + pitchHalf, centerY + pitchDist, pitchPaint);
+            drawSegments(canvas, centerX, centerY, centerGap, lineHalf, linePaint);
             canvas.restore();
 
-            // not rotating but reframed with orientation changes
+            // Reference ticks follow the display, not the camera roll.
+            float tickStart = lineHalf + 8f * density;
+            float tickEnd = tickStart + 18f * density;
             canvas.save();
             canvas.rotate(currentDisplayRotation, centerX, centerY);
-            canvas.drawLine(centerX - 220, centerY, centerX - 180, centerY, targetPaint);
-            canvas.drawLine(centerX + 180, centerY, centerX + 220, centerY, targetPaint);
-        /*if (PhotonCamera.getSettings().useVirtualHorizonText) {
-            String formattedPitch = String.format(Locale.US, "%.2f°", pitchAngle);
-            String formattedRoll = String.format(Locale.US, "%.2f°", rollAngle);
-            String formattedYaw = String.format(Locale.US, "%.2f°", yawAngle);
-            canvas.drawText(formattedPitch, centerX - lineHalf - 150, centerY + 35, debugTextPaintRed);
-            canvas.drawText(formattedRoll, centerX - lineHalf - 150, centerY - 35, debugTextPaintYellow);
-            //canvas.drawText(formattedYaw, centerX - lineHalf - 180, centerY - 70, debugTextPaintGreen);
-        }*/
+            drawSegments(canvas, centerX, centerY, tickStart, tickEnd, targetPaint);
             canvas.restore();
 
-            canvas.drawLine(centerX - 20, centerY, centerX + 20, centerY, reticlePaint);
-            canvas.drawLine(centerX, centerY - 20, centerX, centerY + 20, reticlePaint);
+            canvas.drawCircle(centerX, centerY, 4.5f * density, reticlePaint);
         }
+    }
+
+    private static void drawSegments(Canvas canvas, float centerX, float y,
+                                     float inner, float outer, Paint paint) {
+        canvas.drawLine(centerX - outer, y, centerX - inner, y, paint);
+        canvas.drawLine(centerX + inner, y, centerX + outer, y, paint);
     }
 }
