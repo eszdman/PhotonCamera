@@ -335,33 +335,21 @@ public class HdrxProcessor extends ProcessorBase {
         // Export the exact merge inputs before ESD4D replaces their buffers
         // with fp16, including when the shot uses RAW-only save mode.
         BurstSaveMode burstMode = PreferenceKeys.getBurstSaveMode();
-        if (burstMode != BurstSaveMode.OFF && images.size() > 1) {
-            ArrayList<ImageSaver.Util.BurstFrame> burstFrames = new ArrayList<>();
-            for (ImageFrame frame : images) {
-                if (frame.buffer == null || frame.fp16) {
-                    Log.w(TAG, "Burst archive: frame " + frame.number + " has no raw buffer");
-                    break;
-                }
-                burstFrames.add(new ImageSaver.Util.BurstFrame(frame.buffer, frame.packedBits,
-                        frame.width, frame.height, frame.pair.iso,
-                        frame.pair.exposure / 1e9, frame.pair.layerMpy, frame.getTimestamp()));
+        boolean archiveOnly = burstMode == BurstSaveMode.CRAW_ONLY;
+        if (archiveOnly || (burstMode != BurstSaveMode.OFF && images.size() > 1)) {
+            boolean archiveSaved;
+            try {
+                archiveSaved = saveBurstArchive(burstMode, images, processingParameters);
+            } finally {
+                // No merge will consume these native buffers in archive-only mode.
+                if (archiveOnly) for (ImageFrame frame : images) frame.close();
             }
-            String name = dngFile.getFileName().toString();
-            String stem = name.substring(0, name.lastIndexOf('.'));
-            boolean archiveSaved = false;
-            if (burstFrames.size() == images.size()) {
-                double[] noise = singleFrameNoiseModel(processingParameters);
-                if (burstMode == BurstSaveMode.CRAW) {
-                    archiveSaved = ImageSaver.Util.saveBurstCraw(stem, burstFrames, processingParameters,
-                            characteristics, captureResult, noise);
-                } else {
-                    short[] sensorBlackLevel = new short[4];
-                    for (int i = 0; i < 4; i++) sensorBlackLevel[i] = (short) processingParameters.blackLevel[i];
-                    archiveSaved = ImageSaver.Util.saveBurstZip(stem, burstFrames, processingParameters,
-                            sensorBlackLevel, processingParameters.whiteLevel, noise);
-                }
+            if (archiveOnly) {
+                if (!archiveSaved) throw new IllegalStateException("Could not save burst CRAW");
+                processingEventsListener.onProcessingFinished("HdrX burst CRAW saved");
+                callback.onFinished();
+                return;
             }
-            // BurstArchiveStore publishes the container; no thumbnail or media scan needed.
             if (!archiveSaved) processingEventsListener.notifyImageSavedStatus(false, null);
         }
 
@@ -497,6 +485,36 @@ public class HdrxProcessor extends ProcessorBase {
 
         Allocator.logStage(TAG, "hdrx-end");
         callback.onFinished();
+    }
+
+    private boolean saveBurstArchive(BurstSaveMode burstMode, ArrayList<ImageFrame> images,
+                                    Parameters processingParameters) {
+        ArrayList<ImageSaver.Util.BurstFrame> burstFrames = new ArrayList<>();
+        for (ImageFrame frame : images) {
+            if (frame.buffer == null || frame.fp16) {
+                Log.w(TAG, "Burst archive: frame " + frame.number + " has no raw buffer");
+                break;
+            }
+            burstFrames.add(new ImageSaver.Util.BurstFrame(frame.buffer, frame.packedBits,
+                    frame.width, frame.height, frame.pair.iso,
+                    frame.pair.exposure / 1e9, frame.pair.layerMpy, frame.getTimestamp()));
+        }
+        String name = dngFile.getFileName().toString();
+        String stem = name.substring(0, name.lastIndexOf('.'));
+        boolean archiveSaved = false;
+        if (burstFrames.size() == images.size()) {
+            double[] noise = singleFrameNoiseModel(processingParameters);
+            if (burstMode != BurstSaveMode.ZIP) {
+                archiveSaved = ImageSaver.Util.saveBurstCraw(stem, burstFrames, processingParameters,
+                        characteristics, captureResult, noise);
+            } else {
+                short[] sensorBlackLevel = new short[4];
+                for (int i = 0; i < 4; i++) sensorBlackLevel[i] = (short) processingParameters.blackLevel[i];
+                archiveSaved = ImageSaver.Util.saveBurstZip(stem, burstFrames, processingParameters,
+                        sensorBlackLevel, processingParameters.whiteLevel, noise);
+            }
+        }
+        return archiveSaved;
     }
 
     /**

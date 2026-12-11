@@ -158,11 +158,13 @@
         <item>@string/off</item>
         <item>@string/rawvideo_container_zip</item>
         <item>CRAW</item>
+        <item>CRAW (only)</item>
     </string-array>
     <string-array name="burst_container_values" translatable="false">
         <item>off</item>
         <item>zip</item>
         <item>craw</item>
+        <item>craw_only</item>
     </string-array>
     <string-array name="rawvideo_container_entries">
         <item>@string/rawvideo_container_dng</item>
