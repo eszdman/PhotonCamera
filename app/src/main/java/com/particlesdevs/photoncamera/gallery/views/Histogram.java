@@ -22,7 +22,7 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.particlesdevs.photoncamera.processing.postpipeline.VulkanHistogram;
+import com.particlesdevs.photoncamera.processing.postpipeline.GalleryHistogram;
 
 import java.io.InputStream;
 import java.util.concurrent.ExecutorService;
@@ -77,7 +77,7 @@ public class Histogram extends View {
             Bitmap source = null;
             try {
                 source = decodeSource(resolver, uri, SOURCE_SIZE);
-                if (source != null) model = buildModel(VulkanHistogram.compute(source, HISTOGRAM_SIZE));
+                if (source != null) model = buildModel(GalleryHistogram.compute(source, HISTOGRAM_SIZE));
             } catch (Throwable t) {
                 Log.d(TAG, "Histogram computation failed " + Log.getStackTraceString(t));
             } finally {

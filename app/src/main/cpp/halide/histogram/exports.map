@@ -1,0 +1,4 @@
+{
+  global: _ZN6photon9histogram*;
+  local: *;
+};

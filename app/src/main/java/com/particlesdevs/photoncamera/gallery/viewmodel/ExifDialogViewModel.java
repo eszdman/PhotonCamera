@@ -47,7 +47,7 @@ public class ExifDialogViewModel extends AndroidViewModel {
     private Future<?> pendingMetadata;
     /** Guards histogram loads against swipe races, same as above. */
     private int histogramGeneration;
-    /** Single histogram computer for this ViewModel; owns its GL context. */
+    /** Single histogram computer for this ViewModel; owns its decode/analysis worker. */
     private Histogram histogram;
 
     public ExifDialogViewModel(Application application) {
@@ -166,11 +166,6 @@ public class ExifDialogViewModel extends AndroidViewModel {
         });
     }
 
-    /**
-     * The histogram computer is reused for the ViewModel's lifetime so its GL
-     * context is created (and later destroyed) exactly once, instead of once
-     * per image.
-     */
     private Histogram histogram() {
         if (histogram == null) {
             histogram = new Histogram(getApplication(), null);

@@ -9,6 +9,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_link_options("-Wl,-z,max-page-size=16384")
 
+# Bitmap JNI and PostPipeline both use the same CPU histogram library.
+add_subdirectory(halide/histogram)
+add_library(galleryHistogram SHARED android/halideGalleryHistogram.cpp)
+target_link_libraries(galleryHistogram PRIVATE photon_histogram jnigraphics)
+
 # Offline DNG replay is an opt-in instrumentation helper, absent from release.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_library(burstreplay SHARED ../../androidTest/cpp/burst_replay.cpp)
@@ -300,7 +305,7 @@ add_subdirectory(esd4d)
 add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)
 target_compile_features(image_noise_jni PRIVATE cxx_std_17)
 add_library(esd4d_jni OBJECT android/tunableMetadata.cpp android/esd4dStartup.cpp android/postCapture.cpp
-        android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp android/galleryHistogram.cpp android/DngInput.cpp
+        android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp android/DngInput.cpp
         android/ArchiveInput.cpp)
 set_property(SOURCE android/UnlimitedRaw.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 if(TARGET burstreplay)
