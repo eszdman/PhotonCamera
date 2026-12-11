@@ -6,6 +6,8 @@ import android.util.Pair;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 
 public class NoiseModeler {
+    // Match the minimum variance coefficient used by the native merge shader inputs.
+    private static final double MIN_NOISE = 1e-10;
     private static String TAG = "NoiseModeler";
     public Pair<Double,Double>[] baseModel;
     public Pair<Double,Double>[] computeModel;
@@ -27,11 +29,11 @@ public class NoiseModeler {
         SensivityISO = ISO;
         baseModel = new Pair[3];
         computeModel = new Pair[3];
-        //inModel = null;
-        if (inModel == null || inModel.length == 0 || inModel[0].first == 0.0 || (specificSettingSensor != null && specificSettingSensor.ModelerExists)) {
+        boolean hasCalibration = specificSettingSensor != null && specificSettingSensor.ModelerExists;
+        if (inModel == null || inModel.length == 0 || inModel[0].first == 0.0 || hasCalibration) {
             Pair<Double, Double> CustomGeneratorS;
             Pair<Double, Double> CustomGeneratorO;
-            if(specificSettingSensor != null) {
+            if (hasCalibration) {
                 double[] avrdouble = new double[4];
                 int cnt = 0;
                 for (double[] ind : specificSettingSensor.NoiseModelerArr) {
@@ -80,11 +82,9 @@ public class NoiseModeler {
             }
         }
 
-        if (binned) {
-            for (int c = 0; c < baseModel.length; c++) {
-                baseModel[c] = new Pair<>(baseModel[c].first * inputVarianceScale,
-                        baseModel[c].second * inputVarianceScale);
-            }
+        // Clamp evaluated variance terms, not the signed calibration coefficients.
+        for (int c = 0; c < baseModel.length; c++) {
+            baseModel[c] = scaledNoise(baseModel[c], inputVarianceScale);
         }
         Log.d(TAG, "NoiseModel0->" + baseModel[0]);
         Log.d(TAG, "NoiseModel1->" + baseModel[1]);
@@ -102,9 +102,14 @@ public class NoiseModeler {
         computeStackingNoiseModel(FrameNumberSelector.frameCount);
     }
     public void computeStackingNoiseModel(int FrameCnt){
-        computeModel[0] = new Pair<>(adaptiveMpy * baseModel[0].first/ (FrameCnt),adaptiveMpy * baseModel[0].second/ (FrameCnt));
-        computeModel[1] = new Pair<>(adaptiveMpy * baseModel[1].first/ (FrameCnt),adaptiveMpy * baseModel[1].second/ (FrameCnt));
-        computeModel[2] = new Pair<>(adaptiveMpy * baseModel[2].first/ (FrameCnt),adaptiveMpy * baseModel[2].second/ (FrameCnt));
+        for (int c = 0; c < baseModel.length; c++) {
+            computeModel[c] = scaledNoise(baseModel[c], adaptiveMpy / FrameCnt);
+        }
+    }
+
+    private static Pair<Double, Double> scaledNoise(Pair<Double, Double> model, double scale) {
+        return new Pair<>(Math.max(MIN_NOISE, model.first * scale),
+                Math.max(MIN_NOISE, model.second * scale));
     }
     private double computeNoiseModelS(double Sensitivity,Pair<Double,Double> sGenerator) {
         double returning = sGenerator.first * Sensitivity + sGenerator.second;
@@ -112,7 +117,6 @@ public class NoiseModeler {
             Log.d("NoiseModeler","Negative noise model sGenerator at Sensivity:"+ Sensitivity+
                     ",First:"+sGenerator.first+
                     ",Second:"+sGenerator.second);
-            //returning=-returning;
         }
         return returning;
     }
@@ -136,7 +140,6 @@ public class NoiseModeler {
                     ",Dgain:"+dGain+
                     ",First:"+oGenerator.first+
                     ",Second:"+oGenerator.second);
-            //returning=-returning;
         }
         return returning;
     }
