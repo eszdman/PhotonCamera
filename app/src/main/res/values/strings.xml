@@ -139,6 +139,9 @@
     <string name="fetch_configurations">Fetch Configurations</string>
     <string name="fetch_configurations_summary">Download device-specific tuning from the network and update cached settings</string>
     <string name="advanced">Advanced</string>
+    <string name="export_log_buffer">Export Log Buffer</string>
+    <string name="export_log_buffer_summary">Share recent PhotonCamera logs as a text file</string>
+    <string name="export_log_buffer_error">Could not share the log file. Please try again.</string>
     <string name="settings_group_expanded">Expanded</string>
     <string name="settings_group_collapsed">Collapsed</string>
     <string name="search_tunable_settings">Search tunable settings</string>

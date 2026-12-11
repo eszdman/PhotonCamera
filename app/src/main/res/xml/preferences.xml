@@ -645,6 +645,13 @@
                 android:icon="@drawable/ic_bayer">
             <!-- Sensor config preferences will be added here dynamically -->
         </PreferenceScreen>
+        <Preference
+                android:layout="@layout/preference_with_margin"
+                android:key="@string/pref_export_log_buffer_key"
+                android:title="@string/export_log_buffer"
+                android:summary="@string/export_log_buffer_summary"
+                android:icon="@drawable/ic_share"
+                android:persistent="false"/>
     </com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup>
     <PreferenceCategory
             android:layout="@layout/preference_category_layout"

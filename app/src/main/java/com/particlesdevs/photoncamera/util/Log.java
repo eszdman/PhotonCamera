@@ -13,7 +13,9 @@ import com.anggrayudi.storage.file.StorageId;
 
 import java.io.BufferedWriter;
 import java.io.FileWriter;
+import java.io.IOException;
 import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.text.SimpleDateFormat;
 import java.util.Locale;
 
@@ -24,13 +26,11 @@ public class Log {
     private static Context logContext = null; // Application context for SimpleStorage
     private static final int LOG_RETENTION_DAYS = 10;
     private static String currentLogFileName = null;
-    private static boolean logEnabled = true;
+    private static volatile boolean logEnabled = true;
+    private static final RecentLogBuffer recentLogs = new RecentLogBuffer();
 
-    // Thread-safe date formatters
     private static final ThreadLocal<SimpleDateFormat> dateFormatter =
         ThreadLocal.withInitial(() -> new SimpleDateFormat("yyyy-MM-dd", Locale.US));
-    private static final ThreadLocal<SimpleDateFormat> timeFormatter =
-        ThreadLocal.withInitial(() -> new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US));
 
     // Async logging
     private static HandlerThread logThread;
@@ -200,12 +200,18 @@ public class Log {
         }
     }
 
-    private static void writeToFile(String level, String tag, String message) {
-        boolean useSimpleStorage = (logContext != null && SimpleStorageHelper.hasStorageAccess(logContext));
-        if (!logEnabled) return;
-        if (!useSimpleStorage && logDir == null) return;
+    /** Write a stable snapshot without blocking new log entries during file I/O. */
+    public static void writeLogBuffer(Writer out) throws IOException {
+        RecentLogBuffer.Entry[] entries = recentLogs.snapshot();
+        if (entries.length == 0) throw new IOException("The app log buffer is empty");
+        for (RecentLogBuffer.Entry entry : entries) entry.writeTo(out);
+    }
 
-        long timestamp = System.currentTimeMillis();
+    private static void recordLog(String level, String tag, String message) {
+        if (!logEnabled) return;
+        RecentLogBuffer.Entry entry = recentLogs.add(level, tag, message);
+        boolean useSimpleStorage = (logContext != null && SimpleStorageHelper.hasStorageAccess(logContext));
+        if (!useSimpleStorage && logDir == null) return;
 
         logHandler.post(() -> {
             try {
@@ -226,9 +232,7 @@ public class Log {
                 }
                 if (bufferedWriter == null) return;
 
-                String time = timeFormatter.get().format(new java.util.Date(timestamp));
-                String logEntry = time + " " + level + "/" + tag + ": " + message + "\n";
-                bufferedWriter.write(logEntry);
+                entry.writeTo(bufferedWriter);
                 bufferedWriter.flush();
             } catch (Exception e) {
                 closeWriter();
@@ -239,43 +243,43 @@ public class Log {
     public static void d(String tag, String message) {
         if(!logEnabled) return;
         android.util.Log.d(tag, message);
-        writeToFile("D", tag, message);
+        recordLog("D", tag, message);
     }
 
     public static void w(String tag, String message) {
         if(!logEnabled) return;
         android.util.Log.w(tag, message);
-        writeToFile("W", tag, message);
+        recordLog("W", tag, message);
     }
     
     public static void w(String tag, String message, Throwable tr) {
         if(!logEnabled) return;
         android.util.Log.w(tag, message, tr);
-        writeToFile("W", tag, message + "\n" + android.util.Log.getStackTraceString(tr));
+        recordLog("W", tag, message + "\n" + android.util.Log.getStackTraceString(tr));
     }
 
     public static void e(String tag, String message) {
         if(!logEnabled) return;
         android.util.Log.e(tag, message);
-        writeToFile("E", tag, message);
+        recordLog("E", tag, message);
     }
     
     public static void e(String tag, String message, Throwable tr) {
         if(!logEnabled) return;
         android.util.Log.e(tag, message, tr);
-        writeToFile("E", tag, message + "\n" + android.util.Log.getStackTraceString(tr));
+        recordLog("E", tag, message + "\n" + android.util.Log.getStackTraceString(tr));
     }
 
     public static void i(String tag, String message) {
         if(!logEnabled) return;
         android.util.Log.i(tag, message);
-        writeToFile("I", tag, message);
+        recordLog("I", tag, message);
     }
 
     public static void v(String tag, String s) {
         if(!logEnabled) return;
         android.util.Log.v(tag, s);
-        writeToFile("V", tag, s);
+        recordLog("V", tag, s);
     }
 
     public static String getStackTraceString(Throwable e) {
@@ -286,7 +290,7 @@ public class Log {
         }
         String stackTrace = sb.toString();
         e.printStackTrace();
-        writeToFile("E", "Exception", stackTrace);
+        recordLog("E", "Exception", stackTrace);
         return stackTrace;
     }
     

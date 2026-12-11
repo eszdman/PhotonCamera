@@ -2,6 +2,7 @@ package com.particlesdevs.photoncamera.ui.settings;
 
 import android.app.Activity;
 import android.app.ActivityOptions;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -54,7 +55,9 @@ import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPr
 import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.util.SecureCameraHelper;
 import com.particlesdevs.photoncamera.util.log.FragmentLifeCycleMonitor;
+import com.particlesdevs.photoncamera.util.log.LogBufferExport;
 
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
@@ -988,10 +991,41 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
 
         }
 
+        private void exportLogBuffer(Preference preference) {
+            preference.setEnabled(false);
+            new Thread(() -> {
+                try {
+                    Intent send = LogBufferExport.createShareIntent(activity.getApplicationContext());
+                    activity.runOnUiThread(() -> shareLogBuffer(preference, send));
+                } catch (IOException | RuntimeException e) {
+                    Log.e("SettingsFragment", "Could not export log buffer", e);
+                    activity.runOnUiThread(() -> shareLogBuffer(preference, null));
+                }
+            }, "ExportLogBuffer").start();
+        }
+
+        private void shareLogBuffer(Preference preference, @Nullable Intent send) {
+            preference.setEnabled(true);
+            if (!isResumed() || activity.isFinishing()) return;
+            if (send != null) {
+                try {
+                    startActivity(Intent.createChooser(send, getText(R.string.export_log_buffer)));
+                    return;
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    Log.e("SettingsFragment", "Could not open share sheet", e);
+                }
+            }
+            Toast.makeText(activity, R.string.export_log_buffer_error, Toast.LENGTH_LONG).show();
+        }
+
         @Override
         public boolean onPreferenceTreeClick(@NonNull Preference preference) {
             // Log which preference was clicked
             Log.d("SettingsFragment", "onPreferenceTreeClick: " + preference.getKey());
+            if (getString(R.string.pref_export_log_buffer_key).equals(preference.getKey())) {
+                exportLogBuffer(preference);
+                return true;
+            }
 
             // Navigate manually only for dynamically-generated (empty) sub-screens:
             // non-empty screens are already opened once by default handling
