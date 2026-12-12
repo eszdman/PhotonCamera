@@ -1,0 +1,86 @@
+--- a/src/include/kompute/logger/Logger.hpp
++++ b/src/include/kompute/logger/Logger.hpp
+@@ -19,5 +19,5 @@
+ 
+ #if !KOMPUTE_OPT_USE_SPDLOG
+-#if VK_USE_PLATFORM_ANDROID_KHR
++#if defined(__ANDROID__) || VK_USE_PLATFORM_ANDROID_KHR
+ #include <android/log.h>
+ #include <fmt/core.h>
+@@ -36,5 +36,5 @@
+ #include <fmt/format.h>
+ #endif // KOMPUTE_BUILD_PYTHON
+-#endif // VK_USE_PLATFORM_ANDROID_KHR
++#endif // Android logging
+ #else
+ #include <spdlog/spdlog.h>
+@@ -55,5 +55,5 @@
+ #ifndef KP_LOG_TRACE
+ #if KOMPUTE_OPT_ACTIVE_LOG_LEVEL <= KOMPUTE_LOG_LEVEL_TRACE
+-#if VK_USE_PLATFORM_ANDROID_KHR
++#if defined(__ANDROID__) || VK_USE_PLATFORM_ANDROID_KHR
+ #define KP_LOG_TRACE(...)                                                      \
+     ((void)__android_log_write(                                                \
+@@ -71,5 +71,5 @@
+                fmt::format(__VA_ARGS__))
+ #endif // KOMPUTE_BUILD_PYTHON
+-#endif // VK_USE_PLATFORM_ANDROID_KHR
++#endif // Android logging
+ #else
+ #define KP_LOG_TRACE(...)
+@@ -79,5 +79,5 @@
+ #ifndef KP_LOG_DEBUG
+ #if KOMPUTE_OPT_ACTIVE_LOG_LEVEL <= KOMPUTE_LOG_LEVEL_DEBUG
+-#if VK_USE_PLATFORM_ANDROID_KHR
++#if defined(__ANDROID__) || VK_USE_PLATFORM_ANDROID_KHR
+ #define KP_LOG_DEBUG(...)                                                      \
+     ((void)__android_log_write(                                                \
+@@ -105,5 +105,5 @@
+ #endif // __FILE__NAME__
+ #endif // KOMPUTE_BUILD_PYTHON
+-#endif // VK_USE_PLATFORM_ANDROID_KHR
++#endif // Android logging
+ #else
+ #define KP_LOG_DEBUG(...)
+@@ -113,5 +113,5 @@
+ #ifndef KP_LOG_INFO
+ #if KOMPUTE_OPT_ACTIVE_LOG_LEVEL <= KOMPUTE_LOG_LEVEL_INFO
+-#if VK_USE_PLATFORM_ANDROID_KHR
++#if defined(__ANDROID__) || VK_USE_PLATFORM_ANDROID_KHR
+ #define KP_LOG_INFO(...)                                                       \
+     ((void)__android_log_write(                                                \
+@@ -129,5 +129,5 @@
+                fmt::format(__VA_ARGS__))
+ #endif // KOMPUTE_BUILD_PYTHON
+-#endif // VK_USE_PLATFORM_ANDROID_KHR
++#endif // Android logging
+ #else
+ #define KP_LOG_INFO(...)
+@@ -137,5 +137,5 @@
+ #ifndef KP_LOG_WARN
+ #if KOMPUTE_OPT_ACTIVE_LOG_LEVEL <= KOMPUTE_LOG_LEVEL_WARN
+-#if VK_USE_PLATFORM_ANDROID_KHR
++#if defined(__ANDROID__) || VK_USE_PLATFORM_ANDROID_KHR
+ #define KP_LOG_WARN(...)                                                       \
+     ((void)__android_log_write(                                                \
+@@ -153,5 +153,5 @@
+                fmt::format(__VA_ARGS__))
+ #endif // KOMPUTE_BUILD_PYTHON
+-#endif // VK_USE_PLATFORM_ANDROID_KHR
++#endif // Android logging
+ #else
+ #define KP_LOG_WARN(...)
+@@ -161,5 +161,5 @@
+ #ifndef KP_LOG_ERROR
+ #if KOMPUTE_OPT_ACTIVE_LOG_LEVEL <= KOMPUTE_LOG_LEVEL_ERROR
+-#if VK_USE_PLATFORM_ANDROID_KHR
++#if defined(__ANDROID__) || VK_USE_PLATFORM_ANDROID_KHR
+ #define KP_LOG_ERROR(...)                                                      \
+     ((void)__android_log_write(                                                \
+@@ -177,5 +177,5 @@
+                fmt::format(__VA_ARGS__))
+ #endif // KOMPUTE_BUILD_PYTHON
+-#endif // VK_USE_PLATFORM_ANDROID_KHR
++#endif // Android logging
+ #else
+ #define KP_LOG_ERROR(...)

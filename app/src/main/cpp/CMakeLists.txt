@@ -315,3 +315,15 @@ endif()
 target_include_directories(esd4d_jni PRIVATE "${tinydng_v3_SOURCE_DIR}" "${tinydng_v3_SOURCE_DIR}/examples/common")
 target_link_libraries(esd4d_jni PUBLIC photon_esd4d PRIVATE photon_craw_still)
 target_link_libraries(ncnnMl PRIVATE image_noise_jni esd4d_jni allocator jnigraphics dl tinydng)
+
+if(ANDROID AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    # Clang embeds absolute paths in OpenMP location strings even after stripping
+    # and ignores -ffile-prefix-map for them. Limit -g0 to OpenMP sources.
+    foreach(target ncnnMl refine_net esd4d_flownet_layers)
+        if(TARGET ${target})
+            target_compile_options(${target} PRIVATE -g0)
+        endif()
+    endforeach()
+    # Omit the NDK's link-time build ID from the packaged ML library.
+    target_link_options(ncnnMl PRIVATE -Wl,--build-id=none)
+endif()
