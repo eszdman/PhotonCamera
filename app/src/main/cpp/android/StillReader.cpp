@@ -45,25 +45,48 @@ void read(const std::string& path,const std::function<void(const std::string&)>&
     auto get=[&](void* dst,size_t n){if (n) require(bool(in.read(static_cast<char*>(dst),n)),"Truncated CRAW");};
     get(header.data(),16);
     require(!std::memcmp(header.data(),"CRAW\0\0\2\0",8),"Unsupported CRAW version");
-    // The trailer locates the index (4-byte count and 24 bytes per frame).
-    // Get the burst length before decoding; the full index and CRC are checked below.
+    // Validate the index first: only FRAM entries contribute to the decoded burst budget.
+    constexpr size_t maxFrames=128, maxEntries=4*maxFrames;
     in.seekg(-16,std::ios::end); get(header.data(),16);
     const uint64_t indexPos=le64(header.data());
     require(!std::memcmp(header.data()+8,"CRAWEND\0",8) && indexPos>=16 &&
             indexPos<=uint64_t(length)-40,"Invalid CRAW trailer");
     const uint64_t entriesBytes=uint64_t(length)-indexPos-40;
-    const uint64_t expectedFrames=entriesBytes/24;
-    require(entriesBytes%24==0 && expectedFrames>=1 && expectedFrames<=128,"Invalid CRAW index length");
+    require(entriesBytes%24==0 && entriesBytes<=24*maxEntries,"Invalid CRAW index length");
+    const size_t entries=entriesBytes/24;
+    in.seekg(indexPos); get(header.data(),16);
+    require(!std::memcmp(header.data(),"INDX",4) && !le32(header.data()+4) &&
+            le64(header.data()+8)==4+entriesBytes,"Invalid CRAW index");
+    std::vector<uint8_t> index(4+entriesBytes);
+    get(index.data(),index.size());
+    uint8_t crc[4]; get(crc,4);
+    require(checksum(index.data(),index.size())==le32(crc) && le32(index.data())==entries,"Invalid CRAW index");
+    auto entry=[&](size_t i){ return index.data()+4+24*i; };
+    size_t expectedFrames=0;
+    for (size_t i=0;i<entries;++i) {
+        const auto e=entry(i);
+        require(!le32(e+4),"Invalid CRAW index flags");
+        if (!std::memcmp(e,"FRAM",4)) ++expectedFrames;
+        else require(!std::memcmp(e,"IMU_",4) || !std::memcmp(e,"LSHD",4),"Not a PhotonCamera still burst");
+    }
+    require(expectedFrames>=1 && expectedFrames<=maxFrames,"Invalid CRAW frame count");
+
     in.seekg(16);
-    bool meta=false; size_t frames=0; uint64_t retainedBytes=0; std::vector<uint64_t> offsets;
+    size_t frames=0;
+    uint64_t retainedBytes=0;
     std::vector<uint8_t> payload;
-    while(true) {
+    // META is unindexed. All subsequent chunks must fill the indexed spans exactly.
+    for (size_t i=0;i<=entries;++i) {
         auto readStart=Clock::now();
-        uint64_t pos=in.tellg(); get(header.data(),16); uint64_t n=le64(header.data()+8);
-        bool m=!std::memcmp(header.data(),"META",4), f=!std::memcmp(header.data(),"FRAM",4), idx=!std::memcmp(header.data(),"INDX",4);
-        require((!meta && m) || (meta && (f || idx)),"Not a PhotonCamera still burst");
-        require(uint64_t(length)-pos>=20 && !le32(header.data()+4) &&
-                n<=uint64_t(length)-pos-20 && n<=(f ? 256u<<20 : 4u<<20),"Invalid CRAW chunk length");
+        const uint64_t pos=in.tellg(), end=i<entries ? le64(entry(i)+8) : indexPos;
+        get(header.data(),16);
+        const auto e=i ? entry(i-1) : nullptr;
+        require(e ? le64(e+8)==pos && !std::memcmp(header.data(),e,4) : !std::memcmp(header.data(),"META",4),
+                "Invalid CRAW chunk index");
+        const bool f=!std::memcmp(header.data(),"FRAM",4);
+        const uint64_t n=le64(header.data()+8);
+        require(end<=indexPos && end>=pos+20 && !le32(header.data()+4) &&
+                n==end-pos-20 && n<=(f ? 256u<<20 : 4u<<20),"Invalid CRAW chunk length");
         if (n > payload.capacity()) {
             // Keep one compressed-frame buffer; don't double its capacity while decoded frames are retained.
             constexpr size_t quantum = 1u << 20;
@@ -72,13 +95,26 @@ void read(const std::string& path,const std::function<void(const std::string&)>&
             require(capacity<=availableBytes-retainedBytes,"Not enough available memory to load CRAW burst");
             payload.reserve(capacity);
         }
-        payload.resize(n); get(payload.data(),n); uint8_t crc[4]; get(crc,4);
+        payload.resize(n); get(payload.data(),n); get(crc,4);
         auto checksumStart=Clock::now();
         require(checksum(payload.data(),n)==le32(crc),"CRAW chunk checksum mismatch");
         auto checksumEnd=Clock::now();
-        if(m) { metadata(std::string(payload.begin(),payload.end())); meta=true; }
-        else if(f) {
-            require(frames<expectedFrames && n>=20 && le64(payload.data())==frames && le32(payload.data()+16)<=n-20,"Invalid CRAW frame sequence");
+        if (!e) {
+            metadata(std::string(payload.begin(),payload.end()));
+            continue;
+        }
+        const auto p=payload.data();
+        const uint64_t timestamp=le64(e+16);
+        if (!std::memcmp(e,"IMU_",4)) {
+            // Sensor and three reserved bytes, then count and (time, x, y, z) records.
+            require(n>=28 && (le32(p)==1 || le32(p)==2) && n==8+20ull*le32(p+4) &&
+                    le64(p+8)==timestamp,"Invalid CRAW IMU samples");
+        } else if (!std::memcmp(e,"LSHD",4)) {
+            // Four float gains per map position. Widen before multiplying untrusted dimensions.
+            require(n>16 && n==16+16ull*le16(p+12)*le16(p+14) && le64(p)==timestamp,
+                    "Invalid CRAW shading map");
+        } else {
+            require(n>=20 && le64(p)==frames && le64(p+8)==timestamp && le32(p+16)<=n-20,"Invalid CRAW frame sequence");
             size_t json=le32(payload.data()+16); require(json<=4u<<20,"Oversized CRAW frame metadata");
             auto decodeStart=Clock::now();
             // Gallery requires uniform frame geometry and retains every decoded frame.
@@ -86,14 +122,8 @@ void read(const std::string& path,const std::function<void(const std::string&)>&
             const auto frameBudget=(availableBytes-retainedBytes-payload.capacity())/(expectedFrames-frames);
             auto decoded=decodeStill(payload.data()+20+json,n-20-json,frameBudget);
             if (timing) timing({ns(readStart,checksumStart), ns(checksumStart,checksumEnd), ns(decodeStart,Clock::now())});
-            retainedBytes+=uint64_t(decoded.pixels.size())*sizeof(uint16_t); offsets.push_back(pos); ++frames;
+            retainedBytes+=uint64_t(decoded.pixels.size())*sizeof(uint16_t); ++frames;
             frame(std::string(payload.begin()+20,payload.begin()+20+json),std::move(decoded));
-        } else {
-            require(frames && n==4+24*frames && le32(payload.data())==frames,"Invalid CRAW index");
-            for(size_t i=0;i<frames;++i) { auto e=payload.data()+4+24*i; require(!std::memcmp(e,"FRAM",4) && le64(e+8)==offsets[i],"Invalid CRAW frame index"); }
-            get(header.data(),16);
-            require(le64(header.data())==pos && !std::memcmp(header.data()+8,"CRAWEND\0",8) && in.tellg()==length,"Invalid CRAW trailer");
-            return;
         }
     }
 }

@@ -506,7 +506,7 @@ public class HdrxProcessor extends ProcessorBase {
             double[] noise = singleFrameNoiseModel(processingParameters);
             if (burstMode != BurstSaveMode.ZIP) {
                 archiveSaved = ImageSaver.Util.saveBurstCraw(stem, burstFrames, processingParameters,
-                        characteristics, captureResult, noise);
+                        characteristics, captureResult, noise, BurstShakiness);
             } else {
                 short[] sensorBlackLevel = new short[4];
                 for (int i = 0; i < 4; i++) sensorBlackLevel[i] = (short) processingParameters.blackLevel[i];

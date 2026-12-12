@@ -30,6 +30,11 @@ public final class CrawMetadata {
 
     /** LensShadingMap spans the sensor active array. Remap it to the stored RAW crop. */
     public void setGeometry(CameraCharacteristics c, int width, int height, int top, int rows) {
+        setGeometry(c, width, height, 0, top, width, rows);
+    }
+
+    public void setGeometry(CameraCharacteristics c, int width, int height,
+                            int left, int top, int columns, int rows) {
         Size pixels = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
         Rect active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         if (Build.VERSION.SDK_INT >= 31) {
@@ -40,11 +45,13 @@ public final class CrawMetadata {
         }
         if (pixels != null && active != null && active.width() > 1 && active.height() > 1) {
             float sx = pixels.getWidth() / (float) width, sy = pixels.getHeight() / (float) height;
-            mapLeft = -active.left / (float) (active.width() - 1);
-            mapRight = ((width - 1) * sx - active.left) / (active.width() - 1);
+            mapLeft = (left * sx - active.left) / (active.width() - 1);
+            mapRight = ((left + columns - 1) * sx - active.left) / (active.width() - 1);
             mapTop = (top * sy - active.top) / (active.height() - 1);
             mapBottom = ((top + rows - 1) * sy - active.top) / (active.height() - 1);
         } else {
+            mapLeft = left / (float) Math.max(1, width - 1);
+            mapRight = (left + columns - 1) / (float) Math.max(1, width - 1);
             mapTop = top / (float) Math.max(1, height - 1);
             mapBottom = (top + rows - 1) / (float) Math.max(1, height - 1);
         }
@@ -120,6 +127,10 @@ public final class CrawMetadata {
         Integer facing = c.get(CameraCharacteristics.LENS_FACING);
         lens.put("facing", facing == null ? "UNKNOWN" : facing == 1 ? "BACK" : facing == 0 ? "FRONT" : "EXTERNAL");
         meta.put("lens", lens);
+        meta.put("imuAxes", "android");
+        put(meta, "sensorOrientation", c.get(CameraCharacteristics.SENSOR_ORIENTATION));
+        meta.put("lensFacing", lens.getString("facing").toLowerCase(java.util.Locale.ROOT));
+        meta.put("orientation", rotation);
         meta.put("video", new JSONObject().put("fps_num", fps).put("fps_den", 1)
                 .put("rotation", rotation).put("codec", codec));
         meta.put("audio", new JSONObject().put("sample_rate", rate).put("channels", channels).put("format", "S16"));
@@ -139,13 +150,19 @@ public final class CrawMetadata {
 
     public String frame(CaptureResult result, long cameraTs, long origin, int rotation,
             CrawWriter writer) throws JSONException, IOException {
+        return frameObject(result, cameraTs, origin, rotation, writer).toString();
+    }
+
+    public JSONObject frameObject(CaptureResult result, long cameraTs, long origin, int rotation,
+            CrawWriter writer) throws JSONException, IOException {
         JSONObject meta = new JSONObject().put("sensor_timestamp_ns", cameraTs)
                 .put("rotation", rotation).put("metadata_matched", result != null);
-        if (result == null) return meta.toString();
+        if (result == null) return meta;
         put(meta, "exposure_ns", result.get(CaptureResult.SENSOR_EXPOSURE_TIME));
         put(meta, "iso", result.get(CaptureResult.SENSOR_SENSITIVITY));
         put(meta, "frame_duration_ns", result.get(CaptureResult.SENSOR_FRAME_DURATION));
         put(meta, "rolling_shutter_skew_ns", result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW));
+        meta.put("rollingShutterSkew", meta.opt("rolling_shutter_skew_ns"));
         put(meta, "focus_distance", result.get(CaptureResult.LENS_FOCUS_DISTANCE));
         put(meta, "focal_length", result.get(CaptureResult.LENS_FOCAL_LENGTH));
         put(meta, "aperture", result.get(CaptureResult.LENS_APERTURE));
@@ -197,7 +214,7 @@ public final class CrawMetadata {
             try { put(all, key.getName(), result.get(key)); } catch (RuntimeException ignored) { }
         }
         meta.put("camera2_result", all);
-        return meta.toString();
+        return meta;
     }
 
     private static void put(JSONObject object, String key, Object value) throws JSONException {

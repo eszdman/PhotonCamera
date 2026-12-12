@@ -6,6 +6,88 @@
 #include <stdexcept>
 
 namespace {
+using Bytes=std::vector<uint8_t>;
+
+uint32_t le32(const Bytes& bytes,size_t offset) {
+    uint32_t value=0;
+    for (unsigned i=0;i<4;++i) value |= uint32_t(bytes.at(offset+i)) << (8*i);
+    return value;
+}
+
+void repairCrc(Bytes& bytes,size_t chunk) {
+    const size_t payload=chunk+16, payloadSize=le32(bytes,chunk+8);
+    uint32_t crc=~uint32_t{0};
+    for (size_t i=0;i<payloadSize;++i) {
+        crc ^= bytes.at(payload+i);
+        for (int bit=0;bit<8;++bit) crc=(crc>>1)^((crc&1) ? 0x82f63b78u : 0);
+    }
+    for (unsigned i=0;i<4;++i) bytes.at(payload+payloadSize+i)=uint8_t((~crc)>>(8*i));
+}
+
+void expectRejected(const char* path) {
+    try { photon::crawstill::read(path,[](const auto&){},[](const auto&,auto){}); }
+    catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("Accepted malformed still burst");
+}
+
+void mixedIndexTest(const char* path) {
+    craw::FrameDesc d;
+    d.width=32; d.height=32; d.tile=32; d.bitDepth=12;
+    std::vector<uint16_t> pixels(d.width*d.height,301);
+    const float gains[]={1,2,3,4};
+    const craw::ImuSample samples[]={{9,1,2,3},{11,4,5,6}};
+    auto write=[&](size_t count) {
+        craw::Writer writer(path,"meta",1);
+        writer.addImu(craw::ImuSensor::Gyroscope,samples,2);
+        for (size_t i=0;i<count;++i) {
+            writer.addShading(10+i,i,1,1,gains);
+            writer.addFrame(pixels.data(),d.width,d,10+i,std::to_string(i));
+        }
+        writer.addImu(craw::ImuSensor::Accelerometer,samples,1);
+        writer.close();
+    };
+    write(0); expectRejected(path);
+    write(129); expectRejected(path);
+    write(128);
+    size_t frames=0, timings=0;
+    // More than 128 entries, but only the frames consume decoded memory.
+    const uint64_t budget=(1u<<20)+128*pixels.size()*sizeof(uint16_t);
+    photon::crawstill::read(path,[](const auto& s){if(s!="meta") throw std::runtime_error("META");},
+        [&](const auto& s,auto f){
+            if(s!=std::to_string(frames++) || f.pixels!=pixels) throw std::runtime_error("Mixed FRAM");
+        },[&](const auto&){++timings;},budget);
+    if (frames!=128 || timings!=128) throw std::runtime_error("Mixed frame count");
+
+    write(2);
+    std::ifstream in(path,std::ios::binary);
+    const Bytes original((std::istreambuf_iterator<char>(in)), {});
+    in.close();
+    const size_t index=le32(original,original.size()-16), first=index+20;
+    const size_t imu=le32(original,first+8), shading=le32(original,first+24+8);
+    auto corrupt=[&](size_t offset,size_t repair=0) {
+        auto bytes=original;
+        bytes.at(offset)^=1;
+        if (repair) repairCrc(bytes,repair);
+        std::ofstream out(path,std::ios::binary|std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        out.close();
+        expectRejected(path);
+    };
+    corrupt(imu+16,imu);          // sensor
+    corrupt(imu+17,imu);          // reserved
+    corrupt(imu+20,imu);          // sample count
+    corrupt(imu+32);              // sample CRC
+    corrupt(shading+28,shading);  // map width
+    corrupt(shading+32);          // gain CRC
+    corrupt(first,index);         // unsupported type
+    corrupt(first+8,index);       // offset
+    corrupt(first+16,index);      // IMU timestamp
+    corrupt(first+24+16,index);   // shading timestamp
+    corrupt(first+48+16,index);   // frame timestamp
+    corrupt(index+16,index);      // entry count
+    corrupt(original.size()-20);  // index CRC
+}
+
 void parallelCorruptionTest(const char* path) {
     craw::FrameDesc d;
     d.width=1024; d.height=768; d.tile=64; d.bitDepth=12; d.frameCrc=true;
@@ -30,22 +112,12 @@ void parallelCorruptionTest(const char* path) {
     std::ifstream in(path,std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
     in.close();
-    auto le32=[&](size_t offset) {
-        uint32_t value=0;
-        for (unsigned i=0;i<4;++i) value |= uint32_t(bytes.at(offset+i)) << (8*i);
-        return value;
-    };
-    const size_t fram=16+16+le32(24)+4, payload=fram+16, payloadSize=le32(fram+8);
-    const size_t codec=payload+20+le32(payload+16), tileData=codec+28+4*le32(codec+20);
-    const size_t tile=tileData+le32(codec+24+4*9);
+    const size_t fram=16+16+le32(bytes,24)+4, payload=fram+16;
+    const size_t codec=payload+20+le32(bytes,payload+16), tileData=codec+28+4*le32(bytes,codec+20);
+    const size_t tile=tileData+le32(bytes,codec+24+4*9);
     if (bytes.at(tile)!=0) throw std::runtime_error("Fixture must use Rice tiles");
     bytes.at(tile)=2;
-    uint32_t crc=~uint32_t{0};
-    for (size_t i=0;i<payloadSize;++i) {
-        crc ^= bytes.at(payload+i);
-        for (int bit=0;bit<8;++bit) crc=(crc>>1)^((crc&1) ? 0x82f63b78u : 0);
-    }
-    for (unsigned i=0;i<4;++i) bytes.at(payload+payloadSize+i)=uint8_t((~crc)>>(8*i));
+    repairCrc(bytes,fram);
     {
         std::ofstream out(path,std::ios::binary|std::ios::trunc);
         out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
@@ -90,10 +162,8 @@ int main(int argc,char** argv) {
         if (delivered!=2) return 5;
     }
     std::fstream corrupt(argv[1],std::ios::in|std::ios::out|std::ios::binary); corrupt.seekp(32); corrupt.put('!'); corrupt.close();
-    bool rejected=false;
-    try { photon::crawstill::read(argv[1],[](const auto&){},[](const auto&,auto){}); }
-    catch(const std::runtime_error&) { rejected=true; }
-    if (!rejected) return 4;
+    expectRejected(argv[1]);
+    mixedIndexTest(argv[1]);
     parallelCorruptionTest(argv[1]);
     return 0;
 }

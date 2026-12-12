@@ -18,6 +18,8 @@ import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.util.Allocator;
 import com.particlesdevs.photoncamera.util.BurstArchiveStore;
 
+import com.particlesdevs.photoncamera.util.CrawImuRecorder;
+import org.json.JSONObject;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -187,30 +189,45 @@ public class ImageSaver {
 
         public static boolean saveBurstCraw(String stem, ArrayList<BurstFrame> frames,
                 Parameters p, CameraCharacteristics characteristics, CaptureResult result,
-                double[] noise) {
+                double[] noise, ArrayList<GyroBurst> motion) {
             try {
-                long origin = frames.get(0).timestamp;
-                for (BurstFrame frame : frames) origin = Math.min(origin, frame.timestamp);
-                final long firstTs = origin;
-                String metadata = BurstCrawMetadata.build(characteristics, result,
-                        PhotonCamera.getSettings().mCameraID, p, noise, origin,
-                        ImagePath.captureDateTime(stem), frames.size());
-                BurstArchiveStore.saveCraw(PhotonCamera.getAppContext(), stem, metadata, writer -> {
-                    long previous = -1;
-                    for (BurstFrame frame : frames) {
-                        // Preserve merge order (anchor first), even if not chronological. Keep
-                        // the real capture timestamp in frame metadata for exact replay.
-                        long ts = Math.max(previous + 1, frame.timestamp - firstTs);
-                        previous = ts;
+                HashMap<Long, CaptureResult> results = new HashMap<>();
+                CrawImuRecorder.Snapshot imu = null;
+                if (result != null) results.put(result.get(CaptureResult.SENSOR_TIMESTAMP), result);
+                for (GyroBurst record : motion) {
+                    if (record.captureResult != null) results.put(record.frameTimestamp, record.captureResult);
+                    if (record.imu != null) imu = record.imu;
+                }
+                final CrawImuRecorder.Snapshot samples = imu;
+                // FRAM, LSHD and IMU_ must share a monotonic clock even when the merge
+                // selected a later frame as its anchor. Replay restores the merge indices.
+                ArrayList<BurstFrame> chronological = new ArrayList<>(frames);
+                chronological.sort(java.util.Comparator.comparingLong(f -> f.timestamp));
+                long firstTs = chronological.get(0).timestamp;
+                BurstFrame reference = frames.get(0);
+                CaptureResult anchor = results.get(reference.timestamp);
+                JSONObject metadata = BurstCrawMetadata.build(characteristics, anchor,
+                        PhotonCamera.getSettings().mCameraID, p, noise, firstTs,
+                        samples == null ? 0 : samples.offset, ImagePath.captureDateTime(stem), frames.size());
+                metadata.put("photon_anchor", BurstCrawMetadata.exposure(reference, anchor));
+                BurstCrawMetadata encoder = new BurstCrawMetadata(characteristics, metadata.getJSONObject("capture_geometry"));
+                BurstArchiveStore.saveCraw(PhotonCamera.getAppContext(), stem, metadata.toString(), writer -> {
+                    long end = firstTs;
+                    for (BurstFrame frame : chronological) {
+                        long ts = frame.timestamp - firstTs;
                         String frameMetadata;
                         try {
-                            frameMetadata = new org.json.JSONObject().put("sensor_timestamp_ns", frame.timestamp)
-                                    .put("exposure_ns", Math.round(frame.exposureTime * 1e9))
-                                    .put("iso", frame.iso).put("layer_mpy", frame.layerMpy).toString();
+                            CaptureResult matched = results.get(frame.timestamp);
+                            JSONObject info = encoder.frame(frame, matched, firstTs, p, writer);
+                            info.put("photon_merge_index", frames.indexOf(frame));
+                            frameMetadata = info.toString();
+                            end = Math.max(end, frame.timestamp + info.getLong("exposure_ns")
+                                    + info.optLong("rolling_shutter_skew_ns", 0));
                         } catch (org.json.JSONException e) { throw new IOException("Invalid burst metadata", e); }
                         withRaw16(frame, raw -> writer.writeRaw16Frame(raw, frame.width, frame.height,
                                 p.cfaPattern, ts, frameMetadata));
                     }
+                    if (samples != null) samples.writeTo(writer::writeImu, firstTs, end);
                 });
                 return true;
             } catch (Exception e) {

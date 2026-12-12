@@ -5,6 +5,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import com.particlesdevs.photoncamera.util.Log;
+import com.particlesdevs.photoncamera.util.CrawImuRecorder;
 import com.particlesdevs.photoncamera.api.CameraMode;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 
@@ -166,7 +167,11 @@ public class Gyro {
         mRotationVectorSensor = mSensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
     }
 
-    public synchronized void register() {
+    private CrawImuRecorder burstImu;
+
+    public void register() { register(false); }
+
+    public synchronized void register(boolean saveCraw) {
         if (registered) return;
         if (gyroThread == null) {
             gyroThread = new HandlerThread("PhotonGyroscope");
@@ -176,6 +181,10 @@ public class Gyro {
         prevStamp = 0;
         history.breakSequence();
         registered = true;
+        if (saveCraw) {
+            burstImu = new CrawImuRecorder(mSensorManager);
+            burstImu.start(gyroHandler);
+        }
         // UI work during a burst must not delay gyro delivery past frame finalization.
         mSensorManager.registerListener(mGravityTracker, mGyroSensor, delayUs, gyroHandler);
         if (mRotationVectorSensor != null) {
@@ -192,6 +201,11 @@ public class Gyro {
     public synchronized void unregister() {
         if (!registered) return;
         registered = false;
+        if (burstImu != null) {
+            burstImu.stop();
+            burstImu = null;
+            recentFrames.clear();
+        }
         history.breakSequence();
         if (mAngles != null)
             mAngles = mAngles.clone();
@@ -208,6 +222,8 @@ public class Gyro {
     private static class FrameTiming {
         final long timestamp, exposure, skew;
         final boolean sharedTimebase;
+        CaptureResult result;
+        long sensorOffset;
         boolean oisValid;
         float oisX, oisY;
         FrameTiming(long timestamp, long exposure, long skew, boolean sharedTimebase) {
@@ -228,7 +244,9 @@ public class Gyro {
 
     public synchronized void CaptureGyroBurst(long timestamp, long requestedExposure) {
         if (!burstFrames.containsKey(timestamp)) {
-            burstFrames.put(timestamp, new FrameTiming(timestamp, requestedExposure, 0, false));
+            FrameTiming frame = new FrameTiming(timestamp, requestedExposure, 0, false);
+            if (burstImu != null) frame.sensorOffset = timestamp - android.os.SystemClock.elapsedRealtimeNanos();
+            burstFrames.put(timestamp, frame);
             capturingNumber++;
         }
     }
@@ -244,6 +262,13 @@ public class Gyro {
         boolean realtime = source != null
                 && source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
         FrameTiming timing = new FrameTiming(timestamp, exposure, skew == null ? 0 : skew, realtime);
+        if (burstImu != null) {
+            timing.result = result;
+            // ZSL has no still onCaptureStarted callback. Estimate from the end of readout.
+            FrameTiming started = burstFrames.get(timestamp);
+            if (!realtime) timing.sensorOffset = started != null ? started.sensorOffset
+                    : timestamp + exposure + timing.skew - android.os.SystemClock.elapsedRealtimeNanos();
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             OisSample[] samples = result.get(CaptureResult.STATISTICS_OIS_SAMPLES);
             long midpoint = timestamp+(exposure+timing.skew)/2;
@@ -282,18 +307,26 @@ public class Gyro {
 
     public synchronized void CompleteSequence() {
         if (BurstShakiness == null || burstFrames.isEmpty()) return;
-        long lastEnd = 0;
+        long lastEnd = 0, first = Long.MAX_VALUE, end = 0, offset = Long.MIN_VALUE;
         for (FrameTiming timing : burstFrames.values()) {
+            first = Math.min(first, timing.timestamp);
+            end = Math.max(end, timing.timestamp + timing.exposure + timing.skew);
+            // Least callback latency gives the closest clock estimate.
+            if (timing.result != null) offset = Math.max(offset, timing.sensorOffset);
             if (timing.sharedTimebase)
                 lastEnd = Math.max(lastEnd, timing.timestamp+timing.exposure+timing.skew);
         }
         // Sensor callbacks may trail the last result. Bound the wait; an uncovered
         // window stays invalid instead of extrapolating stale angular velocities.
         if (lastEnd > 0 && mGyroSensor != null) history.awaitTimestamp(lastEnd, 100);
+        CrawImuRecorder.Snapshot imu = burstImu == null || offset == Long.MIN_VALUE ? null
+                : burstImu.snapshot(first, end, offset);
         BurstShakiness.clear();
         for (FrameTiming timing : burstFrames.values()) {
             GyroBurst record = history.snapshot(timing.timestamp, timing.exposure,
                     timing.skew, timing.sharedTimebase);
+            record.captureResult = timing.result;
+            record.imu = imu;
             record.oisValid = timing.oisValid;
             record.oisX = timing.oisX;
             record.oisY = timing.oisY;

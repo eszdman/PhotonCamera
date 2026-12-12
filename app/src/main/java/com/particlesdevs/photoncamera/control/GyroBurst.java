@@ -1,6 +1,8 @@
 package com.particlesdevs.photoncamera.control;
 
+import android.hardware.camera2.CaptureResult;
 import androidx.annotation.NonNull;
+import com.particlesdevs.photoncamera.util.CrawImuRecorder;
 
 public class GyroBurst {
     public float shakiness;
@@ -10,6 +12,9 @@ public class GyroBurst {
     public float[] integrated;
     /** Camera SENSOR_TIMESTAMP: start of first-row exposure, in nanoseconds. */
     public long frameTimestamp;
+    /** Original Camera2 result and shared, immutable IMU window for CRAW export. */
+    public CaptureResult captureResult;
+    public CrawImuRecorder.Snapshot imu;
     public long exposureTimeNs;
     public long rollingShutterSkewNs;
     public long orientationTimestamp;
@@ -40,6 +45,8 @@ public class GyroBurst {
         out.shakiness = shakiness;
         out.samples = samples;
         out.frameTimestamp = frameTimestamp;
+        out.captureResult = captureResult;
+        out.imu = imu;
         out.exposureTimeNs = exposureTimeNs;
         out.rollingShutterSkewNs = rollingShutterSkewNs;
         out.orientationTimestamp = orientationTimestamp;

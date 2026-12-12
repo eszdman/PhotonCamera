@@ -103,6 +103,7 @@ import com.particlesdevs.photoncamera.processing.parameters.ColorTemperatureConv
 import com.particlesdevs.photoncamera.processing.parameters.ExposureIndex;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.BurstSaveMode;
 import com.particlesdevs.photoncamera.settings.SettingsManager;
 import com.particlesdevs.photoncamera.ui.camera.binding.CustomBinding;
 import com.particlesdevs.photoncamera.ui.camera.data.CameraLensData;
@@ -492,7 +493,8 @@ public class CameraFragment extends Fragment {
             cameraFragmentViewModel.clearGalleryThumb();
         }
         AsyncTask.execute(() -> {
-            PhotonCamera.getGyro().register();
+            BurstSaveMode burstMode = PreferenceKeys.getBurstSaveMode();
+            PhotonCamera.getGyro().register(burstMode == BurstSaveMode.CRAW || burstMode == BurstSaveMode.CRAW_ONLY);
             PhotonCamera.getGravity().register();
             // onPause may already have released the players if the app was
             // backgrounded before this task ran; only create what is missing.

@@ -139,14 +139,18 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         auto& c=collector(h); auto cls=env->GetObjectClass(self);
         auto meta=env->GetMethodID(cls,"readMeta","(J[B)V"); check(env);
         auto frameInfo=env->GetMethodID(cls,"readFrameMeta","([B)[D"); check(env);
+        std::vector<size_t> mergeOrder;
         photon::crawstill::read(path(env,filename),[&](const std::string& json){
             auto a=utf8(env,json); env->CallVoidMethod(self,meta,h,a); env->DeleteLocalRef(a); check(env);
         },[&](const std::string& json,photon::crawstill::Frame&& f){
             auto& s=c.options.sensor;
             if(f.width!=s.width || f.height!=s.height || f.cfa!=s.cfa) throw std::runtime_error("CRAW geometry does not match calibration");
             auto a=utf8(env,json); auto info=static_cast<jdoubleArray>(env->CallObjectMethod(self,frameInfo,a)); check(env); env->DeleteLocalRef(a);
-            double v[5]; env->GetDoubleArrayRegion(info,0,5,v); check(env); env->DeleteLocalRef(info);
-            if (c.frames.empty()) {
+            double v[6]; env->GetDoubleArrayRegion(info,0,6,v); check(env); env->DeleteLocalRef(info);
+            // Legacy archives already store frames in merge order.
+            const size_t target = v[5] == -1 ? c.frames.size() : size_t(int(v[5]));
+            mergeOrder.push_back(target);
+            if (target == 0) {
                 c.profile.exposure=v[2];
                 if (std::isfinite(v[3]) && v[3]>0) c.profile.aperture=v[3];
                 if (std::isfinite(v[4]) && v[4]>0) c.profile.focalLength=v[4];
@@ -155,6 +159,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         },[&](const photon::crawstill::FrameTiming& timing){
             c.recordCrawTiming(timing);
         }, availableBytes);
+        // Swap frame owners, never copy decoded pixels. Each cycle must terminate
+        // at a distinct index; duplicates and out-of-range targets are invalid.
+        for (size_t i=0; i<mergeOrder.size(); ++i) {
+            while (mergeOrder[i] != i) {
+                const size_t j=mergeOrder[i];
+                if (j>=mergeOrder.size() || mergeOrder[j]==j)
+                    throw std::runtime_error("Invalid CRAW merge order");
+                std::swap(c.frames[i], c.frames[j]);
+                std::swap(mergeOrder[i], mergeOrder[j]);
+            }
+        }
     } catch(const std::exception& e) { report(env,e); }
 }
 

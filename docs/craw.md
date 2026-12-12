@@ -55,6 +55,19 @@ LSHD frame references point to maps remapped to the stored crop; source_lshd_ref
 retains each original active-array map. Calibration and all available Camera2
 characteristic/result keys are retained alongside the CRAW schema fields.
 
+Still bursts include the nested [CRAW metadata](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/SPEC.md)
+plus flat compatibility fields (`sensorArrangement`, legacy `sensorArrangment`,
+levels, matrices and illuminants). `sensor.noise_profile` holds available Camera2
+pairs; `sensor.photon_noise_profile` holds the fitted RGB model for replay.
+Frames are chronological, with `photon_merge_index` restoring the merge order
+and `photon_anchor` identifying the selected reference exposure. Older files
+without these fields are already in merge order. Matching Camera2 results supply
+per-frame calibration, OIS, rolling shutter and optional `LSHD` references.
+When CRAW still capture is enabled, a rolling 16,384-sample buffer retains gyro
+and accelerometer data including pre-shutter ZSL history. `IMU_` samples use
+Android axes and the same nanosecond origin as frames. UNKNOWN clock offsets
+are estimated from capture callbacks. Long bursts can lose the oldest samples.
+
 Still-burst CRAW files keep camera, lens, capture date and frame exposure in
 container/frame JSON rather than a JPEG EXIF segment. New still bursts include
 `image_description` (multiline plain text) and `xmp` (UTF-8 XMP XML) in their

@@ -46,6 +46,28 @@ public class BurstArchiveDetailsTest {
         assertEquals(8.3, data.focalLength, 1e-10);
     }
 
+    @Test public void chronologicalBurstUsesSelectedAnchorInsteadOfEarliestFrame() throws Exception {
+        byte[] archive = craw(CRAW_META + ",\"photon_anchor\":{\"iso\":320,\"exposure_ns\":5000000}}",
+                "{\"iso\":100,\"exposure_ns\":1000000}");
+        BurstArchiveMetadata data = BurstArchiveMetadata.read(new ByteArrayInputStream(archive), NAME + ".craw");
+        assertEquals(320, data.iso);
+        assertEquals(0.005, data.exposure, 1e-10);
+    }
+
+    @Test public void crawReadsAnchorAfterSourceAndCroppedShading() throws Exception {
+        String meta = CRAW_META + "}";
+        byte[] archive = craw(meta, "{\"iso\":250}");
+        int start = craw(meta, null).length;
+        ByteBuffer data = ByteBuffer.allocate(archive.length + 104).order(ByteOrder.LITTLE_ENDIAN);
+        data.put(archive, 0, start);
+        for (int i = 0; i < 2; i++) {
+            data.put(new byte[]{'L','S','H','D'}).putInt(0).putLong(32).put(new byte[32]).putInt(0);
+        }
+        data.put(archive, start, archive.length - start);
+        BurstArchiveMetadata result = BurstArchiveMetadata.read(new ByteArrayInputStream(data.array()), NAME + ".craw");
+        assertEquals(250, result.iso);
+    }
+
     @Test public void legacyCrawFallsBackToKnownDateAndKeepsOptionalFieldsAbsent() throws Exception {
         byte[] archive = craw(CRAW_META.replace(",\"focal_length\":8.3", "") + "}", null);
         BurstArchiveMetadata data = BurstArchiveMetadata.read(new ByteArrayInputStream(archive), NAME + ".craw");

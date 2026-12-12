@@ -188,10 +188,15 @@ public final class BurstReprocessor {
                 if (mw < 1 || mh < 1 || (long) mw*mh > 65536) throw new IOException("Invalid CRAW gain map");
                 gain = array(s, "gain_map", 4*mw*mh);
             }
+            // Older bursts put the flat RGB model in the Camera2 per-site field.
+            float[] noise = new float[6];
+            if (s.has("photon_noise_profile")) noise = array(s, "photon_noise_profile", 6);
+            else if (s.has("noise_profile") && s.getJSONArray("noise_profile").optJSONArray(0) == null)
+                noise = array(s, "noise_profile", 6);
             calibrate(handle, s.getInt("width"), s.getInt("height"), cfa, s.getInt("white_level"),
                     array(s,"black_level",4), root.getJSONObject("video").getInt("rotation"),
                     array(s,"white_point",3), array(s,"sensor_to_intermediate",9), array(s,"intermediate_to_srgb",9),
-                    s.has("noise_profile") ? array(s,"noise_profile",6) : new float[6], mw, mh, gain);
+                    noise, mw, mh, gain);
         } catch (JSONException e) { throw new IOException("Invalid CRAW calibration: " + e.getMessage(), e); }
     }
     private double[] readFrameMeta(byte[] bytes) throws IOException {
@@ -200,7 +205,8 @@ public final class BurstReprocessor {
             return new double[]{frame.getInt("iso"), frame.getDouble("layer_mpy"),
                     frame.optLong("exposure_ns", 0) * 1e-9,
                     lensForDng(frame.optString("aperture", null)),
-                    lensForDng(frame.optString("focal_length", null))};
+                    lensForDng(frame.optString("focal_length", null)),
+                    frame.optInt("photon_merge_index", -1)};
         } catch (JSONException e) { throw new IOException("Invalid CRAW exposure metadata", e); }
     }
     private static double lensValue(JSONObject lens, String selected, String available) {

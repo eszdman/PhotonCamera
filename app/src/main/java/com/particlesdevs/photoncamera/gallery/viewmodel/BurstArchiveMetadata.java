@@ -88,12 +88,22 @@ final class BurstArchiveMetadata {
         result.description = text(root, "image_description");
         result.xmp = text(root, "xmp");
 
-        // The first stored frame is the burst anchor. Read only its fixed prefix and JSON,
+        // Chronological archives describe the merge anchor separately. Older files
+        // place it first. Read only the fixed prefix and JSON,
         // stopping before any pixel payload. The frame CRC covers pixels too, so it cannot
         // be verified by this metadata-only reader; replay performs full frame validation.
-        JsonObject frame = null;
-        try {
-            if (in.readInt() == FRAM && in.readInt() == 0) {
+        JsonObject frame = object(root.get("photon_anchor"));
+        if (frame == null) try {
+            int tag = in.readInt();
+            // The anchor can reference both source and cropped LSHD maps.
+            for (int maps = 0; maps < 2 && tag == 0x4c534844; maps++) {
+                if (in.readInt() != 0) throw new IOException("Invalid LSHD flags");
+                long bytes = Long.reverseBytes(in.readLong());
+                if (bytes < 16 || bytes > MAX_CRAW_JSON_BYTES || in.skipBytes((int) bytes + 4) != bytes + 4)
+                    throw new IOException("Invalid LSHD chunk");
+                tag = in.readInt();
+            }
+            if (tag == FRAM && in.readInt() == 0) {
                 long frameSize = Long.reverseBytes(in.readLong());
                 if (frameSize >= 20 && frameSize <= MAX_FRAME_BYTES && in.readLong() == 0) {
                     in.readLong(); // Timestamp; the container carries the wall-clock capture date.
