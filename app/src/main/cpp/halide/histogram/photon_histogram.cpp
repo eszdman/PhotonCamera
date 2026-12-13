@@ -1,6 +1,6 @@
 #include "photon_histogram.hpp"
 #include "HalideRuntime.h"
-#include "hist_base.h"
+#include "gallery_gather.hpp"
 #include "hist_half.h"
 #include "hist_parallel.h"
 #include "hist_scene.h"
@@ -39,7 +39,7 @@ struct View {
 };
 } // namespace
 
-int rgba8(const void* pixels, int width, int height, int rowBytes, int bins, uint32_t* counts) {
+int rgba8Dense(const void* pixels, int width, int height, int rowBytes, int bins, uint32_t* counts) {
     if (!counts || bins < 16 || bins > 16384 || !valid(pixels, width, height, rowBytes, 4, 1)) return -1;
     initRuntime();
     View src(pixels, halide_type_of<uint8_t>(), 4 * width, height, rowBytes);
@@ -50,6 +50,13 @@ int rgba8(const void* pixels, int width, int height, int rowBytes, int bins, uin
     }
     float scale = float(bins - 1);
     return hist_unorm(&src.buffer, bins, scale, scale, scale, 0.f, &dst.buffer);
+}
+
+int rgba8(const void* pixels, int width, int height, int rowBytes, int bins, uint32_t* counts) {
+    if (!counts || bins < 16 || bins > 16384 || !valid(pixels, width, height, rowBytes, 4, 1)) return -1;
+    detail::GallerySamples samples(pixels, width, height, rowBytes);
+    if (!samples.pixels) return -1;
+    return rgba8Dense(samples.pixels.get(), samples.width, samples.height, 4 * samples.width, bins, counts);
 }
 
 int rgba16f(const void* pixels, int width, int height, int rowBytes, int bins,
@@ -64,17 +71,17 @@ int rgba16f(const void* pixels, int width, int height, int rowBytes, int bins,
 }
 
 int gainmap(const void* base, int baseRowBytes, const void* scene, int sceneRowBytes,
-            int width, int height, uint32_t* counts) {
+            int width, int height, int sceneWidth, int sceneHeight, uint32_t* counts) {
     if (!counts || !valid(base, width, height, baseRowBytes, 4, 1) ||
-        !valid(scene, width, height, sceneRowBytes, 1, 2)) return -1;
+        !valid(scene, sceneWidth, sceneHeight, sceneRowBytes, 1, 2)) return -1;
     initRuntime();
     uint32_t rgb[3 * 256];
     View baseSrc(base, halide_type_of<uint8_t>(), 4 * width, height, baseRowBytes);
     View baseDst(rgb, halide_type_of<int32_t>(), 256, 3, 256);
-    int status = hist_base(&baseSrc.buffer, &baseDst.buffer);
+    int status = hist_parallel(&baseSrc.buffer, &baseDst.buffer);
     if (status) return status;
     for (int i = 0; i < 256; ++i) counts[i] = rgb[i] + rgb[256 + i] + rgb[512 + i];
-    View sceneSrc(scene, halide_type_of<uint16_t>(), width, height, sceneRowBytes / 2);
+    View sceneSrc(scene, halide_type_of<uint16_t>(), sceneWidth, sceneHeight, sceneRowBytes / 2);
     View sceneDst(counts + 256, halide_type_of<int32_t>(), 256, 1, 256);
     return hist_scene(&sceneSrc.buffer, &sceneDst.buffer);
 }

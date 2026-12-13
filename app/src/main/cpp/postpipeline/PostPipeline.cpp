@@ -14,13 +14,16 @@ struct PostPipeline {
     int demosaicingMethod = 1;
 
     enum class Denoiser {
+        // Keep the default first: retired preference values resolve to the first choice.
+        tangentDetail TUNABLE_VALUE("tangent_detail") TUNABLE_LABEL("Tangent Detail"),
         esd3d2 TUNABLE_LABEL("ESD3D2"),
-        kernelV3 TUNABLE_VALUE("kernel_v3") TUNABLE_LABEL("kernelDenoise v3"),
-        kernelNetwork TUNABLE_VALUE("kernel_network") TUNABLE_LABEL("Kernel-guided network (revised)")
+        kernelV3 TUNABLE_VALUE("kernel_v3") TUNABLE_LABEL("kernelDenoise v3")
     };
 
-    TUNABLE_OPTION("Denoise", "Denoiser", "Filter used when capture noise reduction is enabled")
-    Denoiser denoiser = Denoiser::kernelNetwork;
+    TUNABLE_OPTION("Denoise", "Denoiser",
+            "Filter used when capture noise reduction is enabled. Tangent Detail follows edges and protects "
+            "fine color texture. It uses local frame counts from the merge when available")
+    Denoiser denoiser = Denoiser::tangentDetail;
 
     enum class TonePipeline {
         curve TUNABLE_LABEL("Curve (exposure curve into Initial)"),
@@ -74,10 +77,8 @@ LinearSettings PostPipelineSettings::linearSettings() const {
 namespace {
 using Graph = settings::PostPipeline;
 
-bool usesKernelDenoise(const LinearSettings& linear, const CaptureStages* capture) {
-    return capture && linear.denoise &&
-        (capture->settings.graph.denoiser == Graph::Denoiser::kernelNetwork ||
-         capture->settings.graph.denoiser == Graph::Denoiser::kernelV3) &&
+bool usesDenoiser(const LinearSettings& linear, const CaptureStages* capture, Graph::Denoiser denoiser) {
+    return capture && linear.denoise && capture->settings.graph.denoiser == denoiser &&
         (linear.demosaicing == Demosaicing::amaze || linear.demosaicing == Demosaicing::legacy ||
          linear.demosaicing == Demosaicing::mergedRgb);
 }
@@ -90,8 +91,8 @@ bool hasPostNoise(const LinearSettings& linear) {
 RgbaImage preparePostKernelMap(gpu::ComputeContext& context, Size image, const uint16_t* raw,
                                const LinearSettings& linear, const CaptureStages& capture) {
     const auto& p = capture.settings;
-    const bool needsDenoiseMap = usesKernelDenoise(linear, &capture) && hasPostNoise(linear);
-    const bool fresh = needsDenoiseMap && p.graph.denoiser == Graph::Denoiser::kernelV3 && p.kernelDenoise.freshMap;
+    const bool needsDenoiseMap = usesDenoiser(linear, &capture, Graph::Denoiser::kernelV3) && hasPostNoise(linear);
+    const bool fresh = needsDenoiseMap && p.kernelDenoise.freshMap;
     if ((capture.cropped || needsDenoiseMap) && linear.demosaicing != Demosaicing::mergedRgb &&
         (p.kernelMap.pixels.empty() || fresh))
         return inferFreshKernelMap(context, image, raw, linear, p.kernelNet.singleSigmaMpy, needsDenoiseMap);
@@ -104,8 +105,7 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
 
     if (linear) {
         const auto& settings = linear->settings;
-        const bool network = capture && capture->settings.graph.denoiser == Graph::Denoiser::kernelNetwork;
-        const bool kernelDenoise = usesKernelDenoise(settings, capture);
+        const bool kernelDenoise = usesDenoiser(settings, capture, Graph::Denoiser::kernelV3);
         const bool needsDenoiseMap = kernelDenoise && hasPostNoise(settings);
         if (linear->bayer && needsDenoiseMap && settings.demosaicing != Demosaicing::mergedRgb)
             nodes.add(node::KernelBayerRepair);
@@ -119,10 +119,13 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         case Demosaicing::mergedRgb:  break;
         default: throw std::invalid_argument("Unknown demosaicing mode");
         }
-        if (kernelDenoise && network) nodes.add(node::KernelNetworkDenoise);
-        else if (kernelDenoise) nodes.add(node::KernelDenoiseV3, capture->settings.kernelDenoise);
+        if (kernelDenoise) nodes.add(node::KernelDenoiseV3, capture->settings.kernelDenoise);
+        else if (usesDenoiser(settings, capture, Graph::Denoiser::tangentDetail)) nodes.add(node::TangentDetail);
         else if (settings.esd3d.enabledFor(settings)) nodes.add(node::ESD3D2, settings.esd3d);
-        if (settings.blackLevels.enable) nodes.add(node::ABLC);
+        if (settings.blackLevels.enable) {
+            nodes.add(node::GatherHistogram, HistogramSource::rgb);
+            nodes.add(node::ABLC);
+        }
     }
 
     if (capture) {
@@ -134,13 +137,15 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
             nodes.add(node::DeconvolutionSharpening, p.sharpening, strength);
         if (capture->hdrGainMap) nodes.add(node::CaptureSceneLuma, capture->work, p.display);
 
+        if (p.graph.tonePipeline != Graph::TonePipeline::off) {
+            nodes.add(node::GatherHistogram, HistogramSource::rgb);
+            nodes.add(node::AutoExposureCurve, p.tone);
+        }
         switch (p.graph.tonePipeline) {
         case Graph::TonePipeline::curve:
-            nodes.add(node::AutoExposureCurve, p.tone);
             nodes.add(node::Initial, p.tone);
             break;
         case Graph::TonePipeline::modern:
-            nodes.add(node::AutoExposureCurve, p.tone);
             nodes.add(node::ModernInitial, p.tone);
             break;
         case Graph::TonePipeline::off:
@@ -157,8 +162,10 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         if (d.aberration[0] || d.aberration[1]) nodes.add(node::CorrectingFlow, d);
         if (unsharp) nodes.add(node::Sharpen2, d);
         nodes.add(node::RotateWatermark, d, display->sink);
-        if (capture && capture->hdrGainMap)
-            nodes.add(node::RenderGainMap, display->sink, capture->gainMapScale, *capture->hdrGainMap);
+        if (capture && capture->hdrGainMap) {
+            nodes.add(node::GatherHistogram, HistogramSource::gainMap);
+            nodes.add(node::RenderGainMap, capture->gainMapScale, *capture->hdrGainMap);
+        }
     }
     return nodes;
 }

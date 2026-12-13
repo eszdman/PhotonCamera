@@ -74,8 +74,7 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
     validateLinear(gpu.getDeviceProperties().limits, image, window, raw);
     auto sequence = gpu.sequence();
     PostState state{gpu, *sequence, image, settings, {}, {}, {}};
-    state.preferHostReadableRgb = settings.blackLevels.enable;
-    const auto output = state.workingRgb(image);
+    const auto output = state.rgba(image);
     state.rgb = state.destination = output;
     if constexpr (std::is_same_v<Sample, uint16_t>) {
         state.mergedBayer = {state.uploadHalf(cfa.data(), image, 1), image};
@@ -91,8 +90,9 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
 } // namespace
 
 void PostPipelineSettings::takeKernelMap(esd4d::BurstResult& burst) {
-    kernelMap = {{burst.geometry.kernelWidth, burst.geometry.kernelHeight}, std::move(burst.kernelMap)};
-    kernelSigma = burst.kernelSigma;
+    kernelMap.pixels = std::move(burst.kernelMap);
+    kernelMap.size = kernelMap.pixels.empty() ? Size{} : Size{burst.geometry.kernelWidth, burst.geometry.kernelHeight};
+    kernelSigma = kernelMap.pixels.empty() ? 0.f : burst.kernelSigma;
     denoiseSupport = std::move(burst.denoiseSupport);
 }
 
@@ -158,20 +158,19 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     s.gpuTimings = &stamps;
     s.freshKernelMap = std::move(freshKernelMap);
     stamps.begin("input");
-    s.preferHostReadableRgb = linearSettings.blackLevels.enable ||
-                     p.graph.tonePipeline != settings::PostPipeline::TonePipeline::off;
-    const auto sink = s.sdr(oriented, ultraHdrGainMap != nullptr);
+    const auto sink = s.sdr(oriented);
     s.captureSize = capture;
     s.mergeKernelMap = &p.kernelMap;
     s.denoiseSupport = p.denoiseSupport.get();
-    const bool fromMerge = !p.kernelMap.pixels.empty();
+    // Burst support shares the packed CFA origin even when post must infer its own unshifted map.
+    const bool fromMerge = !p.kernelMap.pixels.empty() || s.validDenoiseSupport();
     const int shiftX = fromMerge && p.bayer.cfaPattern == 1;
     const int shiftY = fromMerge && p.bayer.cfaPattern == 2;
     s.kernelExtentY = image.y + 2 * shiftY;
     s.freshKernelOrigin = {-offset.x, -offset.y};
     s.kernelOrigin = {shiftX - offset.x, shiftY - offset.y};
     s.kernelSigma = p.kernelSigma;
-    s.rgb = s.destination = s.workingRgb(image);
+    s.rgb = s.destination = s.rgba(image);
     if (rgbInput) {
         std::vector<uint32_t> input(sampleCount / 3 * 2);
         for (size_t i = 0; i < sampleCount / 3; ++i) {
@@ -192,8 +191,11 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
         node.run(s);
         if (p.timings) p.timings->mark(name);
     });
-    stamps.begin("outputReadback");
-    auto host = s.readbackSdr(sink, false);
+    auto host = s.outputReadback;
+    if (!host) {
+        stamps.begin("outputReadback");
+        host = s.readbackSdr(sink, false);
+    }
     if (p.timings) p.timings->mark("finalSubmitAndReadback");
     stamps.collect();
     return {oriented, std::shared_ptr<const uint32_t>(host, host->data())};

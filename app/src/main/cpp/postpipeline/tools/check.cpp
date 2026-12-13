@@ -3,6 +3,7 @@
 //
 
 #include "PostGraph.hpp"
+#include "framework/CaptureTimings.hpp"
 #include "photon_histogram.hpp"
 #include "postpipeline/nodes/Histogram.hpp"
 #include "Burst.hpp"
@@ -105,8 +106,7 @@ void checkKernelBayerRepair(photon::gpu::ComputeContext& context) {
     }
 }
 
-void checkHistogram(photon::gpu::ComputeContext& context) {
-    constexpr Size size{101, 103}; // Partial workgroups in both dimensions.
+void checkHistogram(photon::gpu::ComputeContext& context, Size size) {
     std::vector<uint32_t> pixels;
     for (int y = 0; y < size.y; ++y) {
         for (int x = 0; x < size.x; ++x) {
@@ -119,11 +119,12 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
     auto seq = gpu.sequence();
     LinearSettings settings;
     PostState state{gpu, *seq, size, settings, {}, {}, {}};
-    const Rgba linear{state.uploadHalf(pixels.data(), size, 4, true), size};
-    const Rgba optimal{state.uploadHalf(pixels.data(), size, 4), size};
-    require(!optimal.memory->hostReadable(), "Test needs an optimal texture to exercise readback");
-    std::cout << "Histogram texture paths: preferred RGBA16F="
-              << (linear.memory->hostReadable() ? "mapped" : "staged") << ", optimal=staged\n";
+    auto gather = [&](HistogramSource source) {
+        PostGraph graph;
+        graph.add(node::GatherHistogram, source);
+        graph.runAll(state);
+    };
+    state.rgb = {state.uploadHalf(pixels.data(), size, 4), size};
     for (int bins : {16, 255, 256, 257, 1024, 16384}) {
         std::vector<uint32_t> expected(3 * bins);
         for (int y = 0; y < size.y; y += 3) {
@@ -133,8 +134,8 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
                 ++expected[2 * bins + (bins - 1) / 2];
             }
         }
-        for (const auto& texture : {linear, optimal})
-            require(rgbHistogram(state, texture, bins, {1, 1, 1}) == expected, "FP16 texture histogram parity");
+        gather(HistogramSource::rgb);
+        require(rgbHistogram(state, bins, {1, 1, 1}) == expected, "FP16 texture histogram parity");
     }
     SdrImage bitmap{size, {}};
     std::vector<uint32_t> expected(3 * 256);
@@ -162,13 +163,13 @@ void checkHistogram(photon::gpu::ComputeContext& context) {
         luma.push_back(f32ToF16(value / 8.f));
         if (x % 3 == 0 && y % 3 == 0) ++pooled[256 + value * 255 / 8];
     }
-    const Scalar stagedScene{state.uploadHalf(luma.data(), size, 1), size};
-    const Scalar mappedScene{state.uploadHalf(luma.data(), size, 1, true), size};
-    for (const auto& base : {state.uploadSdr(bitmap), state.uploadSdr(bitmap, true)}) {
-        require(rgbHistogram(state, base, 256) == expected, "RGBA8 data/texture parity");
-        for (const auto& scene : {stagedScene, mappedScene})
-            require(gainmapHistogram(state, base, scene) == pooled, "Mixed-storage gain-map histogram parity");
-    }
+    state.displayOutput = state.uploadSdr(bitmap);
+    gather(HistogramSource::sdr);
+    require(sdrHistogram(state, 256) == expected, "RGBA8 data/texture parity");
+    state.sceneLuma = {state.uploadHalf(luma.data(), size, 1), size};
+    gather(HistogramSource::gainMap);
+    require(gainmapHistogram(state) == pooled, "Gain-map histogram parity");
+    require(state.outputReadback->vector() == bitmap.pixels, "Gain-map base readback changed SDR pixels");
 }
 void checkTunables() {
     PostPipelineSettings shot;
@@ -199,8 +200,14 @@ void checkTunables() {
         throw std::runtime_error("accepted malformed tunable");
     } catch (const std::invalid_argument&) {}
     require(shot.linear.esd3d.luma == .35f && shot.graph.tonePipeline == Graph::TonePipeline::modern, "partial tuning update");
-    shot.loadTunables({{"pref_tunable_postpipeline_denoiser", "kernel_network"}});
-    require(shot.graph.denoiser == settings::PostPipeline::Denoiser::kernelNetwork, "network tunable selector");
+    shot.loadTunables({{"pref_tunable_postpipeline_denoiser", "esd3d2"}});
+    require(shot.graph.denoiser == Graph::Denoiser::esd3d2, "ESD3D2 selector");
+    shot.loadTunables({{"pref_tunable_postpipeline_denoiser", "retired"}});
+    require(shot.graph.denoiser == Graph::Denoiser::tangentDetail, "retired denoiser preference");
+    shot.loadTunables({{"pref_tunable_postpipeline_denoiser", "tangent_detail"},
+                       {"pref_tunable_esd3d2_luma", "0.5"}});
+    require(shot.graph.denoiser == Graph::Denoiser::tangentDetail && shot.linearSettings().esd3d.luma == .5f,
+            "Tangent Detail selector and shared Luma preference");
     shot.loadTunables({{"pref_tunable_postpipeline_tonepipeline", "sky"}});
     require(shot.graph.tonePipeline == Graph::TonePipeline::curve, "retired tone preference");
     require(shot.linear.esd3d.luma == ESD3D2{}.luma && shot.bayer.hlInpaintOpposed &&
@@ -235,7 +242,9 @@ int main(int argc, char** argv) try {
     checkTunables();
     photon::gpu::ComputeContext context;
     checkRemapSampler(context);
-    checkHistogram(context);
+    checkHistogram(context, {101, 103}); // Partial workgroups, even sample width.
+    checkHistogram(context, {103, 101}); // Odd sample width: ignore the last half-word of each row.
+    checkHistogram(context, {1, 1});
     checkKernelBayerRepair(context);
     DisplaySettings display;
     display.localContrast.enabled = false;
@@ -306,7 +315,17 @@ int main(int argc, char** argv) try {
         options.graph.tonePipeline = tone;
         options.sharpening.radius = tone == Graph::TonePipeline::modern ? 1.5f : .75f;
         SdrImage gain;
+        photon::CaptureTimings wall, gpu;
+        options.timings = &wall;
+        options.gpuTimings = &gpu;
         auto result = renderPostPipeline(context, image, raw, options, &gain);
+        options.timings = options.gpuTimings = nullptr;
+        require(wall.summary().find(" GatherHistogram=") != std::string::npos, "Missing gather wall timing");
+        if (context.device().timestampValidBits(0))
+            require(gpu.summary().find(" GatherHistogram=") != std::string::npos, "Missing gather GPU timing");
+        if (tone == Graph::TonePipeline::curve)
+            require(result.pixels == renderPostPipeline(context, image, raw, options).pixels,
+                    "Reusing the HDR base changed the SDR output");
         require(gain.pixels.size() == raw.size(), "HDR gain size");
         for (auto px : gain.pixels)
             require((px >> 24) == 255 && (px & 255) == ((px >> 8) & 255) && (px & 255) == ((px >> 16) & 255),
@@ -355,9 +374,19 @@ int main(int argc, char** argv) try {
     const auto esd = renderPostPipeline(context, image, rgb, options).pixels;
     options.graph.denoiser = settings::PostPipeline::Denoiser::kernelV3;
     require(renderPostPipeline(context, image, rgb, options).pixels == esd, "missing RGB kernel fallback");
-    auto networkOptions = options;
-    networkOptions.graph.denoiser = settings::PostPipeline::Denoiser::kernelNetwork;
-    require(renderPostPipeline(context, image, rgb, networkOptions).pixels == esd, "missing network map fallback");
+    auto bypass = options;
+    bypass.linear.denoise = false;
+    const auto unfiltered = renderPostPipeline(context, image, rgb, bypass).pixels;
+    auto tangent = options;
+    tangent.graph.denoiser = Graph::Denoiser::tangentDetail;
+    const auto texture = renderPostPipeline(context, image, rgb, tangent).pixels;
+    require(texture != unfiltered && texture != esd, "Tangent Detail without kernel map");
+    tangent.linear.denoise = false;
+    require(renderPostPipeline(context, image, rgb, tangent).pixels == unfiltered, "Tangent denoise switch");
+    tangent.linear.denoise = true;
+    tangent.linear.noiseS = tangent.linear.noiseO = 0;
+    require(renderPostPipeline(context, image, rgb, tangent).pixels == unfiltered, "Tangent zero noise");
+    tangent.linear = options.linear;
     photon::esd4d::BurstResult burst{};
     burst.geometry = photon::esd4d::geometryFor({image.x, image.y, options.bayer.cfaPattern});
     burst.kernelSigma = std::sqrt(20.f * (.5f * options.linear.noiseS + options.linear.noiseO));
@@ -370,26 +399,49 @@ int main(int argc, char** argv) try {
     options.kernelDenoise.colorScale = 1;
     const auto fine = renderPostPipeline(context, image, rgb, options).pixels;
     require(fine != esd, "cached kernel denoiser selector had no effect");
-    networkOptions.kernelMap = options.kernelMap;
-    const auto networkOutput = renderPostPipeline(context, image, rgb, networkOptions).pixels;
-    require(networkOutput != fine && networkOutput != esd, "network selected an existing denoiser");
     auto support = std::make_shared<photon::DenoiseSupport>();
     support->width = burst.geometry.rawHalfWidth + burst.geometry.shiftX;
     support->height = burst.geometry.rawHalfHeight + burst.geometry.shiftY;
     support->frames = 8;
     support->singleFrameNoise = {8.f * options.linear.noiseS, 8.f * options.linear.noiseO};
     options.denoiseSupport = support;
-    networkOptions.denoiseSupport = support;
     require(renderPostPipeline(context, image, rgb, options).pixels == fine, "v3 used incomplete support");
-    require(renderPostPipeline(context, image, rgb, networkOptions).pixels == networkOutput,
-            "network used incomplete support");
+    photon::esd4d::BurstResult mapless{};
+    mapless.geometry = burst.geometry;
+    mapless.denoiseSupport = support;
+    tangent.takeKernelMap(mapless);
+    require(tangent.denoiseSupport == support && tangent.kernelMap.pixels.empty() &&
+            !tangent.kernelMap.size.x && !tangent.kernelMap.size.y && tangent.kernelSigma == 0,
+            "Mapless merge lost support or advertised a kernel map");
+    require(renderPostPipeline(context, image, rgb, tangent).pixels == texture, "Tangent used incomplete support");
     support->effective.assign(size_t(support->width) * support->height, 8.f);
+    require(renderPostPipeline(context, image, rgb, tangent).pixels == texture, "Tangent applied burst noise twice");
+    auto blend = tangent;
+    blend.linear.esd3d.luma = 0.f;
+    const auto chromaOnly = renderPostPipeline(context, image, rgb, blend).pixels;
+    require(chromaOnly != texture && chromaOnly != unfiltered, "Tangent luma bypass must still filter chroma");
+    blend.linear.esd3d.luma = 1.f;
+    const auto fullLuma = renderPostPipeline(context, image, rgb, blend).pixels;
+    require(fullLuma != texture && fullLuma != chromaOnly, "Tangent ignored fractional Luma");
+    blend.linear.esd3d.luma = 2.f;
+    require(renderPostPipeline(context, image, rgb, blend).pixels != fullLuma, "Tangent clipped Luma to 1");
+    // A uniform eight-frame burst must respond like its merged model at -6.
+    auto weak = tangent;
+    weak.linear.noiseMultiplier = std::exp2(-6.f);
+    weak.linear.noiseS *= weak.linear.noiseMultiplier;
+    weak.linear.noiseO *= weak.linear.noiseMultiplier;
+    const auto measured = support->singleFrameNoise;
+    const auto weakBurst = renderPostPipeline(context, image, rgb, weak).pixels;
+    require(weakBurst != texture, "Tangent ignored the burst NR slider");
+    require(support->singleFrameNoise == measured, "NR slider changed the stored estimator result");
+    weak.denoiseSupport.reset();
+    require(renderPostPipeline(context, image, rgb, weak).pixels == weakBurst, "Tangent burst strength mismatch");
     require(renderPostPipeline(context, image, rgb, options).pixels == fine, "full support changed v3 output");
     // Straddle tile boundaries; most of the frame should still take the fast path.
     for (int y = 14; y < 24; ++y)
         for (int x = 14; x < 24; ++x) support->effective[y * support->width + x] = 1.f;
+    require(renderPostPipeline(context, image, rgb, tangent).pixels != texture, "Tangent ignored burst support");
     require(renderPostPipeline(context, image, rgb, options).pixels != fine, "low-support NLM had no effect");
-    require(renderPostPipeline(context, image, rgb, networkOptions).pixels != networkOutput, "network ignored burst support");
     options.kernelDenoise.revised = false;
     const auto previous = renderPostPipeline(context, image, rgb, options).pixels;
     options.denoiseSupport.reset();

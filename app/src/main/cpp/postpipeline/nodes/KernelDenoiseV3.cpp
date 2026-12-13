@@ -115,7 +115,7 @@ void KernelDenoiseV3::run(PostState &s) const {
     }
     s.rgb = base;
     if (revised) {
-        if (const auto* support = s.validDenoiseSupport()) s.sparseNlm(*support, gains, {}, 1);
+        if (const auto* support = s.validDenoiseSupport()) s.sparseNlm(*support, gains);
     }
 }
 PHOTON_NODE(KernelDenoiseV3, (const KernelDenoiseV3&));

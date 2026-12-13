@@ -43,13 +43,12 @@ std::vector<Size> sparseTiles(const DenoiseSupport& info, Size image, Size shift
 
 } // namespace
 
-void PostState::sparseNlm(const DenoiseSupport& info, const std::array<float, 3>& gains,
-                          Plane<Format::r32f> effective, int iterations) {
+void PostState::sparseNlm(const DenoiseSupport& info, const std::array<float, 3>& gains) {
     using namespace shaders;
     const auto shift = kernelOrigin;
     auto tiles = sparseTiles(info, image, shift);
     if (tiles.empty()) return;
-    if (!effective.memory) effective = uploadR32f(info.effective, {info.width, info.height});
+    const auto effective = uploadR32f(info.effective, {info.width, info.height});
     const int tileCount = static_cast<int>(tiles.size());
     const int columns = std::min(tileCount, (image.x + tileSize - 1) / tileSize);
     const Size atlasSize{columns * tileSize, tileSize * ((tileCount + columns - 1) / columns)};
@@ -58,23 +57,21 @@ void PostState::sparseNlm(const DenoiseSupport& info, const std::array<float, 3>
     auto origins = gpu.tensor(tiles.data(), tiles.size(), sizeof(Size), kp::Memory::DataTypes::eCustom,
                                 kp::Memory::MemoryTypes::eHost);
     const Plane<Format::words> list{origins, {tileCount, 1}};
-    for (int pass = 0; pass < iterations; ++pass) {
-        auto filter = passes.useProgram<kernel_sparse_nlm>(dispatch);
-        filter.setVar(kernel_sparse_nlm::Shift, shift);
-        filter.setVar(kernel_sparse_nlm::Frames, float(info.frames));
-        filter.setVar(kernel_sparse_nlm::Gain, gains);
-        filter.setVar(kernel_sparse_nlm::NoiseModel, info.singleFrameNoise);
-        filter.setVar(kernel_sparse_nlm::TileCount, tileCount);
-        filter.setVar(kernel_sparse_nlm::Columns, columns);
-        filter.bindInputs(kernel_sparse_nlm::Base(rgb), kernel_sparse_nlm::Counts(effective),
-                          kernel_sparse_nlm::Tiles(list)).writeTo(kernel_sparse_nlm::Output(atlas));
-        // All neighborhoods were read before this scatter so adjacent tiles cannot race.
-        auto scatter = passes.useProgram<kernel_sparse_scatter>(dispatch);
-        scatter.setVar(kernel_sparse_scatter::TileCount, tileCount);
-        scatter.setVar(kernel_sparse_scatter::Columns, columns);
-        scatter.setVar(kernel_sparse_scatter::FullSize, image);
-        scatter.bindInputs(kernel_sparse_scatter::Atlas(atlas), kernel_sparse_scatter::Tiles(list))
-               .writeTo(kernel_sparse_scatter::Output(rgb));
-    }
+    auto filter = passes.useProgram<kernel_sparse_nlm>(dispatch);
+    filter.setVar(kernel_sparse_nlm::Shift, shift);
+    filter.setVar(kernel_sparse_nlm::Frames, float(info.frames));
+    filter.setVar(kernel_sparse_nlm::Gain, gains);
+    filter.setVar(kernel_sparse_nlm::NoiseModel, settings.denoiseVariance(&info));
+    filter.setVar(kernel_sparse_nlm::TileCount, tileCount);
+    filter.setVar(kernel_sparse_nlm::Columns, columns);
+    filter.bindInputs(kernel_sparse_nlm::Base(rgb), kernel_sparse_nlm::Counts(effective),
+                      kernel_sparse_nlm::Tiles(list)).writeTo(kernel_sparse_nlm::Output(atlas));
+    // All neighborhoods were read before this scatter so adjacent tiles cannot race.
+    auto scatter = passes.useProgram<kernel_sparse_scatter>(dispatch);
+    scatter.setVar(kernel_sparse_scatter::TileCount, tileCount);
+    scatter.setVar(kernel_sparse_scatter::Columns, columns);
+    scatter.setVar(kernel_sparse_scatter::FullSize, image);
+    scatter.bindInputs(kernel_sparse_scatter::Atlas(atlas), kernel_sparse_scatter::Tiles(list))
+           .writeTo(kernel_sparse_scatter::Output(rgb));
 }
 } // namespace photon::post

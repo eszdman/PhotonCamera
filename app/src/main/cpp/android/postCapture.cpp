@@ -105,6 +105,7 @@ PostPipelineSettings captureSettings(const Shot &shot, bool mergedRgb) {
     p.linear.denoise = shot.flag("denoise");
     p.linear.noiseS = shot.number("noiseS");
     p.linear.noiseO = shot.number("noiseO");
+    p.linear.noiseMultiplier = shot.number("noiseMultiplier");
     shot.fill(p.linear.whitePoint, "whitePoint");
     shot.fill(p.linear.monoBlackLevel, "blackLevel");
     p.bayer.cfaPattern = shot.integer("cfa");
@@ -183,7 +184,8 @@ static void render(
         DngInput decoded;
         if (archive) {
             auto cache = stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
-            decoded = mergeArchive(env, archive, assets, cache, p, shot.number("dngNoiseMultiplier"));
+            decoded = mergeArchive(env, archive, assets, cache, p, p.linear.noiseMultiplier);
+            if (!output) return; // DNG-only replay ends at the pre-tone-map merge.
             size = decoded.size;
             input = decoded.pixels.data();
             bytes = decoded.pixels.size() * 2;
@@ -193,7 +195,7 @@ static void render(
             check(env);
             if (path.empty() || path.find('\0') != std::string::npos)
                 throw std::invalid_argument("Invalid DNG path");
-            decoded = loadDng(path, p, shot.number("dngNoiseMultiplier"));
+            decoded = loadDng(path, p, p.linear.noiseMultiplier);
             size = decoded.size;
             input = decoded.pixels.data();
             bytes = decoded.pixels.size() * 2;

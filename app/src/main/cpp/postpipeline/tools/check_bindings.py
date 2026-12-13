@@ -24,7 +24,9 @@ using namespace photon::esd4d;
 using WarpShader = photon::esd4d::shaders::warp;
 void record(FramePasses& passes, Plane<Format::r16f> rawCfa, Plane<Format::r32f> cfa, Plane<Format::rgba16f> color, Plane<Format::rg16f> gradient,
             kp::Manager& gpu, kp::Sequence& queue, TensorPass& slot,
-            std::shared_ptr<kp::TensorT<uint32_t>> raw, std::shared_ptr<kp::TensorT<float>> motion) {
+            std::shared_ptr<kp::TensorT<uint32_t>> raw, std::shared_ptr<kp::Image> source,
+            std::shared_ptr<kp::Image> base, std::shared_ptr<kp::Image> motion,
+            std::shared_ptr<kp::Image> coverage, std::shared_ptr<kp::Image> destination) {
     auto warp = slot.useProgram(gpu, queue, assets::warp_floor, 8, 8);
     auto program = passes.useProgram<Filter>();
 '''
@@ -50,15 +52,17 @@ cases = {
     'wrong_output': 'program.bindInputs(Filter::InputBuffer(color), Filter::GradBuffer(gradient)).writeTo(cfa);',
     'stale': 'bindImages(bound::old_input(color), bound::u_grad(color), bound::img_out(color));',
 }
-warp_call = 'warp.bindInputs(WarpShader::Source(raw), WarpShader::Accumulator(raw), WarpShader::Motion(motion)).writeTo(WarpShader::Destination(raw));'
+warp_call = ('warp.bindInputs(WarpShader::Source(source), WarpShader::Accumulator(base), '
+             'WarpShader::Motion(motion), WarpShader::DestinationCoverage(coverage))'
+             '.writeTo(WarpShader::Destination(destination));')
 cases.update({
     'valid_warp': 'WarpShader::Parameters params{}; params.exposure = 1.f; warp.setVars(params);' + warp_call,
     'foreign_tensor_params': 'warp.setVars(photon::esd4d::shaders::combine::Parameters{});',
-    # Merge shader blocks are unqualified; use a read-only port for the writeTo contract test.
-    'readonly_tensor_output': warp_call.replace('WarpShader::Destination(raw)',
-        'photon::gpu::TensorPort<WarpShader, 3, std::uint32_t, false>{}(raw)'),
-    'duplicate_tensor': warp_call.replace('Accumulator(raw)', 'Source(raw)'),
-    'wrong_tensor_type': warp_call.replace('Motion(motion)', 'Motion(raw)'),
+    'readonly_image_output': warp_call.replace('Source(source)', 'Destination(destination)')
+                                      .replace('writeTo(WarpShader::Destination(destination)', 'writeTo(WarpShader::Source(source)'),
+    'duplicate_image': warp_call.replace('Accumulator(base)', 'Source(base)'),
+    'missing_coverage': warp_call.replace(', WarpShader::DestinationCoverage(coverage)', ''),
+    'tensor_as_motion_image': warp_call.replace('Motion(motion)', 'Motion(raw)'),
     'foreign_tensor_var': 'warp.setVar(photon::esd4d::shaders::combine::exposure, 1.f);',
 })
 with tempfile.TemporaryDirectory() as temp:

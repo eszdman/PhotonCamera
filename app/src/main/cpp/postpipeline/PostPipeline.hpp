@@ -30,6 +30,16 @@ struct LinearParameters {
     std::array<float, 4> monoBlackLevel{};
     bool denoise = false;
     ESD3D2 esd3d;
+    float noiseMultiplier = 1.f; // 2^NR slider, in variance units.
+
+    // The merged coefficients already include the slider. Per-quad filters
+    // instead start from the unmodified single-frame estimate and divide by
+    // measured support in the shader. Apply strength only to their local copy.
+    std::array<float, 2> denoiseVariance(const DenoiseSupport* support) const {
+        if (!support) return {noiseS, noiseO};
+        const auto& model = support->singleFrameNoise;
+        return {model[0] * noiseMultiplier, model[1] * noiseMultiplier};
+    }
 
     std::array<float, 3> sensorGains() const;
 };

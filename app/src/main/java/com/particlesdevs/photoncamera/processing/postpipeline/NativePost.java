@@ -29,7 +29,7 @@ final class NativePost {
     final int width, height, sensorMode, cfa, rotation, mapWidth, mapHeight;
     int fullWidth, fullHeight, kernelWidth, kernelHeight, hsvWidth, hsvHeight, sensorWidth, sensorHeight;
     final boolean denoise, mirror, wideAspect, hdr;
-    final float noiseS, noiseO, kernelSigma, saturation, contrast, shadows, sharpness;
+    final float noiseS, noiseO, noiseMultiplier, kernelSigma, saturation, contrast, shadows, sharpness;
     float captureRadius, captureIntensity;
     final float[] whitePoint, gainMap, sensorMatrix, displayMatrix, blackLevel;
     float[] hsv, aberration;
@@ -40,7 +40,6 @@ final class NativePost {
     NativePost(PostPipeline pipeline, Parameters p, boolean wideAspect) {
         Settings settings = PhotonCamera.getSettings();
         replayDescription = null;
-        dngNoiseMultiplier = 1;
         this.wideAspect = wideAspect;
         width = p.rawSize.x;
         height = p.rawSize.y;
@@ -51,6 +50,7 @@ final class NativePost {
         denoise = settings.hdrxNR;
         hdr = settings.ultraHdr;
         double multiplier = Math.pow(2, settings.noiseRstr);
+        noiseMultiplier = (float) multiplier; // Native burst estimates bypass the merged model below.
         float slope = 0, offset = 0;
         for (int i = 0; i < 3; i++) {
             slope += p.noiseModeler.computeModel[i].first.floatValue();
@@ -107,8 +107,6 @@ final class NativePost {
     }
 
     // Camera-independent snapshot: all sensor metadata is supplied by the DNG.
-    final float dngNoiseMultiplier;
-
     NativePost() {
         width = height = rotation = cfa = 0;
         sensorMode = 0; // A live camera's CFA override must not reinterpret another sensor's DNG.
@@ -119,7 +117,7 @@ final class NativePost {
         denoise = replayDescription.denoise;
         hdr = PreferenceKeys.isUltraHdrOn();
         noiseS = noiseO = kernelSigma = 0;
-        dngNoiseMultiplier = (float) Math.pow(2, replayDescription.noiseStrength);
+        noiseMultiplier = (float) Math.pow(2, replayDescription.noiseStrength);
         saturation = replayDescription.saturation;
         contrast = replayDescription.contrast;
         shadows = replayDescription.shadows;

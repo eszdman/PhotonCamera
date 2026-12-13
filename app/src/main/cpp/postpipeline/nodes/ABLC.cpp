@@ -54,7 +54,7 @@ void ABLC::run(PostState& s) {
     const double noise = std::sqrt(s.settings.noiseO) * std::exp2(t.noiseEV);
     const double floor = std::exp2(-t.maxEV), gain = 1 / (16 * noise + floor);
     const float g = float(gain);
-    auto hist = rgbHistogram(s, s.rgb, bins, {g, g, g}, float(4 * noise * gain * (bins - 1)));
+    auto hist = rgbHistogram(s, bins, {g, g, g}, float(4 * noise * gain * (bins - 1)));
     levelcorrection::Parameters p;
     for (int c = 0; c < 3; ++c) {
         auto begin = hist.begin() + c * bins;

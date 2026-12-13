@@ -22,7 +22,7 @@ for arch in arm64-v8a armeabi-v7a; do
     # Halide includes -o in header guards: use a stable relative path.
     (
         cd -- "$out/$arch"
-        for kernel in hist_serial hist_parallel hist_base hist_scene hist_half hist_unorm; do
+        for kernel in hist_serial hist_parallel hist_scene hist_half hist_unorm; do
             "$work/gen" -g "$kernel" -f "$kernel" -o . -e static_library,c_header target="$target-no_runtime"
         done
         "$work/gen" -r hist_runtime -o . -e static_library target="$target"

@@ -39,33 +39,22 @@ class CopyTextureToHost final : public kp::OpBase {
 };
 }
 
-std::shared_ptr<kp::Image> PostState::postImage(Size size, unsigned channels, DataType type, bool hostReadable) const {
+std::shared_ptr<kp::Image> PostState::postImage(Size size, unsigned channels, DataType type) const {
     if (!fitsPostImage(gpu.getDeviceProperties().limits, size))
         throw std::length_error("Post image exceeds Vulkan image dimensions");
-    if (hostReadable) {
-        try {
-            return gpu.postImage(size.x, size.y, channels, type, true);
-        } catch (const vk::FormatNotSupportedError&) {
-            // Linear tiling is optional for this combination of format and image usages.
-        } catch (const vk::MemoryMapFailedError&) {
-            // Unable to map the producer; keep an optimal texture and use staged reads.
-        } catch (const kp::Image::UnsupportedHostImage&) {
-            // The extent/filtering, host layout or host-visible memory type is unavailable.
-        }
-    }
     return gpu.postImage(size.x, size.y, channels, type);
 }
 
-Sdr PostState::sdr(Size size, bool hostReadable) const {
+Sdr PostState::sdr(Size size) const {
     // Keep packed RGBA8 exact in an R32_UINT image until CPU readback.
-    return {postImage(size, 1, DataType::eUnsignedInt, hostReadable), size};
+    return {postImage(size, 1, DataType::eUnsignedInt), size};
 }
 
-Sdr PostState::uploadSdr(const SdrImage& data, bool hostReadable) const {
+Sdr PostState::uploadSdr(const SdrImage& data) const {
     const auto size = data.size;
     if (size.x <= 0 || size.y <= 0 || data.pixels.size() != uint64_t(size.x) * size.y)
         throw std::invalid_argument("Invalid RGBA8 pixel data");
-    auto plane = sdr(size, hostReadable);
+    auto plane = sdr(size);
     uploadImage(data.pixels, plane.memory);
     return plane;
 }
@@ -101,8 +90,8 @@ const DenoiseSupport* PostState::validDenoiseSupport() const {
     return denoiseSupport->effective.size() == samples ? denoiseSupport : nullptr;
 }
 
-std::shared_ptr<kp::Image> PostState::uploadHalf(const void* data, Size size, unsigned channels, bool hostReadable) const {
-    auto image = postImage(size, channels, DataType::eUnsignedShort, hostReadable);
+std::shared_ptr<kp::Image> PostState::uploadHalf(const void* data, Size size, unsigned channels) const {
+    auto image = postImage(size, channels);
     const size_t elements = size_t(size.x) * size.y * channels;
     auto staging = gpu.tensorT<uint16_t>(elements, MemoryType::eHost);
     std::memcpy(staging->data(), data, elements * sizeof(uint16_t));
@@ -134,12 +123,7 @@ template <class T>
 std::shared_ptr<kp::TensorT<T>> PostState::readbackImage(const std::shared_ptr<kp::Image>& image,
                                                        size_t elements, bool resumeStage) {
     auto host = gpu.tensorT<T>(elements, MemoryType::eHost);
-    sequence.record<kp::OpMemoryBarrier>(Resources{image}, vk::AccessFlagBits::eShaderWrite,
-        vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader,
-        vk::PipelineStageFlagBits::eTransfer);
-    sequence.record<kp::OpCopy>(Resources{image, host});
-    sequence.record<kp::OpMemoryBarrier>(Resources{host}, vk::AccessFlagBits::eTransferWrite,
-        vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost);
+    sequence.record(std::make_shared<CopyTextureToHost>(image, host));
     submitReadback(resumeStage);
     return host;
 }
@@ -156,35 +140,22 @@ std::vector<uint32_t> PostState::readbackRgba(const Rgba& plane) {
     return packed;
 }
 
-std::vector<PostState::HostPlane> PostState::readTextureViews(std::initializer_list<std::shared_ptr<kp::Image>> images) {
-    std::vector<HostPlane> views;
-    views.reserve(images.size());
-    for (const auto& image : images) {
-        if (image->hostReadable()) {
-            sequence.record<kp::OpMemoryBarrier>(Resources{image}, vk::AccessFlagBits::eMemoryWrite,
-                vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eHost);
-            views.push_back({nullptr, 0, image});
-        } else {
-            const uint64_t row = uint64_t(image->getX()) * image->getNumChannels() * image->dataTypeMemorySize();
-            if (row > INT32_MAX || row * image->getY() > INT32_MAX)
-                throw std::length_error("Texture exceeds host buffer limits");
-            auto host = gpu.tensorT<uint8_t>(size_t(row * image->getY()), MemoryType::eHost);
-            sequence.record(std::make_shared<CopyTextureToHost>(image, host));
-            views.push_back({nullptr, int(row), host});
-        }
+void PostState::finishGather(const HistogramSamples& samples) {
+    sequence.record<kp::OpMemoryBarrier>(Resources{samples.words}, vk::AccessFlagBits::eShaderWrite,
+        vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eHost);
+    if (samples.source == HistogramSource::gainMap) {
+        // The base uses every pixel. Copy it once, alongside scene samples, and retain it for delivery.
+        outputReadback = readbackSdr(displayOutput, false);
+    } else {
+        submitReadback(false);
     }
-    // All requested views share a single fence, including mixed mapped/staged inputs.
-    submitReadback(true);
-    for (auto& view : views) {
-        if (view.owner->type() == kp::Memory::Type::eImage) {
-            const auto mapped = std::static_pointer_cast<kp::Image>(view.owner)->hostReadView();
-            view.pixels = mapped.pixels;
-            view.rowBytes = mapped.rowBytes;
-        } else {
-            view.pixels = view.owner->rawData(); // eHost tensors require HOST_COHERENT memory.
-        }
-    }
-    return views;
+    histogramSamples = samples;
+}
+
+HistogramSamples PostState::takeHistogramSamples(HistogramSource source) {
+    if (!histogramSamples.words || histogramSamples.source != source)
+        throw std::logic_error("Missing histogram gather for this stage");
+    return std::move(histogramSamples);
 }
 
 void PostState::download(const Resources& buffers, bool resumeStage) {

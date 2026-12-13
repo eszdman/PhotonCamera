@@ -29,7 +29,7 @@ struct ESD3D2 {
             0, 0.1, 0.0001)
     float noiseTarget = 1.f / 256.f;
 
-    TUNABLE("Denoise", "Luma", "Luma strength multiplier for denoising", 0, 2, 0.01)
+    TUNABLE("Denoise", "Luma", "ESD3D2 and Tangent Detail: 0 keeps input luma, 1 uses filtered luma, above 1 amplifies the correction.", 0, 2, 0.01)
     float luma = 0.8f;
 
     TUNABLE("Denoise", "Max Kernel", "Maximum kernel size for denoising", 1, 51, 1)
