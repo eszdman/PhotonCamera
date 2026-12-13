@@ -4,6 +4,8 @@ import android.animation.ValueAnimator;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -565,7 +567,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         }
         if (destinationListener != null) navController.removeOnDestinationChangedListener(destinationListener);
         cancelBarMorph();
-        fragmentGalleryImageLibraryBinding.libraryRawQueue.getRoot().removeCallbacks(clearDeleteFeedback);
+        deleteFeedbackHandler.removeCallbacks(clearDeleteFeedback);
         deleteMessage = null;
         if (imageGridAdapter != null) imageGridAdapter.deselectAll();
         recyclerView.setAdapter(null);
@@ -575,6 +577,8 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
     }
 
     private String deleteMessage;
+    // The bubble may already be detached when onDestroyView cancels the timeout.
+    private final Handler deleteFeedbackHandler = new Handler(Looper.getMainLooper());
     private final Runnable clearDeleteFeedback = () -> {
         deleteMessage = null;
         renderBubble(rawReprocessor.getState().getValue());
@@ -582,14 +586,14 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
 
     private void showDeleteFeedback(String message) {
         if (message == null || fragmentGalleryImageLibraryBinding == null) return;
-        View bubble = fragmentGalleryImageLibraryBinding.libraryRawQueue.getRoot();
-        bubble.removeCallbacks(clearDeleteFeedback);
+        deleteFeedbackHandler.removeCallbacks(clearDeleteFeedback);
         deleteMessage = message;
         renderBubble(rawReprocessor.getState().getValue());
-        bubble.postDelayed(clearDeleteFeedback, DeleteFeedback.durationMillis(bubble.getContext()));
+        deleteFeedbackHandler.postDelayed(clearDeleteFeedback, DeleteFeedback.durationMillis(requireContext()));
     }
 
     private void renderBubble(GalleryRawReprocessor.State state) {
+        if (fragmentGalleryImageLibraryBinding == null) return;
         GalleryRawQueueBubbleBinding bubble = fragmentGalleryImageLibraryBinding.libraryRawQueue;
         boolean running = state != null && state.running;
         bubble.getRoot().setVisibility(running || deleteMessage != null ? View.VISIBLE : View.GONE);
