@@ -3955,6 +3955,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 frame = new ImageFrame(img.getPlanes()[0].getBuffer(), img.getFormat(), width, rowStride, offset, bufCapacity,
                         ImageFrame.cfaPatternFromSensor());
             }
+            frame.sourceWidth = img.getWidth();
+            frame.sourceHeight = img.getHeight();
             frame.timestamp = img.getTimestamp();
             frame.width = width;
             frame.height = height;

@@ -289,7 +289,7 @@ public class ImageSaver {
                                             CaptureResult captureResult,
                                             int cameraRotation) {
             Parameters parameters = new Parameters();
-            parameters.binned = image.binned;
+            parameters.setRawSource(image);
             parameters.FillConstParameters(characteristics, new Point(image.width, image.height));
             parameters.setCropDetails(image.cropOriginX, image.cropOriginY);
             if (image.fullWidth > 0 && image.fullHeight > 0) {

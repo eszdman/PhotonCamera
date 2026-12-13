@@ -30,6 +30,8 @@ public class ImageFrame {
     public int packedBits = 0;
     public long timestamp;
     public int width, height;
+    /** Camera stream dimensions before aspect cropping, zoom or software binning. */
+    public int sourceWidth, sourceHeight;
     /** Offset of this frame's crop within the full sensor frame (0,0 when uncropped). */
     public int cropOriginX;
     public int cropOriginY;
@@ -134,7 +136,10 @@ public class ImageFrame {
         int cropW = Math.max(0, right - left);
         int cropH = Math.max(0, bottom - top);
         if (cropW <= 0 || cropH <= 0) {
-            return new ImageFrame(in, format, srcWidth, rowStride, 0, in.capacity(), cfa, binning);
+            ImageFrame frame = new ImageFrame(in, format, srcWidth, rowStride, 0, in.capacity(), cfa, binning);
+            frame.sourceWidth = srcWidth;
+            frame.sourceHeight = srcHeight;
+            return frame;
         }
         left = cropW % 2 == 0 ? left : Math.max(0, left + 1);
         top = cropH % 2 == 0 ? top : Math.max(0, top + 1);
@@ -178,6 +183,8 @@ public class ImageFrame {
         ImageFrame frame = new ImageFrame();
         frame.buffer = direct;
         frame.binned = binning;
+        frame.sourceWidth = srcWidth;
+        frame.sourceHeight = srcHeight;
         frame.cropOriginX = left;
         frame.cropOriginY = top;
         if (binning) {

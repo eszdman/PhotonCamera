@@ -2,6 +2,8 @@ package com.particlesdevs.photoncamera.settings;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.annotations.SerializedName;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
@@ -16,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -24,23 +27,24 @@ import java.util.concurrent.Future;
 
 /**
  * Multisample persistent store for the dynamic noise model.
- * Keyed by camera/sensor and software-binning mode, then ISO bin (log2 stops).
+ * Keyed by sensor, original RAW dimensions and software-binning mode, then ISO bin (log2 stops).
  * Each active exposure/ISO pair contributes its highest-confidence measurement.
  *
- * Binning is relative to the minimum ISO observed for each physicalID
+ * Binning is relative to the minimum ISO observed for each profile
  * (any value the device reports, e.g. 50/100/125/200...). The bin index is
  * {@code round(log2(iso / minIso))}. Whenever a new (smaller) minimum ISO is
- * found, the whole binned map for that physicalID is rebuilt (re-binned)
+ * found, the whole binned map for that profile is rebuilt (re-binned)
  * against the new reference so prior samples land in the correct stops.
  *
  * The store persists to JSON in the app's private storage
- * (files/noise_model/&lt;physicalID&gt;[_binned].json) so learned models survive
+ * (files/noise_model/&lt;physicalID&gt;_WIDTHxHEIGHT[_binned].json) so learned models survive
  * process restarts. Loading is lazy and saving is async.
  */
 public class DynamicNoiseStore {
     private static final String DIR_NAME = "noise_model";
-    /** v8 persists network confidence alongside each measured pair. */
-    private static final int CURRENT_VERSION = 8;
+    private static final int LEGACY_VERSION = 8; // Confidence present, but no RAW dimensions.
+    private static final int CURRENT_VERSION = 9;
+    private static final String PROFILE_FILE = "-?\\d+(?:_\\d+x\\d+)?(?:_binned)?\\.json";
     private static final float MIN_CONFIDENCE = .80f;
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     // Single low-priority daemon thread for async disk persistence.
@@ -51,13 +55,13 @@ public class DynamicNoiseStore {
         return t;
     });
 
-    // physicalID -> (isoBin -> IsoBin)
+    // profile -> (isoBin -> IsoBin)
     private final Map<ProfileKey, Map<Integer, IsoBin>> store = new ConcurrentHashMap<>();
-    // physicalID -> ordered raw samples (iso, s, o); source of truth for rebinning
+    // profile -> ordered raw samples (iso, s, o); source of truth for rebinning
     private final Map<ProfileKey, ArrayList<RawSample>> rawSamples = new ConcurrentHashMap<>();
-    // physicalID -> minimum ISO observed so far (dynamic bin reference)
+    // profile -> minimum ISO observed so far (dynamic bin reference)
     private final Map<ProfileKey, Integer> minIso = new ConcurrentHashMap<>();
-    // physicalID -> loaded flag (avoids re-reading disk on every commit)
+    // profile -> loaded flag (avoids re-reading disk on every commit)
     private final Set<ProfileKey> loaded = ConcurrentHashMap.newKeySet();
 
     private final File storageDirectory;
@@ -86,45 +90,101 @@ public class DynamicNoiseStore {
      * The store lock blocks new commits until disk and memory are both reset.
      */
     public synchronized void resetAll() throws IOException {
-        Future<Void> deletion = ioExecutor.submit(() -> {
+        runAfterSaves(() -> {
             File[] files = dir().listFiles();
             if (files == null) throw new IOException("Cannot list noise model directory");
             for (File file : files) {
-                if (file.getName().matches("-?\\d+(?:_binned)?\\.json(?:\\.tmp)?")
+                if (file.getName().matches(PROFILE_FILE + "(?:\\.tmp)?")
                         && !file.delete()) {
                     throw new IOException("Cannot delete noise model " + file.getName());
                 }
             }
             return null;
         });
+        clearCache();
+    }
+
+    private void clearCache() {
+        store.clear();
+        rawSamples.clear();
+        minIso.clear();
+        loaded.clear();
+    }
+
+    // Serialize snapshots, restores and resets with pending writes while commits are locked.
+    private static <T> T runAfterSaves(Callable<T> operation) throws IOException {
+        Future<T> result = ioExecutor.submit(operation);
         boolean interrupted = false;
         try {
             while (true) {
                 try {
-                    deletion.get();
-                    break;
+                    return result.get();
                 } catch (InterruptedException e) {
-                    // Finish the reset before allowing new commits, even if
-                    // its initiating UI has gone away. Restore interruption below.
                     interrupted = true;
                 }
             }
-            store.clear();
-            rawSamples.clear();
-            minIso.clear();
-            loaded.clear();
         } catch (ExecutionException e) {
-            throw new IOException("Could not reset adaptive noise models", e.getCause());
+            throw new IOException("Adaptive noise model operation failed", e.getCause());
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
-    private static final class ProfileKey {
+    synchronized JsonArray exportProfiles() throws IOException {
+        return runAfterSaves(() -> {
+            JsonArray profiles = new JsonArray();
+            File[] files = dir().listFiles();
+            if (files == null) throw new IOException("Cannot list noise model directory");
+            for (File file : files) {
+                if (!file.getName().matches(PROFILE_FILE)) continue;
+                try (FileReader reader = new FileReader(file)) {
+                    StoreDto dto = GSON.fromJson(reader, StoreDto.class);
+                    if (dto != null && dto.supported() && dto.samples != null
+                            && !dto.samples.isEmpty() && file.equals(fileFor(dto))) {
+                        profiles.add(GSON.toJsonTree(dto));
+                    }
+                }
+            }
+            return profiles;
+        });
+    }
+
+    synchronized void importProfiles(JsonArray profiles) throws IOException {
+        if (profiles.size() == 0) return;
+        List<StoreDto> models = new ArrayList<>();
+        for (JsonElement profile : profiles) {
+            StoreDto dto = GSON.fromJson(profile, StoreDto.class);
+            if (dto == null || !dto.supported() || dto.samples == null || dto.samples.isEmpty()
+                    || !profile.getAsJsonObject().has("physicalID") || !profile.getAsJsonObject().has("binned")) {
+                throw new IOException("Invalid or incompatible adaptive noise model");
+            }
+            for (RawSample sample : dto.samples) {
+                if (sample == null || !validConfidence(sample.confidence) || !validSample(sample.iso, sample.s, sample.o)) {
+                    throw new IOException("Invalid adaptive noise sample");
+                }
+            }
+            models.add(dto);
+        }
+        try {
+            runAfterSaves(() -> {
+                for (StoreDto dto : models) writeProfile(dto);
+                return null;
+            });
+        } finally {
+            clearCache();
+        }
+    }
+
+    public static final class ProfileKey {
         final int physicalID;
         final boolean binned;
 
-        ProfileKey(int physicalID, boolean binned) {
+        final int rawWidth, rawHeight;
+
+        public ProfileKey(int physicalID, int rawWidth, int rawHeight, boolean binned) {
+            if (rawWidth <= 0 || rawHeight <= 0) throw new IllegalArgumentException("Missing RAW dimensions");
+            this.rawWidth = rawWidth;
+            this.rawHeight = rawHeight;
             this.physicalID = physicalID;
             this.binned = binned;
         }
@@ -132,15 +192,16 @@ public class DynamicNoiseStore {
         @Override public boolean equals(Object other) {
             if (!(other instanceof ProfileKey)) return false;
             ProfileKey p = (ProfileKey) other;
-            return physicalID == p.physicalID && binned == p.binned;
+            return physicalID == p.physicalID && binned == p.binned
+                    && rawWidth == p.rawWidth && rawHeight == p.rawHeight;
         }
 
         @Override public int hashCode() {
-            return 31 * physicalID + (binned ? 1 : 0);
+            return 31 * (31 * (31 * physicalID + rawWidth) + rawHeight) + (binned ? 1 : 0);
         }
 
         @Override public String toString() {
-            return physicalID + (binned ? " (binned)" : "");
+            return physicalID + "_" + rawWidth + "x" + rawHeight + (binned ? "_binned" : "");
         }
     }
 
@@ -224,10 +285,19 @@ public class DynamicNoiseStore {
     }
 
     private File fileFor(ProfileKey profile) {
-        return new File(dir(), profile.physicalID + (profile.binned ? "_binned" : "") + ".json");
+        return new File(dir(), profile + ".json");
     }
 
-    /** Serialized representation of one physicalID's state. */
+    private File legacyFile(int physicalID, boolean binned) {
+        return new File(dir(), physicalID + (binned ? "_binned" : "") + ".json");
+    }
+
+    private File fileFor(StoreDto dto) {
+        return dto.version == LEGACY_VERSION ? legacyFile(dto.physicalID, dto.binned)
+                : fileFor(new ProfileKey(dto.physicalID, dto.rawWidth, dto.rawHeight, dto.binned));
+    }
+
+    /** Serialized representation of one profile's state. */
     private static final class StoreDto {
         @SerializedName("version")
         int version;
@@ -235,19 +305,37 @@ public class DynamicNoiseStore {
         int physicalID;
         @SerializedName("binned")
         boolean binned;
+        @SerializedName("rawWidth")
+        int rawWidth;
+        @SerializedName("rawHeight")
+        int rawHeight;
         @SerializedName("minIso")
         int minIso;
         @SerializedName("samples")
         List<RawSample> samples;
+
+        boolean supported() {
+            return version == CURRENT_VERSION && rawWidth > 0 && rawHeight > 0
+                    || version == LEGACY_VERSION && rawWidth == 0 && rawHeight == 0;
+        }
+
+        void setProfile(ProfileKey profile) {
+            version = CURRENT_VERSION;
+            physicalID = profile.physicalID;
+            binned = profile.binned;
+            rawWidth = profile.rawWidth;
+            rawHeight = profile.rawHeight;
+        }
     }
 
     /**
      * Lazily load a physicalID's state from disk on first access. Safe to
-     * call repeatedly; only performs I/O once per physicalID per process.
+     * call repeatedly; only performs I/O once per profile per process.
      */
     private void ensureLoaded(ProfileKey profile) {
         if (!loaded.add(profile)) return;
-        File f = fileFor(profile);
+        File target = fileFor(profile);
+        File f = target.exists() ? target : legacyFile(profile.physicalID, profile.binned);
         if (!f.exists()) return;
         try (FileReader r = new FileReader(f)) {
             StoreDto dto = GSON.fromJson(r, StoreDto.class);
@@ -256,8 +344,8 @@ public class DynamicNoiseStore {
                 java.nio.file.Files.deleteIfExists(f.toPath());
                 return;
             }
-            if (dto.version != CURRENT_VERSION || dto.binned != profile.binned
-                    || dto.physicalID != profile.physicalID) {
+            if (!dto.supported() || dto.binned != profile.binned || dto.physicalID != profile.physicalID
+                    || (dto.version == CURRENT_VERSION && !f.equals(fileFor(dto)))) {
                 Log.d("DynamicNoiseStore", "Discarding store v" + dto.version
                         + " incompatible with v" + CURRENT_VERSION + " pid=" + profile
                         + " (estimator or sampling mode changed)");
@@ -275,6 +363,15 @@ public class DynamicNoiseStore {
                 }
             }
             if (!valid.isEmpty()) {
+                if (dto.version == LEGACY_VERSION) {
+                    // Claim v8 for one resolution only. A crash after the move leaves a
+                    // readable v8 at the new name, so the upgrade can safely resume.
+                    if (!f.equals(target)) java.nio.file.Files.move(f.toPath(), target.toPath());
+                    dto.setProfile(profile);
+                    dto.samples = valid;
+                    dto.minIso = base;
+                    writeProfile(dto);
+                }
                 rawSamples.put(profile, valid);
                 minIso.put(profile, base);
                 rebuildBins(profile, base);
@@ -296,25 +393,29 @@ public class DynamicNoiseStore {
         Integer base = minIso.get(profile);
         if (samples == null || base == null) return;
         final StoreDto dto = new StoreDto();
-        dto.version = CURRENT_VERSION;
-        dto.physicalID = profile.physicalID;
-        dto.binned = profile.binned;
+        dto.setProfile(profile);
         dto.minIso = base;
         dto.samples = new ArrayList<>(samples);
         ioExecutor.submit(() -> {
-            File f = fileFor(profile);
-            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
             try {
-                try (FileWriter w = new FileWriter(tmp)) {
-                    GSON.toJson(dto, w);
-                }
-                java.nio.file.Files.move(tmp.toPath(), f.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                writeProfile(dto);
             } catch (IOException e) {
                 Log.d("DynamicNoiseStore", "Save failed pid=" + profile + ": " + e);
-                tmp.delete();
             }
         });
+    }
+
+    private void writeProfile(StoreDto dto) throws IOException {
+        File f = fileFor(dto);
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+        try {
+            try (FileWriter w = new FileWriter(tmp)) {
+                GSON.toJson(dto, w);
+            }
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            tmp.delete();
+        }
     }
 
     /**
@@ -346,10 +447,9 @@ public class DynamicNoiseStore {
     }
 
     /** Record an eligible network prediction and return the estimate for this capture's ISO. */
-    public synchronized NoiseEstimate commitAndGet(int physicalID, int iso,
-                                      double s, double o, double exposureTime, boolean binned,
+    public synchronized NoiseEstimate commitAndGet(ProfileKey profile, int iso,
+                                      double s, double o, double exposureTime,
                                       float confidence) {
-        ProfileKey profile = new ProfileKey(physicalID, binned);
         ensureLoaded(profile);
         // Reject before updating the history or its ISO range.
         if (!validConfidence(confidence) ||
@@ -383,8 +483,7 @@ public class DynamicNoiseStore {
         return applied;
     }
 
-    public synchronized IsoBin getBin(int physicalID, int iso) {
-        ProfileKey profile = new ProfileKey(physicalID, false);
+    public synchronized IsoBin getBin(ProfileKey profile, int iso) {
         ensureLoaded(profile);
         Integer baseIso = minIso.get(profile);
         if (baseIso == null) return null;
@@ -394,8 +493,7 @@ public class DynamicNoiseStore {
     }
 
     /** Read the model even when this capture cannot provide a usable fit. */
-    public synchronized NoiseEstimate getEstimate(int physicalID, int iso, boolean binned) {
-        ProfileKey profile = new ProfileKey(physicalID, binned);
+    public synchronized NoiseEstimate getEstimate(ProfileKey profile, int iso) {
         ensureLoaded(profile);
         return resolve(profile, iso);
     }

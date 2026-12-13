@@ -92,6 +92,8 @@ public class SaverImplementation {
             frame = new ImageFrame(image.getPlanes()[0].getBuffer(), image.getFormat(), width, rowStride, offset, capacity,
                     ImageFrame.cfaPatternFromSensor());
         }
+        frame.sourceWidth = image.getWidth();
+        frame.sourceHeight = image.getHeight();
         frame.timestamp = image.getTimestamp();
         if (doBinning) {
             frame.width = width / 2;

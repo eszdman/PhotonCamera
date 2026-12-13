@@ -34,8 +34,8 @@ public final class ImageNoiseEstimator {
                                             boolean useMemory, double fallbackS, double fallbackO) {
             if (useMemory) {
                 DynamicNoiseStore.NoiseEstimate stored = DynamicNoiseStore.dynamicNoiseStore.commitAndGet(
-                        capture.physicalID, iso,
-                        shot, offset, exposureSeconds, capture.binned, confidence);
+                        capture.noiseProfile(), iso,
+                        shot, offset, exposureSeconds, confidence);
                 if (stored != null) return new Pair<>(stored.s, stored.o);
             }
             if (!covered && fallbackS > 0 && fallbackO >= 0) return new Pair<>(fallbackS, fallbackO);

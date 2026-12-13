@@ -130,7 +130,7 @@ public class HdrxProcessor extends ProcessorBase {
         // Reflect any digital-zoom crop origin so sensor-relative metadata
         // (active array, principal point) matches the cropped buffer.
         ImageFrame first = mImageFramesToProcess.get(0);
-        processingParameters.binned = first.binned;
+        processingParameters.setRawSource(first);
         processingParameters.setCropDetails(first.cropOriginX, first.cropOriginY);
         if (first.fullWidth > 0 && first.fullHeight > 0) {
             processingParameters.setFullRawSize(first.fullWidth, first.fullHeight);

@@ -22,7 +22,9 @@ import android.util.SizeF;
 import androidx.annotation.NonNull;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.ImageFrame;
 import com.particlesdevs.photoncamera.processing.ProcessingDescription;
+import com.particlesdevs.photoncamera.settings.DynamicNoiseStore.ProfileKey;
 import com.particlesdevs.photoncamera.processing.parameters.ExposureIndex;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
@@ -43,6 +45,18 @@ public class Parameters {
     public Point rawSize;
     /** Buffer's capture-time software-binning mode; independent of the current setting. */
     public boolean binned;
+    private int sourceWidth, sourceHeight;
+
+    public void setRawSource(ImageFrame frame) {
+        binned = frame.binned;
+        sourceWidth = frame.sourceWidth;
+        sourceHeight = frame.sourceHeight;
+    }
+
+    public ProfileKey noiseProfile() {
+        return new ProfileKey(
+                physicalID, sourceWidth, sourceHeight, binned);
+    }
     public boolean usedDynamic = false;
     public float[] blackLevel = new float[4];
     public float[] whitePoint = new float[3];
@@ -703,6 +717,9 @@ public class Parameters {
         Parameters params = new Parameters();
         params.cfaPattern = cfaPattern;
         params.binned = binned;
+        params.sourceWidth = sourceWidth;
+        params.sourceHeight = sourceHeight;
+        params.physicalID = physicalID;
         params.usedDynamic = usedDynamic;
         params.blackLevel = blackLevel.clone();
         params.whitePoint = whitePoint.clone();

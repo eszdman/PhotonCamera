@@ -104,9 +104,9 @@ final class KomputeBurst {
         DynamicNoiseStore store = DynamicNoiseStore.dynamicNoiseStore;
         ImageFrame reference = frames.get(0);
         DynamicNoiseStore.NoiseEstimate n = commit
-                ? store.commitAndGet(params.physicalID, reference.pair.iso,
-                        s, o, reference.pair.exposure / 1e9, params.binned, confidence)
-                : store.getEstimate(params.physicalID, reference.pair.iso, params.binned);
+                ? store.commitAndGet(params.noiseProfile(), reference.pair.iso,
+                        s, o, reference.pair.exposure / 1e9, confidence)
+                : store.getEstimate(params.noiseProfile(), reference.pair.iso);
         return n == null ? null : new double[]{n.s, n.o};
     }
 
