@@ -3,8 +3,8 @@
 #include <memory>
 
 namespace photon {
-// The direct kernel buffer owns the auxiliary capture data across the two JNI calls.
-// A ShortBuffer view supplied to post has the same native base address.
+// The merged Bayer allocation owns support across the two JNI calls, even without a kernel map.
+// Allocator.free removes the entry before recycling the buffer address.
 __attribute__((visibility("default"))) void attachKernelSupport(const void*, std::shared_ptr<const DenoiseSupport>);
 __attribute__((visibility("default"))) std::shared_ptr<const DenoiseSupport> kernelSupportFor(const void*);
 }

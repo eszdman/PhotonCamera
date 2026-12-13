@@ -1,0 +1,78 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "workgroup.glsl"
+layout(push_constant) uniform Parameters {
+    ivec2 rawHalf;
+    ivec2 cfaShift;
+    float noiseS;
+    float noiseO;
+    float exposure;
+    uint frameIndex;
+};
+#include "rapid_stencil.glsl"
+layout(rgba16f,binding=0) uniform readonly image2D Base;
+layout(rgba16f,binding=1) uniform readonly image2D Aligned;
+layout(rgba32f,binding=2) uniform readonly image2D Stencil;
+layout(r32f,binding=3) uniform image2D Support;
+layout(r32f,binding=4) uniform image2D SquaredSupport;
+layout(rgba16f,binding=5) uniform writeonly image2D Output;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
+    vec4 base = imageLoad(Base,p), frame = imageLoad(Aligned,p);
+    vec4 residual = frame-base, signedSum = residual, baseSum = base;
+    vec4 magnitude = abs(residual), energy = residual*residual;
+    ivec4 stencil = ivec4(imageLoad(Stencil,p));
+    vec2 axis = decodeAxis(stencil.x);
+    float mass = 1., squares = 1.;
+    // The neighborhood is frozen, but residuals and the noise floor follow
+    // this branch's running estimate. Stencil area never scales frame weight.
+    for (int k=0; k<pairCount; ++k) {
+        ivec2 d = offsetAt(axis,k);
+        int code = pairCode(stencil,k);
+        for (int side=0; side<2; ++side) {
+            float w = tapWeight(code,side);
+            if (w==0.) continue;
+            ivec2 q = p + (side==0 ? d : -d);
+            vec4 tap = imageLoad(Base,q), r = imageLoad(Aligned,q)-tap;
+            signedSum += w*r;
+            baseSum += w*tap;
+            magnitude += w*abs(r);
+            energy += w*r*r;
+            mass += w;
+            squares += w*w;
+        }
+    }
+    float prior = frameIndex>1u ? max(imageLoad(Support,p).x,1.) : 1.;
+    float root = sqrt(squares);
+    vec4 variance = max(baseSum/mass*noiseS+noiseO,vec4(1.e-10));
+    vec4 sigma2 = variance*(1.+1./prior);
+    vec4 signedZ = signedSum*inversesqrt(sigma2)/root;
+    vec4 absZ = (magnitude*inversesqrt(sigma2)-.79788456*mass)/root;
+    vec4 energyZ = (energy/sigma2-mass)/root;
+    vec4 t = max(max((abs(signedZ)-.79788456)/.602798,absZ/.602798),energyZ/1.41421356);
+    vec4 valid = validSites(p);
+    // Narrow changes can disappear in a long ray or a textured junction.
+    vec2 confidence = decodeConfidence(stencil.x);
+    float detail = max(confidence.x,confidence.y);
+    if (detail>0. && all(equal(valid,vec4(1)))) {
+        float center = abs(dot(residual*inversesqrt(sigma2),vec4(.5)));
+        t = max(t,vec4(detail*(center-.79788456)/.602798));
+    }
+    // Allow scatter in flats. Guard coherent contours more tightly against
+    // misregistration, without penalizing isotropic texture the same way.
+    float gain = 1.+.8*smoothstep(.5,.95,confidence.x);
+    t = max(t*gain-.3*(1.-confidence.x),vec4(0))*valid;
+    float worst = max(max(t.x,t.y),max(t.z,t.w));
+    // Unlike Rapid's frozen mean, this estimate can follow the motion.
+    // Test for a shared shift early, before the running mean drifts.
+    float commonZ = abs(dot(signedZ,valid*.5));
+    worst = max(worst,2.*(commonZ-2.5));
+    float accept = 6.25/(6.25+worst*worst);
+    if (exposure<.95 && any(greaterThan(frame*valid,vec4(exposure*.80)))) accept = 0.;
+    float previous = frameIndex>1u ? imageLoad(SquaredSupport,p).x : 1.;
+    imageStore(SquaredSupport,p,vec4(previous+accept*accept));
+    imageStore(Support,p,vec4(prior+accept));
+    imageStore(Output,p,mix(base,frame,accept/(prior+accept)));
+}

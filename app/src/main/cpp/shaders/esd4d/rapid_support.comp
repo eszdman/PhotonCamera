@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "workgroup.glsl"
+layout(push_constant) uniform Parameters {
+    ivec2 rawHalf;
+    ivec2 cfaShift;
+};
+#include "rapid_stencil.glsl"
+layout(rgba32f,binding=0) uniform readonly image2D Mass;
+layout(rgba32f,binding=1) uniform readonly image2D Squares;
+layout(r32f,binding=2) uniform writeonly image2D Effective;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
+    vec4 m = imageLoad(Mass,p), s = imageLoad(Squares,p);
+    // DenoiseSupport is quad-based. Average the noise variance factors over
+    // actual sites only. No reduction takes place during temporal fusion.
+    vec4 valid = validSites(p);
+    float count = dot(valid,vec4(1))/dot(valid,s/(m*m));
+    imageStore(Effective,p,vec4(count));
+}

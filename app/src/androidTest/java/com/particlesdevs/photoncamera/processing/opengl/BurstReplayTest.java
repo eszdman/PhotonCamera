@@ -12,6 +12,7 @@ import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.NoiseModeler;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
+import com.particlesdevs.photoncamera.settings.TunableSettingsManager;
 import com.particlesdevs.photoncamera.util.Allocator;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -63,8 +64,9 @@ public class BurstReplayTest {
                     ? variant : "cubic";
             String sampling = args.getString("sampling", defaultSampling);
             assertTrue(java.util.Arrays.asList("cubic", "nearest", "bilinear", "lanczos2", "texel").contains(sampling));
-            String mergeType = args.getString("mergeType", "current");
-            assertTrue(mergeType.equals("current") || mergeType.equals("cfaCoverage"));
+            String mergeType = TunableSettingsManager.canonicalMergeType(args.getString("mergeType", "current"));
+            assertTrue("Unknown mergeType: " + mergeType,
+                    java.util.Arrays.asList("current", "cfaCoverage", "rapid", "phased").contains(mergeType));
             edit.putString(PREFIX+"mergetype", mergeType)
                     .putString(PREFIX+"alignerselect", "halide")
                     .putInt(PREFIX+"gyroprealignment", 0).putInt(PREFIX+"gyroonly", 0)

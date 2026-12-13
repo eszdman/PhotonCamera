@@ -140,8 +140,15 @@ public final class BurstReplayDiagnostics {
             json(atlasDir, "metadata", atlasMetadata);
         }
         if (observeMerge) {
-            writeRegion("kernels", kernels, kernelSize.x, new JSONArray(new int[]{0,0,kernelSize.x,kernelSize.y}));
-            json(mergeDir, "kernel-size", new JSONArray(new int[]{kernelSize.x,kernelSize.y}));
+            if (kernels == null) {
+                assertNull(kernelSize);
+                Files.deleteIfExists(new File(mergeDir, "kernels.f32").toPath());
+                json(mergeDir, "kernel-size", new JSONArray(new int[]{0, 0}));
+            } else {
+                assertNotNull(kernelSize);
+                writeRegion("kernels", kernels, kernelSize.x, new JSONArray(new int[]{0,0,kernelSize.x,kernelSize.y}));
+                json(mergeDir, "kernel-size", new JSONArray(new int[]{kernelSize.x,kernelSize.y}));
+            }
             json(mergeDir, "records", records);
         }
     }

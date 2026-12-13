@@ -245,7 +245,7 @@ public class PhotonCamera extends Application {
     public void warmBurstKernelNet(int width, int height, int cfa) {
         if (cfa < 0 || cfa > 3) return;
         executorService.execute(() -> {
-            if (burstKernelPrepared) return;
+            if (burstKernelPrepared || !TunableSettingsManager.mergeUsesKernelNet(this)) return;
             try {
                 System.loadLibrary("ncnnMl");
                 long start = System.nanoTime();

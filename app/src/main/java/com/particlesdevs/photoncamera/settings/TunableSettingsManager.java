@@ -22,8 +22,22 @@ public class TunableSettingsManager {
     
     private static final String MERGE_TYPE_KEY = "pref_tunable_esd4d_mergetype";
 
+    /** Mirror MergeFrames: only Current and CFA Coverage need a burst kernel map. */
+    public static boolean mergeUsesKernelNet(Context context) {
+        String mode = PreferenceManager.getDefaultSharedPreferences(context).getString(MERGE_TYPE_KEY, "phased");
+        mode = canonicalMergeType(mode);
+        return "current".equals(mode) || "cfaCoverage".equals(mode);
+    }
+
+    public static String canonicalMergeType(String value) {
+        if ("tangent".equals(value)) return "rapid";
+        if ("hybrid".equals(value)) return "phased";
+        if ("cfaCoverageLanczos".equals(value)) return "cfaCoverage";
+        return value;
+    }
+
     private static String migrateOption(String key, String value) {
-        return MERGE_TYPE_KEY.equals(key) && "cfaCoverageLanczos".equals(value) ? "cfaCoverage" : value;
+        return MERGE_TYPE_KEY.equals(key) ? canonicalMergeType(value) : value;
     }
 
     public static void migrateTunables(Context context) {

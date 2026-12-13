@@ -134,6 +134,7 @@ final class KomputeBurst {
     }
 
     void handOffKernels(PostPipeline pipeline) {
+        if (kernels == null) return;
         pipeline.kernelParams = kernels.order(ByteOrder.nativeOrder()).asShortBuffer();
         pipeline.kernelParamsSize = kernelSize;
         pipeline.kernelSigma = kernelSigma;

@@ -52,7 +52,7 @@ public final class BurstMergeBenchmark {
             result.put("merge_stages_ms", p.mergeStages.trim());
             try (PostPipeline post = new PostPipeline()) {
                 nativeShot.handOffKernels(post);
-                result.put("kernel_sha256", sha256(post.kernelParamsBase));
+                result.put("kernel_sha256", post.kernelParamsBase == null ? JSONObject.NULL : sha256(post.kernelParamsBase));
                 diagnostics.finish(post.kernelParamsSize, post.kernelParamsBase);
             }
             if (android.os.Build.VERSION.SDK_INT >= 29)

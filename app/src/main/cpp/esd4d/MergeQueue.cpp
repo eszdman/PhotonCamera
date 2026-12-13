@@ -3,6 +3,7 @@
 //
 
 #include "MergeQueue.hpp"
+#include "EsdShaders.hpp"
 #include "esd4d/Bayer.hpp"
 #include <algorithm>
 #include <cmath>
@@ -64,32 +65,84 @@ void betweenDispatches(kp::Sequence& sequence, const Objects& images) {
 } // namespace
 
 MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQuads& base,
-                       const PackedQuads& kernels, CombineMode mode, bool trackDenoiseSupport)
+                       const PackedQuads& kernels, CombineMode mode, bool trackDenoiseSupport,
+                       float sensorS, float sensorO, bool inspectProxy, CaptureTimings* wall, CaptureTimings* device)
     : gpu(context.device()), geometry(g), packedWords(base.size()),
-      trackSupport(mode == CombineMode::robust && trackDenoiseSupport) {
+      trackSupport(mode == CombineMode::phased || (supportsCounts(mode) && trackDenoiseSupport)) {
+    const bool phased = mode == CombineMode::phased;
+    const bool fused = phased || mode == CombineMode::rapid;
     const bool coverage = mode == CombineMode::coverage;
-    checkMergeLimits(context, g, coverage);
+    checkMergeLimits(context, g, coverage || fused);
     const auto w = unsigned(g.rawHalfWidth + g.shiftX), h = unsigned(g.rawHalfHeight + g.shiftY);
     if (base.size() != std::uint64_t(w) * h * 2 ||
-        kernels.size() != std::uint64_t(g.kernelWidth) * g.kernelHeight * 2)
+        (!fused && kernels.size() != std::uint64_t(g.kernelWidth) * g.kernelHeight * 2))
         throw std::invalid_argument("Packed quad buffer size mismatch");
     for (auto& acc : accumulator) acc = gpu.halfImage(w, h, 4);
-    aligned = gpu.halfImage(w, h, 4);
-    kernelMap = gpu.halfImage(g.kernelWidth, g.kernelHeight, 4);
-    // Unused shader ports still get valid, format-matched descriptors.
-    alignedCoverage = gpu.halfImage(coverage ? w : 1, coverage ? h : 1, 4);
-    laneSupport = gpu.postImage(coverage ? w : 1, coverage ? h : 1, 4, Type::eFloat);
     const bool robust = mode != CombineMode::scheduled;
-    support = gpu.postImage(robust ? w : 1, robust ? h : 1, 1, Type::eFloat);
-    squaredSupport = gpu.postImage(trackSupport ? w : 1, trackSupport ? h : 1, 1, Type::eFloat);
+    support = gpu.postImage(robust ? w : 1, robust ? h : 1, fused ? 4 : 1, Type::eFloat);
+    squaredSupport = gpu.postImage(trackSupport ? w : 1, trackSupport ? h : 1, fused ? 4 : 1, Type::eFloat);
+    Objects writable{accumulator[1], support, squaredSupport};
+    if (!fused || phased || inspectProxy) {
+        aligned = gpu.halfImage(w, h, 4);
+        writable.push_back(aligned);
+    }
+    if (phased) {
+        for (auto& acc : guarded) acc = gpu.halfImage(w, h, 4);
+        guardSupport = gpu.postImage(w, h, 1, Type::eFloat);
+        guardSquares = gpu.postImage(w, h, 1, Type::eFloat);
+        alignedCoverage = gpu.halfImage(1, 1, 4); // Unused warp descriptor.
+        writable.insert(writable.end(), {guarded[0], guarded[1], guardSupport, guardSquares, alignedCoverage});
+    }
+    if (fused) {
+        rapid = {gpu.halfImage(w, h, 4), gpu.postImage(w, h, 4, Type::eFloat)};
+        writable.insert(writable.end(), {rapid.reference, rapid.stencil});
+    } else {
+        kernelMap = gpu.halfImage(g.kernelWidth, g.kernelHeight, 4);
+        // Unused shader ports still get valid, format-matched descriptors.
+        alignedCoverage = gpu.halfImage(coverage ? w : 1, coverage ? h : 1, 4);
+        laneSupport = gpu.postImage(coverage ? w : 1, coverage ? h : 1, 4, Type::eFloat);
+        writable.insert(writable.end(), {alignedCoverage, laneSupport});
+    }
+    if (fused && wall) wall->mark("allocateMergeImages");
     auto sequence = gpu.sequence();
-    // Initialize writable layouts before the first dispatch. OpAlgoDispatch's
-    // default transfer-to-compute barrier covers shader reads, not first writes.
-    sequence->record<kp::OpMemoryBarrier>(Objects{accumulator[1], aligned, alignedCoverage, support, laneSupport, squaredSupport},
-        Access{}, shaderAccess, Stage::eTopOfPipe, Stage::eComputeShader);
-    sequence->record(std::make_shared<StagedImageCopy>(accumulator[0], gpu.tensorT(base, host), StagedImageCopy::upload));
-    sequence->record(std::make_shared<StagedImageCopy>(kernelMap, gpu.tensorT(kernels, host), StagedImageCopy::upload));
+    GpuTimings stamps(gpu, *sequence, fused ? device : nullptr);
+    stamps.begin("referenceUpload");
+    sequence->record<kp::OpMemoryBarrier>(writable, Access{}, shaderAccess, Stage::eTopOfPipe, Stage::eComputeShader);
+    // eval() below completes the transfer before the first alternate is packed.
+    // Reuse the same mapped allocation instead of freeing and re-allocating it.
+    slots[0].upload = gpu.tensorT(base, host);
+    sequence->record(std::make_shared<StagedImageCopy>(accumulator[0], slots[0].upload, StagedImageCopy::upload));
+    TensorPass tensorPass, cachePass;
+    if (fused) {
+        if (wall) wall->mark("stageReference");
+        stamps.begin("rapidCache");
+        // The first alternate initializes support from unit mass, so its RGBA32F
+        // storage is available for the reference tensor until the cache is frozen.
+        using Tensor = shaders::rapid_tensor;
+        auto tensor = tensorPass.useWorkgroups(gpu, *sequence, assets::rapid_tensor, {(w+15)/16, (h+7)/8, 1});
+        tensor.setVar(Tensor::rawHalf, {g.rawHalfWidth, g.rawHalfHeight});
+        tensor.setVar(Tensor::cfaShift, {g.shiftX, g.shiftY});
+        tensor.setVar(Tensor::noiseS, sensorS);
+        tensor.setVar(Tensor::noiseO, sensorO);
+        tensor.bindInputs(Tensor::Base(accumulator[0])).writeTo(Tensor::Moments(support));
+        betweenDispatches(*sequence, {support});
+        // Freeze the guide before the ping-pong accumulator overwrites the reference.
+        using Cache = shaders::rapid_cache;
+        auto cache = cachePass.useWorkgroups(gpu, *sequence, assets::rapid_cache, {(w+15)/16, (h+7)/8, 1});
+        cache.setVar(Cache::rawHalf, {g.rawHalfWidth, g.rawHalfHeight});
+        cache.setVar(Cache::cfaShift, {g.shiftX, g.shiftY});
+        cache.setVar(Cache::noiseS, sensorS);
+        cache.setVar(Cache::noiseO, sensorO);
+        cache.bindInputs(Cache::Base(accumulator[0]), Cache::Moments(support), Cache::Stencil(rapid.stencil))
+             .writeTo(Cache::Reference(rapid.reference));
+        betweenDispatches(*sequence, {rapid.reference, rapid.stencil, support});
+        stamps.endBatch();
+        if (wall) wall->mark("recordRapidCache");
+    } else {
+        sequence->record(std::make_shared<StagedImageCopy>(kernelMap, gpu.tensorT(kernels, host), StagedImageCopy::upload));
+    }
     sequence->eval();
+    stamps.collect();
 }
 
 void MergeQueue::Slot::wait() {
@@ -153,13 +206,18 @@ void MergeQueue::uploadMotion(kp::Sequence& sequence, Slot& slot, const Warp& wa
 MergeImage MergeQueue::recordInputUpload(kp::Sequence& sequence, Slot& slot, const Warp* warp) {
     if (warp) {
         uploadMotion(sequence, slot, *warp);
-        if (!sourceFrame) sourceFrame = gpu.halfImage(aligned->getX(), aligned->getY(), 4);
+        if (!sourceFrame) sourceFrame = gpu.halfImage(accumulator[0]->getX(), accumulator[0]->getY(), 4);
     }
     // Unwarped replay uploads directly into the image consumed by combine.
     auto input = warp ? sourceFrame : aligned;
     sequence.record(std::make_shared<StagedImageCopy>(input, slot.upload, StagedImageCopy::upload));
-    if (frames) betweenDispatches(sequence, {accumulator[0], accumulator[1], aligned, alignedCoverage,
-                                              support, laneSupport, squaredSupport});
+    if (frames) {
+        Objects written{accumulator[0], accumulator[1], support, squaredSupport};
+        if (aligned) written.push_back(aligned);
+        if (laneSupport) written.insert(written.end(), {alignedCoverage, laneSupport});
+        if (guardSupport) written.insert(written.end(), {guarded[0], guarded[1], guardSupport, guardSquares});
+        betweenDispatches(sequence, written);
+    }
     return input;
 }
 
@@ -182,9 +240,11 @@ MergeQueue::Recording MergeQueue::beginFrame(const Warp* warp, float noiseS, flo
     }
     auto input = recordInputUpload(*sequence, slot, warp);
     auto& count = exposure >= 0.95f ? longCount : shortCount;
-    return {gpu, geometry, std::move(sequence), std::move(stamps), slot.warpPass, slot.combinePass,
+    return {gpu, geometry, std::move(sequence), std::move(stamps), slot.warpPass, slot.combinePass, slot.guardPass,
             input, accumulator[current], accumulator[1 - current], aligned, kernelMap, slot.motion, support,
-            alignedCoverage, laneSupport, squaredSupport, trackSupport, frames + 1, count};
+            alignedCoverage, laneSupport, squaredSupport,
+            frames ? guarded[current] : accumulator[0], guarded[1 - current], guardSupport, guardSquares,
+            rapid, trackSupport, frames + 1, count};
 }
 
 void MergeQueue::submit(Recording& frame) {
@@ -208,17 +268,81 @@ PackedStaging MergeQueue::readAccumulator(CaptureTimings* timings) {
 std::array<PackedStaging, 3> MergeQueue::inspect(const Recording& frame) {
     wait();
     auto sequence = gpu.sequence();
-    std::array<PackedStaging, 3> staging{stageRead<uint32_t>(gpu, *sequence, frame.previous),
+    std::array<PackedStaging, 3> staging{stageRead<uint32_t>(gpu, *sequence, frame.guardNext ? frame.guardPrevious : frame.previous),
                                         stageRead<uint32_t>(gpu, *sequence, frame.aligned),
-                                        stageRead<uint32_t>(gpu, *sequence, frame.next)};
+                                        stageRead<uint32_t>(gpu, *sequence, frame.guardNext ? frame.guardNext : frame.next)};
     sequence->eval();
     return staging;
+}
+
+// Terminal pass. Reuse the now-dead stencil, lane support and warp storage;
+// no full-resolution readbacks or additional images are needed for selection.
+void MergeQueue::finishPhased(float sensorS, float sensorO, CaptureTimings* wall, CaptureTimings* device) {
+    wait();
+    if (wall) wall->mark("mergeTailWait");
+    if (!guardSupport || !frames) throw std::logic_error("Missing Phased estimates");
+    const auto i = frames % accumulator.size();
+    const auto w = support->getX(), h = support->getY();
+    auto sequence = gpu.sequence();
+    GpuTimings stamps(gpu, *sequence, device);
+    stamps.begin("phasedDetail");
+    betweenDispatches(*sequence, {guarded[i], accumulator[i], guardSupport, guardSquares,
+                                  support, squaredSupport, rapid.stencil, aligned});
+    TensorPass detailPass, horizontalPass, selectPass;
+    using Detail = shaders::phased_detail;
+    auto detail = detailPass.useProgram(gpu, *sequence, assets::phased_detail, w, h);
+    detail.setVar(Detail::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
+    detail.setVar(Detail::cfaShift, {geometry.shiftX, geometry.shiftY});
+    detail.setVar(Detail::noiseS, sensorS);
+    detail.setVar(Detail::noiseO, sensorO);
+    detail.bindInputs(Detail::Stable(guarded[i]), Detail::StableMass(guardSupport),
+                      Detail::StableSquares(guardSquares), Detail::Mass(support), Detail::Squares(squaredSupport))
+          .writeTo(Detail::Detail(rapid.stencil));
+    betweenDispatches(*sequence, {rapid.stencil, support, guardSupport});
+    stamps.begin("phasedHorizontal");
+    using Horizontal = shaders::phased_horizontal;
+    auto horizontal = horizontalPass.useProgram(gpu, *sequence, assets::phased_horizontal, w, h);
+    horizontal.setVar(Horizontal::extent, {int(w), int(h)});
+    horizontal.bindInputs(Horizontal::InputStats(rapid.stencil)).writeTo(Horizontal::Output(support));
+    betweenDispatches(*sequence, {support});
+    stamps.begin("phasedSelect");
+    using Select = shaders::phased_select;
+    auto select = selectPass.useProgram(gpu, *sequence, assets::phased_select, w, h);
+    select.setVar(Select::extent, {int(w), int(h)});
+    select.bindInputs(Select::InputStats(support), Select::LocalStats(rapid.stencil),
+                      Select::Stable(guarded[i]), Select::Direct(accumulator[i]), Select::Effective(guardSupport))
+          .writeTo(Select::Output(aligned));
+    stamps.endBatch();
+    sequence->eval();
+    stamps.collect();
+    accumulator[i] = aligned;
 }
 
 std::vector<float> MergeQueue::effectiveCounts() {
     wait();
     if (!frames || !trackSupport) throw std::logic_error("Missing robust support planes");
     auto sequence = gpu.sequence();
+    if (guardSupport) {
+        auto result = stageRead<float>(gpu, *sequence, guardSupport);
+        sequence->eval();
+        return std::vector<float>(result->data(), result->data() + result->size());
+    }
+    if (rapid.reference) {
+        using Reduce = shaders::rapid_support;
+        const auto w = support->getX(), h = support->getY();
+        auto counts = gpu.postImage(w, h, 1, Type::eFloat);
+        betweenDispatches(*sequence, {support, squaredSupport});
+        sequence->record<kp::OpMemoryBarrier>(Objects{counts}, Access{}, shaderAccess,
+                                               Stage::eTopOfPipe, Stage::eComputeShader);
+        TensorPass pass;
+        auto reduce = pass.useProgram(gpu, *sequence, assets::rapid_support, w, h);
+        reduce.setVar(Reduce::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
+        reduce.setVar(Reduce::cfaShift, {geometry.shiftX, geometry.shiftY});
+        reduce.bindInputs(Reduce::Mass(support), Reduce::Squares(squaredSupport)).writeTo(Reduce::Effective(counts));
+        auto result = stageRead<float>(gpu, *sequence, counts);
+        sequence->eval();
+        return std::vector<float>(result->data(), result->data() + result->size());
+    }
     const auto mass = stageRead<float>(gpu, *sequence, support);
     const auto squares = stageRead<float>(gpu, *sequence, squaredSupport);
     sequence->eval();

@@ -6,12 +6,15 @@
 #include "packedRaw.hpp"
 #include "Alignment.hpp"
 #include "BurstPipeline.hpp"
+#include "HotPixelMap.hpp"
 #include "Tunables.hpp"
 #include "framework/kompute/ComputeContext.hpp"
 #include "KernelMap.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -27,7 +30,14 @@ void require(bool pass, const char* message) {
 }
 
 void testTunables() {
-    std::istringstream file("cfaResidualRobustness=false\n"
+    require(Esd4dTunables{}.mergeType == MergeType::phased, "Unexpected default merge type");
+    std::istringstream phased("mergeType=phased\n");
+    require(loadTunables(phased).mergeType == MergeType::phased, "Phased is missing from merge settings");
+    std::istringstream oldRapid("mergeType=tangent\n"), oldPhased("mergeType=hybrid\n");
+    require(loadTunables(oldRapid).mergeType == MergeType::rapid &&
+            loadTunables(oldPhased).mergeType == MergeType::phased, "Legacy merge settings changed modes");
+    std::istringstream file("mergeType=rapid\n"
+                            "cfaResidualRobustness=false\n"
                             "halideMergeSampling=nearest\n"
                             "noiseMpy=1.25\n"
                             "MAX_REASONABLE_HOTPIXELS=1600\n");
@@ -37,7 +47,8 @@ void testTunables() {
         packed.push_back(static_cast<double>(value));
     });
     auto decoded = unpackTunables(packed.data(), packed.size());
-    require(!decoded.cfaResidualRobustness && decoded.halideMergeSampling == HalideMergeSampling::nearest &&
+    require(decoded.mergeType == MergeType::rapid && !decoded.cfaResidualRobustness &&
+            decoded.halideMergeSampling == HalideMergeSampling::nearest &&
             decoded.noiseMpy == 1.25f && decoded.MAX_REASONABLE_HOTPIXELS == 1600 && decoded.enableAdaptiveNoise,
             "Tunable values changed in transit");
 
@@ -71,6 +82,7 @@ void testBayer() {
             }
         BurstOptions opts;
         opts.sensor = sensor;
+        opts.tunables.mergeType = MergeType::current; // This test checks KernelNet output.
         opts.tunables.alignerSelect = AlignerSelect::off;
         opts.tunables.enableAdaptiveNoise = false;
         auto output = processBurst(opts, {ref});
@@ -195,6 +207,235 @@ void testMergeReplay() {
             std::all_of(support->effective.begin(), support->effective.end(),
                         [&](float n) { return std::abs(n - float(frames.size())) < 1e-4f; }),
             "Equal-weight burst changed denoiser effective sample counts");
+}
+
+void testRapidReconstruction() {
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
+    // Both dimensions end in partial workgroups, even with CFA padding.
+    constexpr int width = 98, height = 82;
+    BurstOptions opt;
+    opt.sensor = {width, height, 0, {}, 1023};
+    opt.sensorNoise = {0, .01}; // Small test differences stay inside the rejection dead band.
+    opt.tunables.mergeType = MergeType::rapid;
+    opt.tunables.alignerSelect = AlignerSelect::off;
+    opt.tunables.enableAdaptiveNoise = opt.tunables.enableHotPixelCorrection = false;
+    opt.tunables.exportDenoiseSupport = true;
+    Warp motion;
+    opt.motion = [&](size_t, const BurstFrame&, const BurstFrame&) { return motion; };
+    BurstFrame base;
+    base.format = SampleFormat::NormalizedF16;
+    base.pixels.assign(width * height, f32ToF16(.25f));
+    auto pattern = base;
+    for (int i = 0; i < width * height; ++i)
+        pattern.pixels[i] = f32ToF16((i % width < 48 ? .15f : .55f) + .003f * (i % 7));
+
+    for (int cfa = 0; cfa < 4; ++cfa) {
+        opt.sensor.cfa = cfa;
+        const auto g = geometryFor(opt.sensor);
+        const int cols = g.rawHalfWidth + g.shiftX, rows = g.rawHalfHeight + g.shiftY;
+        motion = Warp{};
+        const auto same = processBurst(opt, {pattern, pattern, pattern, pattern}, context);
+        require(same.kernelMap.empty() && same.normalizedBayer == pattern.pixels,
+                "Rapid ran KernelNet or spatially filtered static RAW");
+        const auto& support = same.denoiseSupport;
+        require(support && support->frames == 4 && support->width == cols && support->height == rows &&
+                support->effective.size() == size_t(cols * rows) &&
+                std::all_of(support->effective.begin(), support->effective.end(),
+                            [](float n) { return std::abs(n - 4.f) < 1e-4f; }),
+                "Rapid lost equal-frame support or counted padded CFA lanes");
+
+        const int red = (40 - g.shiftY) * width + 48 - g.shiftX;
+        auto alt = base;
+        alt.pixels[red] = f32ToF16(.265625f);
+        alt.pixels[red + 2] = f32ToF16(.296875f);
+        // Half a RAW pixel is 1/4 of the red lattice spacing. The far tap
+        // is tapered by smoothstep(0, .35, .25); neither tap is normalized
+        // until its mass has been added to the reference's unit weight.
+        const auto weight = [](float d) { return std::exp(-d * d / (2 * .52f * .52f)); };
+        const float t = .25f / .35f;
+        const float nearWeight = weight(.25f), farWeight = weight(.75f) * t * t * (3 - 2 * t);
+        const float expected = .25f + (.015625f * nearWeight + .046875f * farWeight) / (1 + nearWeight + farWeight);
+        unsigned inspections = 0;
+        opt.inspectMerge = [&](size_t index, float, float, float, const uint32_t* before,
+                               const uint32_t* aligned, const uint32_t* after) {
+            const size_t words = size_t(cols) * rows * 2;
+            require(index == 1 && unpackBayer(g, before, words) == base.pixels,
+                    "Rapid inspection lost the reference");
+            require(unpackBayer(g, aligned, words)[red] == f32ToF16(.75f * .265625f + .25f * .296875f),
+                    "Rapid inspection did not expose the bilinear rejection proxy");
+            require(std::abs(halfValue(unpackBayer(g, after, words)[red]) - expected) < .0003f,
+                    "Rapid inspection did not expose the reconstructed output");
+            ++inspections;
+        };
+        for (auto model : {MotionModel::tiles, MotionModel::flowNet, MotionModel::gyro}) {
+            motion = Warp{};
+            motion.motionModel = model;
+            if (model == MotionModel::gyro) motion.homography[6] = .5f;
+            else motion.field[model == MotionModel::tiles ? 2 : 0] = .25f;
+            const auto out = processBurst(opt, {base, alt}, context);
+            require(std::abs(halfValue(out.normalizedBayer[red]) - expected) < .0003f,
+                    "Fractional rapid reconstruction lost RAW sample mass");
+            require(out.normalizedBayer[red + 1] == base.pixels[red + 1] &&
+                    out.normalizedBayer[red + width + 1] == base.pixels[red + width + 1],
+                    "Rapid reconstruction mixed CFA colors");
+        }
+        require(inspections == 3, "Missing rapid inspection");
+        opt.inspectMerge = {};
+
+        // One diagonal RAW step swaps the two greens, with unit weight.
+        motion = Warp{};
+        motion.field[2] = motion.field[3] = .5f;
+        alt = base;
+        alt.pixels[red + width + 2] = f32ToF16(.28125f);
+        require(processBurst(opt, {base, alt}, context).normalizedBayer[red + 1] == f32ToF16(.265625f),
+                "Rapid reconstruction lost green quincunx phase");
+
+        // Shift by one packed pixel. In a horizontally shifted CFA the
+        // penultimate quad now has two sites with support 2 and two with 1.
+        motion = Warp{};
+        motion.field[0] = 1.f / g.rawHalfWidth;
+        std::fill(alt.pixels.begin(), alt.pixels.end(), f32ToF16(.28125f));
+        const auto edge = processBurst(opt, {base, alt}, context);
+        const int last = 20 * cols + cols - 1;
+        require(edge.denoiseSupport && edge.denoiseSupport->effective[last] == 1.f &&
+                std::abs(edge.denoiseSupport->effective[last - 1] - (g.shiftX ? 4.f / 3.f : 2.f)) < 1e-4f,
+                "Rapid did not reduce valid per-site support harmonically");
+        for (int x = width - 4; x < width; ++x)
+            require(edge.normalizedBayer[40 * width + x] == f32ToF16(x < width - 2 ? .265625f : .25f),
+                    "Rapid used off-sensor samples or dropped valid edge samples");
+    }
+}
+
+void testPhased() {
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
+    constexpr int width = 98, height = 82;
+    BurstOptions opt;
+    opt.sensor = {width, height, 0, {}, 1023};
+    opt.sensorNoise = {0, .0001};
+    opt.tunables.mergeType = MergeType::phased;
+    opt.tunables.alignerSelect = AlignerSelect::off;
+    opt.tunables.enableAdaptiveNoise = opt.tunables.enableHotPixelCorrection = false;
+    opt.tunables.exportDenoiseSupport = true;
+    BurstFrame base;
+    base.format = SampleFormat::NormalizedF16;
+    base.pixels.assign(width * height, f32ToF16(.25f));
+    for (int cfa = 0; cfa < 4; ++cfa) {
+        opt.sensor.cfa = cfa;
+        const auto same = processBurst(opt, {base, base, base}, context);
+        // Cosine tile weights can sum just below one before the FP16 warp store.
+        require(same.kernelMap.empty() && same.normalizedBayer.size() == base.pixels.size() &&
+                std::all_of(same.normalizedBayer.begin(), same.normalizedBayer.end(),
+                            [](uint16_t x) { return std::abs(halfValue(x) - .25f) <= .0001220703125f; }) &&
+                same.denoiseSupport &&
+                std::all_of(same.denoiseSupport->effective.begin(), same.denoiseSupport->effective.end(),
+                            [](float n) { return std::abs(n - 3.f) < 1e-4f; }),
+                "Phased lost identity or counted padding");
+    }
+    const auto single = processBurst(opt, {base}, context);
+    require(single.normalizedBayer == base.pixels && !single.denoiseSupport, "Phased changed a single frame");
+
+    // Alternating bright/dark quads on the left, uniform field on the right.
+    // Independent sensor noise makes the two estimates distinguishable.
+    std::mt19937 rng(27);
+    std::normal_distribution<float> noise(0, .01f);
+    std::vector<BurstFrame> frames(10, base);
+    for (auto& frame : frames)
+        for (int i = 0; i < width * height; ++i) {
+            const int x = i % width;
+            frame.pixels[i] = f32ToF16((x < 48 && (x & 2) ? .55f : .25f) + noise(rng));
+        }
+    const auto g = geometryFor(opt.sensor);
+    std::vector<uint16_t> stable;
+    opt.inspectMerge = [&](size_t, float, float, float, const uint32_t*, const uint32_t*, const uint32_t* after) {
+        stable = unpackBayer(g, after, width * height / 2);
+    };
+    const auto phased = processBurst(opt, frames, context);
+    require(!stable.empty() && phased.denoiseSupport, "Missing Phased inspection or support");
+    opt.inspectMerge = {};
+    opt.tunables.exportDenoiseSupport = false;
+    const auto hidden = processBurst(opt, frames, context);
+    require(!hidden.denoiseSupport && hidden.normalizedBayer == phased.normalizedBayer,
+            "Phased depends on external denoiser support export");
+    opt.tunables.mergeType = MergeType::rapid;
+    const auto direct = processBurst(opt, frames, context);
+    int detail = 0, flat = 0;
+    for (int y = 16; y < height - 16; ++y)
+        for (int x = 16; x < width - 16; ++x) {
+            int i = y * width + x;
+            if (stable[i] == direct.normalizedBayer[i]) continue;
+            if (x < 32 && phased.normalizedBayer[i] == direct.normalizedBayer[i]) ++detail;
+            if (x > 64 && phased.normalizedBayer[i] == stable[i]) ++flat;
+        }
+    require(detail > 100 && flat > 100, "Phased did not select detail and stable regions independently");
+    opt.tunables.mergeType = MergeType::phased;
+    opt.tunables.exportDenoiseSupport = true;
+    frames.back().layerMultiplier = 2;
+    require(!processBurst(opt, frames, context).denoiseSupport, "Phased exported mixed-exposure counts");
+}
+
+void testRapidRejection() {
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
+    BurstOptions opt;
+    opt.sensor = {96, 80, 3, {}, 1023};
+    opt.sensorNoise = {0, .0001};
+    opt.tunables.mergeType = MergeType::rapid;
+    opt.tunables.alignerSelect = AlignerSelect::off;
+    opt.tunables.enableAdaptiveNoise = opt.tunables.enableHotPixelCorrection = false;
+    opt.tunables.exportDenoiseSupport = true;
+    BurstFrame base;
+    base.format = SampleFormat::NormalizedF16;
+    for (int i = 0; i < 96 * 80; ++i)
+        base.pixels.push_back(f32ToF16((i % 96 < 48 ? .15f : .55f) + .003f * (i % 7)));
+    std::mt19937 rng(218);
+    std::normal_distribution<float> noise(0, .01f);
+    std::vector<BurstFrame> frames(8, base);
+    for (auto& frame : frames)
+        for (auto& sample : frame.pixels) sample = f32ToF16(halfValue(sample) + noise(rng));
+    // Move the vertical edge by eight sites without motion compensation.
+    for (size_t i = 1; i < frames.size(); ++i)
+        for (int y = 0; y < 80; ++y)
+            for (int x = 40; x < 48; ++x) frames[i].pixels[y * 96 + x] = f32ToF16(.55f + noise(rng));
+    const auto merged = processBurst(opt, frames, context);
+    double before = 0, after = 0;
+    for (int y = 8; y < 72; ++y)
+        for (int x = 8; x < 48; ++x) {
+            const int i = y * 96 + x;
+            const float ref = halfValue(frames[0].pixels[i]), out = halfValue(merged.normalizedBayer[i]);
+            if (x < 32) {
+                before += std::pow(ref - halfValue(base.pixels[i]), 2);
+                after += std::pow(out - halfValue(base.pixels[i]), 2);
+            }
+            if (x >= 40) require(std::abs(out - ref) < .002f, "Rapid admitted displaced edge");
+        }
+    require(after < .35 * before, "Rapid rejected static sensor noise");
+
+    // A frozen guide must keep rejecting the bias after both ping-pong
+    // accumulators have been overwritten. Allow for FP16 accumulation error.
+    opt.sensor.cfa = 0;
+    std::fill(base.pixels.begin(), base.pixels.end(), f32ToF16(.25f));
+    auto shifted = base;
+    std::fill(shifted.pixels.begin(), shifted.pixels.end(), f32ToF16(.265625f));
+    const auto biased = processBurst(opt, {base, shifted, shifted, shifted, shifted, shifted, shifted}, context);
+    const int red = 40 * 96 + 48, blue = red + 97;
+    require(std::abs(halfValue(biased.normalizedBayer[red]) - .259807f) < .001f,
+            "Rapid cache followed the running accumulator");
+    auto isolated = base;
+    isolated.pixels[red] = f32ToF16(.75f);
+    isolated.pixels[blue] = f32ToF16(.26f);
+    const auto split = processBurst(opt, {base, isolated}, context);
+    require(halfValue(split.normalizedBayer[red]) < .251f && halfValue(split.normalizedBayer[blue]) < .251f,
+            "Rapid did not share the worst-channel motion decision");
+    opt.sensorNoise.o = .01;
+    opt.tunables.exportDenoiseSupport = false;
+    const auto permissive = processBurst(opt, {base, shifted, shifted, shifted, shifted, shifted, shifted}, context);
+    require(!permissive.denoiseSupport && halfValue(permissive.normalizedBayer[red]) > .262f,
+            "Rapid ignored sensor variance or disabled support export");
+    opt.tunables.exportDenoiseSupport = true;
+    shifted.layerMultiplier = 2;
+    std::fill(shifted.pixels.begin(), shifted.pixels.end(), f32ToF16(.96f));
+    const auto hdr = processBurst(opt, {base, shifted}, context);
+    require(!hdr.denoiseSupport && hdr.normalizedBayer == base.pixels,
+            "Rapid accepted a clipped short exposure or exported mixed-exposure support");
 }
 
 void testHalfPacking() {
@@ -341,23 +582,205 @@ void testHotPixels() {
     require(uncorrected.hotPixelSites.empty() && uncorrected.normalizedBayer[500] > output.normalizedBayer[500],
             "Disabling the hot-pixel node still repaired the persistent site");
 
-    // The proposal cap applies to GPU quads, before the transient site is rejected.
+    // Even when there is room to check only one candidate, prioritize a
+    // stronger peak over a weak, earlier site. Never discard the whole scan.
     opt.tunables.enableHotPixelCorrection = true;
+    opt.tunables.enableAdaptiveNoise = false;
     opt.tunables.MAX_HOT_PIXELS = 1;
+    HotPixelStats stats;
+    opt.hotPixelStats = &stats;
+    frames[0].pixels[700] = 1024;
+    frames[0].pixels[300] = 1100;
     auto overflow = processBurst(opt, frames);
-    require(overflow.hotPixelSites.empty() && overflow.normalizedBayer == uncorrected.normalizedBayer,
-            "A truncated proposal list partially repaired the burst");
+    require(stats.candidates == 2 && stats.verifiedCandidates == 1 && !stats.rejectedOverfull &&
+            overflow.hotPixelSites == output.hotPixelSites && overflow.normalizedBayer[500] == 0x3400,
+            "Candidate budget discarded the strong defect or skipped the whole scan");
 
-    // A second persistent site exceeds the confirmation cap. No frame may be partially repaired.
+    // Two equally strong defects still produce one deterministic correction
+    // under a one-site CPU budget, regardless of GPU workgroup order.
     for (auto& frame : frames) frame.pixels[1000] = 3900;
-    opt.tunables.enableHotPixelCorrection = false;
-    auto twoDefects = processBurst(opt, frames);
+    auto limited = processBurst(opt, frames);
+    require(stats.candidates == 3 && stats.verifiedCandidates == 1 &&
+            limited.hotPixelSites == std::vector<size_t>{500}, "Strong tier budget was not deterministic");
+
+    // Exactly full: the compact list must include its last entry. With one
+    // fewer slot, the bitmap must recover both strong sites in sensor order.
+    opt.tunables.MAX_HOT_PIXELS = 3;
+    auto full = processBurst(opt, frames);
+    require(stats.candidates == 3 && stats.verifiedCandidates == 3 &&
+            full.hotPixelSites == std::vector<size_t>{500, 1000}, "Full compact list lost or reordered a defect");
+    opt.tunables.MAX_HOT_PIXELS = 2;
+    auto dense = processBurst(opt, frames);
+    require(stats.candidates == 3 && stats.verifiedCandidates == 2 && dense.hotPixelSites == full.hotPixelSites &&
+            dense.normalizedBayer == full.normalizedBayer, "Bitmap fallback changed the corrected image");
+}
+
+void testShadowHotPixels() {
+    BurstOptions opt;
+    constexpr int w = 96, h = 64;
+    opt.sensor = {w, h, 1, {64, 64, 64, 64}, 1023};
+    opt.sensorNoise = {.00148, .0000077};
+    opt.tunables.enableAdaptiveNoise = false;
+    opt.tunables.alignerSelect = AlignerSelect::off;
     opt.tunables.enableHotPixelCorrection = true;
-    opt.tunables.MAX_HOT_PIXELS = 32;
+    HotPixelStats stats;
+    opt.hotPixelStats = &stats;
+    constexpr size_t persistent = 12 * w + 25, blink = 36 * w + 19;
+    std::vector<BurstFrame> frames(15);
+    for (int i = 0; i < 15; ++i) {
+        auto& pixels = frames[i].pixels;
+        pixels.assign(w * h, 64);
+        pixels[persistent] = 93;
+        // Paired intermittent defects: neither appears in the reference.
+        if (i % 2) pixels[blink] = pixels[blink + 2] = 116;
+        if (i == 0 || i == 7) pixels[blink + 16] = 1023; // Two flashes are not evidence.
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) pixels[blink + 36 + y * w + x] = 85;
+        pixels[blink + 36] = 103;
+    }
+    const auto result = processBurst(opt, frames);
+    require(stats.candidates >= 5 && result.hotPixelSites == std::vector<size_t>{persistent, blink, blink + 2},
+            "Shadow scan missed a blinking pair or accepted flashes or a light source");
+    require(result.normalizedBayer[persistent] == 0, "Shadow repair did not restore black");
+}
+
+void testAdaptiveHotPixels() {
+    BurstOptions opt;
+    opt.sensor = {192, 64, 2, {63, 61, 65, 62}, 1023};
+    opt.sensorNoise = {.001, .00001};
+    opt.tunables.enableAdaptiveNoise = false;
+    opt.tunables.mergeType = MergeType::phased;
+    opt.tunables.alignerSelect = AlignerSelect::halide;
+    opt.tunables.enableHotPixelCorrection = true;
+    HotPixelStats stats;
+    opt.hotPixelStats = &stats;
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("photon-hot-" + std::to_string(std::random_device{}()));
+    require(fs::create_directory(root), "Could not create isolated map directory");
+    opt.hotPixelDirectory = root / "2-192x64";
+    require(countSavedHotPixels(root) == 0, "Empty hot-pixel store counted sites");
+    constexpr size_t site = 20 * 192 + 27;
+    BurstFrame raw;
+    raw.exposureNs = 70000000;
+    raw.iso = 3200;
+    raw.pixels.assign(192 * 64, 80);
+    raw.pixels[site] = 160;
+    // A persistent scene point illuminates its neighboring colors too.
+    const size_t point = site + 80;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) raw.pixels[point + 192 * y + x] = 130;
+    raw.pixels[point] = 160;
+    auto pack10 = [](BurstFrame frame) {
+        frame.packedRaw10.resize(frame.pixels.size() * 10 / 8);
+        for (size_t i = 0; i < frame.pixels.size(); ++i) {
+            unsigned bits = frame.pixels[i] << (2 * (i % 4));
+            frame.packedRaw10[i * 10 / 8] |= uint8_t(bits);
+            frame.packedRaw10[i * 10 / 8 + 1] |= uint8_t(bits >> 8);
+        }
+        frame.pixels.clear();
+        return frame;
+    };
+    photon::CaptureTimings worker;
+    opt.alignmentWorkerTimings = &worker;
+    auto live = processBurst(opt, std::vector<BurstFrame>(5, pack10(raw)));
+    require(worker.summary().find("hotPixelWait=") == std::string::npos, "Started provisional alignment without a map");
+    require(live.hotPixelSites == std::vector<size_t>{site} && stats.correctedPerFrame == std::vector<int>(5, 1),
+            "Streamed correction missed the hot pixel or learned a scene point");
+    auto map = loadHotPixels(opt, raw);
+    require(map.size() == 1 && map[0].x == 27 && map[0].y == 20 && map[0].iso == 3200 &&
+            map[0].exposureNs == raw.exposureNs && map[0].confidence >= .6f, "Bad persisted hot-pixel entry");
+    const auto file = std::filesystem::directory_iterator(opt.hotPixelDirectory)->path();
+    std::filesystem::last_write_time(file, std::filesystem::last_write_time(file) - std::chrono::hours(1));
+    const auto stamp = std::filesystem::last_write_time(file);
+    processBurst(opt, std::vector<BurstFrame>(5, raw));
+    require(std::filesystem::last_write_time(file) == stamp, "Identical evidence rewrote a fully confident map");
+    opt.tunables.enableHotPixelDetection = false;
+    worker = {};
+    auto saved = processBurst(opt, std::vector<BurstFrame>(5, raw));
+    require(worker.summary().find("hotPixelWait=") == std::string::npos, "Map-only mode waited for detection");
+    require(!stats.candidates && saved.normalizedBayer == live.normalizedBayer,
+            "Map-only merge rescanned or disagreed with streamed correction");
+    auto early = raw;
+    early.exposureNs /= 2;
+    early.pixels[site] = 82; // below the proposal floor
+    auto shortFrame = early;
+    --shortFrame.exposureNs;
+    auto clean = early;
+    clean.pixels[site] = 80;
+    auto predictive = processBurst(opt, {early});
+    opt.tunables.enableHotPixelCorrection = false;
+    require(predictive.hotPixelSites == live.hotPixelSites &&
+            predictive.normalizedBayer == processBurst(opt, {clean}).normalizedBayer,
+            "Single-frame prediction failed at one stop below learned exposure");
+    opt.tunables.enableHotPixelCorrection = true;
+    processBurst(opt, {shortFrame, early, raw});
+    require(stats.correctedPerFrame == std::vector<int>({0, 1, 1}), "Map ignored per-frame exposure");
+    early.cropOrigin[0] = 2;
+    require(processBurst(opt, {early}).hotPixelSites.empty(), "History leaked to a different crop");
+    opt.tunables.enableHotPixelDetection = true;
+    opt.tunables.updateHotPixelMap = false;
+    auto extra = raw;
+    extra.pixels[site + 20] = 160;
+    const auto packedExtra = pack10(extra);
+    auto handoff = processBurst(opt, {packedExtra, packedExtra, extra, packedExtra, extra});
+    require((worker.summary().find("hotPixelWait=") != std::string::npos) == usesHalideAlignment(opt, 5),
+            "Warm-map detection did not overlap Halide alignment");
+    require(handoff.hotPixelSites == std::vector<size_t>{site, site + 20} &&
+            stats.correctedPerFrame == std::vector<int>(5, 2) && handoff.normalizedBayer == live.normalizedBayer &&
+            loadHotPixels(opt, raw).size() == 1, "New defect missed a frame or changed frozen history");
+    opt.alignmentWorkerTimings = nullptr;
+    opt.tunables.updateHotPixelMap = true;
     opt.tunables.MAX_REASONABLE_HOTPIXELS = 1;
-    auto overLimit = processBurst(opt, frames);
-    require(overLimit.hotPixelSites.empty() && overLimit.normalizedBayer == twoDefects.normalizedBayer,
-            "Exceeding the confirmed-site limit partially repaired the burst");
+    require(processBurst(opt, {extra, extra, extra}).hotPixelSites.size() == 2 && !stats.rejectedOverfull &&
+            loadHotPixels(opt, raw).size() == 1, "Saved map limit vetoed live correction or overflowed storage");
+    raw.pixels[site] = 62;
+    processBurst(opt, {raw, raw, raw});
+    auto faded = loadHotPixels(opt, raw);
+    require(faded.size() == 1 && faded[0].confidence < map[0].confidence, "Confidence did not decay on dark evidence");
+    raw.pixels[site] = 160;
+    raw.exposureNs /= 2;
+    processBurst(opt, {raw, raw, raw});
+    auto reinforced = loadHotPixels(opt, raw);
+    require(reinforced.size() == 1 && reinforced[0].exposureNs == raw.exposureNs &&
+            reinforced[0].confidence > faded[0].confidence, "Reconfirmation did not learn a shorter shutter");
+    // A provisional site can fall below the confidence floor during detection.
+    // Release the worker even when there are no final repairs to publish.
+    reinforced.front().confidence = .6f;
+    saveHotPixels(opt, raw, reinforced);
+    auto dark = raw;
+    dark.pixels[site] = 62;
+    const auto packedDark = pack10(dark);
+    auto expired = processBurst(opt, {packedDark, packedDark, packedDark});
+    require(expired.hotPixelSites.empty() && stats.correctedPerFrame == std::vector<int>(3, 0),
+            "Empty live plan retained a provisional correction");
+    std::ofstream(file, std::ios::binary | std::ios::app).put('!');
+    require(processBurst(opt, {raw}).hotPixelSites.empty(), "Damaged map was used");
+    require(countSavedHotPixels(root) == 0, "Count included a truncated or oversized map");
+
+    // Distinct camera, stream, crop and binning profiles count separately.
+    opt.hotPixelDirectory = root / "3-192x64";
+    saveHotPixels(opt, raw, map);
+    auto second = map.front();
+    second.x += 20;
+    saveHotPixels(opt, early, {map.front(), second});
+    const auto renamed = opt.hotPixelDirectory / "v1-192x64-2-4-0.bin";
+    fs::copy_file(opt.hotPixelDirectory / file.filename(), renamed); // wrong checksum for this crop
+    const auto tmp = renamed.string() + ".tmp";
+    std::ofstream(tmp).put('!');
+    const auto unrelated = opt.hotPixelDirectory / "other.bin";
+    std::ofstream(unrelated).put('!');
+    opt.hotPixelDirectory = root / "2-384x128";
+    raw.binned = true;
+    saveHotPixels(opt, raw, map);
+    early.binned = true;
+    saveHotPixels(opt, early, {map.front(), map.front()}); // good checksum, duplicate site
+    require(countSavedHotPixels(root) == 4, "Profile count missed valid sites or counted corrupt maps");
+    resetHotPixelMaps(root);
+    require(countSavedHotPixels(root) == 0 && !fs::exists(file) && !fs::exists(renamed) && !fs::exists(tmp) &&
+            fs::is_empty(opt.hotPixelDirectory) && fs::exists(unrelated), "Reset missed maps or deleted unrelated data");
+    fs::remove_all(root);
+    resetHotPixelMaps(root);
+    require(countSavedHotPixels(root) == 0 && !fs::exists(root), "Missing map store should stay empty");
 }
 
 std::pair<BurstFrame, BurstFrame> translatedPair(Sensor sensor) {
@@ -550,10 +973,15 @@ int main() try {
     testBayer();
     testPackedBurst();
     testMergeReplay();
+    testRapidReconstruction();
+    testRapidRejection();
+    testPhased();
     testHalfPacking();
     testStagingAndLuma();
     testPackedRaw();
     testHotPixels();
+    testShadowHotPixels();
+    testAdaptiveHotPixels();
     testAlignment();
     testNoiseCalibration();
     testWarp();

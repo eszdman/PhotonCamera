@@ -7,7 +7,10 @@
 
 namespace photon::esd4d {
 
-enum class CombineMode { robust, scheduled, coverage };
+enum class CombineMode { robust, scheduled, coverage, rapid, phased };
+inline bool supportsCounts(CombineMode mode) {
+    return mode == CombineMode::robust || mode == CombineMode::rapid || mode == CombineMode::phased;
+}
 inline CombineMode combineMode(bool robust, bool coverage) {
     if (coverage) return CombineMode::coverage;
     return robust ? CombineMode::robust : CombineMode::scheduled;
@@ -20,7 +23,8 @@ using PackedStaging = std::shared_ptr<kp::TensorT<std::uint32_t>>;
 class MergeQueue {
   public:
     MergeQueue(gpu::ComputeContext&, Geometry, const PackedQuads& reference, const PackedQuads& kernelMap,
-               CombineMode, bool trackDenoiseSupport = false);
+               CombineMode, bool trackDenoiseSupport = false, float sensorS = 0, float sensorO = 0,
+               bool inspectProxy = false, CaptureTimings* wall = nullptr, CaptureTimings* device = nullptr);
     ~MergeQueue();
     MergeQueue(const MergeQueue&) = delete;
     MergeQueue& operator=(const MergeQueue&) = delete;
@@ -28,6 +32,7 @@ class MergeQueue {
     void packBayer(const Sensor&, const std::vector<std::uint16_t>&, SampleFormat, float referenceExposure,
                    CaptureTimings*);
     void stagePacked(const PackedQuads&);
+    struct RapidCache { MergeImage reference, stencil; };
     struct Recording {
         kp::Manager& gpu;
         const Geometry& geometry;
@@ -35,8 +40,11 @@ class MergeQueue {
         std::unique_ptr<GpuTimings> timestamps;
         TensorPass& warpPass;
         TensorPass& combinePass;
+        TensorPass& guardPass;
         MergeImage source, previous, next, aligned, kernelMap, motion, support;
         MergeImage alignedCoverage, laneSupport, squaredSupport;
+        MergeImage guardPrevious, guardNext, guardSupport, guardSquares;
+        const RapidCache& rapid;
         bool trackSupport;
         std::uint32_t frameIndex;
         std::uint32_t& exposureCount;
@@ -53,6 +61,7 @@ class MergeQueue {
     Recording beginFrame(const Warp*, float noiseS, float noiseO, float exposure, CaptureTimings* gpuTimings);
     void submit(Recording&);
     void wait();
+    void finishPhased(float sensorS, float sensorO, CaptureTimings* wall, CaptureTimings* device);
     std::vector<float> effectiveCounts();
     PackedStaging readAccumulator(CaptureTimings* timings = nullptr);
     std::array<PackedStaging, 3> inspect(const Recording&);
@@ -60,7 +69,7 @@ class MergeQueue {
 
   private:
     struct Slot {
-        TensorPass warpPass, combinePass;
+        TensorPass warpPass, combinePass, guardPass;
         PackedStaging upload;
         MergeImage motion;
         std::shared_ptr<kp::TensorT<float>> motionUpload;
@@ -75,6 +84,9 @@ class MergeQueue {
     bool trackSupport;
     std::array<MergeImage, 2> accumulator;
     MergeImage aligned, kernelMap, support, sourceFrame, alignedCoverage, laneSupport, squaredSupport;
+    RapidCache rapid;
+    std::array<MergeImage, 2> guarded;
+    MergeImage guardSupport, guardSquares;
     std::array<Slot, 2> slots;
     std::uint32_t frames = 0;
     // The reference already contributes one long exposure.

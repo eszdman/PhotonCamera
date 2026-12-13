@@ -3,7 +3,7 @@
 
 namespace photon::esd4d {
 
-void checkMergeLimits(const gpu::ComputeContext& context, const Geometry& g, bool cfaCoverage) {
+void checkMergeLimits(const gpu::ComputeContext& context, const Geometry& g, bool perLaneSupport) {
     if (g.rawHalfWidth <= 0 || g.rawHalfHeight <= 0 || g.kernelWidth <= 0 || g.kernelHeight <= 0 ||
         g.shiftX < 0 || g.shiftX > 1 || g.shiftY < 0 || g.shiftY > 1)
         throw std::invalid_argument("Invalid packed Bayer geometry");
@@ -15,7 +15,7 @@ void checkMergeLimits(const gpu::ComputeContext& context, const Geometry& g, boo
     // Kompute also represents byte counts for images and staging tensors in 32 bits.
     const auto dim = limits.maxImageDimension2D;
     if (width > dim || height > dim || uint32_t(g.kernelWidth) > dim || uint32_t(g.kernelHeight) > dim ||
-        width * height > INT32_MAX / (cfaCoverage ? 16u : 8u) ||
+        width * height > INT32_MAX / (perLaneSupport ? 16u : 8u) ||
         std::uint64_t(g.kernelWidth) * g.kernelHeight > INT32_MAX / 8u)
         throw std::length_error("Bayer or kernel plane exceeds Vulkan image/staging extent");
     if ((width + 7) / 8 > limits.maxComputeWorkGroupCount[0] ||

@@ -1,0 +1,97 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=16, local_size_y=8) in;
+layout(push_constant) uniform Parameters {
+    ivec2 rawHalf;
+    ivec2 cfaShift;
+    float noiseS;
+    float noiseO;
+};
+layout(rgba16f, binding=0) uniform readonly image2D Base;
+layout(rgba16f, binding=1) uniform writeonly image2D Reference;
+layout(rgba32f, binding=2) uniform writeonly image2D Stencil;
+layout(rgba32f, binding=3) uniform readonly image2D Moments;
+#include "rapid_stencil.glsl"
+
+// Tangent Detail's double-angle pooling in packed CFA coordinates. Average
+// signed evidence, not lengths: random directions cancel before steering.
+int tangentGuide(ivec2 p) {
+    vec4 local = imageLoad(Moments,p);
+    float strong = smoothstep(.65,1.75,local.z);
+    vec4 tensor = local;
+    if (strong<1.) {
+        vec4 sum = vec4(0.);
+        float mass = 0.;
+        for (int y=-2; y<=2; ++y) for (int x=-2; x<=2; ++x) {
+            ivec2 d = ivec2(3*x-y,3*y+x);
+            vec4 tap = imageLoad(Moments,clamp(p+d,cfaShift,rawHalf-1));
+            float diff = (tap.z-local.z)/(.95+.3*local.z);
+            float weight = exp2(-.11*float(x*x+y*y))/(1.+diff*diff);
+            sum += weight*tap;
+            mass += weight;
+        }
+        tensor = mix(sum/mass,local,strong);
+    }
+    float gap = length(tensor.xy), tr = tensor.z;
+    vec2 t = tensor.x>0. ? vec2(-tensor.y,gap+tensor.x) : vec2(gap-tensor.x,-tensor.y);
+    float scale = .060+.14*tr+.40*max(0.,tr-gap-.36);
+    float edge = gap*gap/(gap*gap+scale*scale);
+    float excess = max(0.,tr-gap*smoothstep(.06,.32,gap)-.278);
+    float textureEnergy = excess*excess/(excess*excess+.31*.31);
+    edge *= 1.-.45*textureEnergy*(1.-smoothstep(.56,.99,gap/max(tr,1.e-15)));
+    // The independent same-phase high pass also protects color-only texture.
+    float fine = max(0.,tensor.w-1.35);
+    textureEnergy = max(textureEnergy,fine*fine/(fine*fine+1.));
+    return encodeGuide(t,vec2(edge,textureEnergy));
+}
+
+float similarity(ivec2 q, vec4 center, float rangeK, out vec4 value) {
+    value = vec4(0);
+    if (any(lessThan(q,cfaShift)) || any(greaterThanEqual(q,rawHalf))) return 0.;
+    value = imageLoad(Base,q);
+    vec4 d = value-center;
+    vec4 var = max(.5*(value+center)*noiseS+noiseO,vec4(1.e-10));
+    return exp2(-dot(d*d/var,vec4(.25*rangeK)));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
+    vec4 center = imageLoad(Base,p);
+    if (any(lessThan(p,cfaShift)) || any(greaterThanEqual(p,rawHalf))) {
+        imageStore(Reference,p,center);
+        imageStore(Stencil,p,vec4(encodeGuide(vec2(0),vec2(0)),0,0,0));
+        return;
+    }
+    int guide = tangentGuide(p);
+    vec2 axis = decodeAxis(guide);
+    float edge = decodeConfidence(guide).x;
+    // Keep the compact ring broad in flats so a single noisy reference
+    // site cannot dominate the signed motion test. Rays need tighter range.
+    float rangeK = mix(1./8.,1./5.,edge);
+    vec2 normal = normalize(vec2(-axis.y,axis.x))*edge;
+    ivec2 first = ivec2(roundEven(axis));
+    vec4 total = center;
+    float mass = 1.;
+    ivec3 pairs = ivec3(0);
+    for (int k=0; k<pairCount; ++k) {
+        ivec2 d = offsetAt(axis,k);
+        float stepSize = float(max(1,k-2));
+        float ray = k>=4 || d==first || d==-first ? exp2(-.045*stepSize*stepSize) : 0.;
+        float crossEdge = dot(vec2(d),normal);
+        float ring = k<4 ? exp2(-.12*dot(vec2(d),vec2(d))-5.*crossEdge*crossEdge) : 0.;
+        float spatial = mix(ring,ray,edge);
+        if (spatial*15.<.5) continue;
+        vec4 pos, neg;
+        float wp = similarity(p+d,center,rangeK,pos);
+        float wn = similarity(p-d,center,rangeK,neg);
+        // Couple opposite rays without resurrecting off-sensor taps.
+        vec2 w = mix(vec2(wp,wn),vec2(min(wp,wn)),.5)*spatial;
+        ivec2 code = ivec2(roundEven(15.*w));
+        pairs[k/3] |= (code.x | (code.y<<4)) << (8*(k%3));
+        total += (float(code.x)*pos+float(code.y)*neg)/15.;
+        mass += float(code.x+code.y)/15.;
+    }
+    imageStore(Reference,p,total/mass);
+    imageStore(Stencil,p,vec4(guide,pairs));
+}

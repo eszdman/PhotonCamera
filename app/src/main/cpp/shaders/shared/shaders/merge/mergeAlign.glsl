@@ -406,17 +406,8 @@ vec2 hash22(vec2 p)
     p3 += dot(p3, p3.yzx+33.33);
     return fract((p3.xx+p3.yz)*p3.zy);
 }
-void main() {
-    ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 outSize = imageSize(outTexture);
-    if (any(greaterThanEqual(xy, outSize))) return;
-    vec4 w[4];
-    w[3] = windowxy4((TILE*xy)%TILE_AL);
-    w[2] = windowxy4((TILE*xy)%TILE_AL + ivec2(TILE_AL,0));
-    w[1] = windowxy4((TILE*xy)%TILE_AL + ivec2(0,TILE_AL));
-    w[0] = windowxy4((TILE*xy)%TILE_AL + ivec2(TILE_AL));
-    vec4 alignedSum = vec4(0.0);
-#if !GYRO_WARP && HALIDE_SAMPLING > 0 && (HALIDE_MOTION_FIELD || CFA_RESIDUAL_FUSION)
+#if defined(ESD4D_MOTION_ONLY) || (!GYRO_WARP && HALIDE_SAMPLING > 0 && (HALIDE_MOTION_FIELD || CFA_RESIDUAL_FUSION))
+vec2 tileMotion(ivec2 xy) {
     // Halide's overlapped patch spans 2*TILE_AL raw pixels. Its first
     // vector belongs at TILE_AL-0.5, not the patch origin. Interpolate the
     // motion at this Bayer quad's center, then reconstruct the CFA once.
@@ -430,8 +421,23 @@ void main() {
         ivec2 at = clamp(cell + ivec2(i%2,i/2),ivec2(0),alignmentSize-1);
         motion[i] = vec4ToAlignment(texelFetch(alignmentTexture,at+shift,0));
     }
-    vec2 displacement = mix(mix(motion[0],motion[1],fraction.x),
-                            mix(motion[2],motion[3],fraction.x),fraction.y);
+    return mix(mix(motion[0],motion[1],fraction.x),
+               mix(motion[2],motion[3],fraction.x),fraction.y);
+}
+#endif
+#ifndef ESD4D_MOTION_ONLY
+void main() {
+    ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(outTexture);
+    if (any(greaterThanEqual(xy, outSize))) return;
+    vec4 w[4];
+    w[3] = windowxy4((TILE*xy)%TILE_AL);
+    w[2] = windowxy4((TILE*xy)%TILE_AL + ivec2(TILE_AL,0));
+    w[1] = windowxy4((TILE*xy)%TILE_AL + ivec2(0,TILE_AL));
+    w[0] = windowxy4((TILE*xy)%TILE_AL + ivec2(TILE_AL));
+    vec4 alignedSum = vec4(0.0);
+#if !GYRO_WARP && HALIDE_SAMPLING > 0 && (HALIDE_MOTION_FIELD || CFA_RESIDUAL_FUSION)
+    vec2 displacement = tileMotion(xy);
 #if CFA_RESIDUAL_FUSION
     // The residual uses the estimated warp; the following combine pass
     // performs shared-quad robust rejection.
@@ -483,3 +489,4 @@ void main() {
 
     imageStore(outTexture, xy, clamp(alignedSum, vec4(0.0), vec4(1.0)));
 }
+#endif

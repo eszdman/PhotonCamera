@@ -25,7 +25,7 @@ struct Geometry {
     std::int32_t kernelWidth, kernelHeight;
 };
 
-void checkMergeLimits(const gpu::ComputeContext&, const Geometry&, bool cfaCoverage);
+void checkMergeLimits(const gpu::ComputeContext&, const Geometry&, bool perLaneSupport);
 
 enum class MotionModel { tiles, gyro, flowNet };
 

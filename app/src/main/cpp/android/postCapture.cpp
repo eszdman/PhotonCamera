@@ -208,6 +208,7 @@ static void render(
             input = static_cast<const uint16_t *>(env->GetDirectBufferAddress(raw));
             if (!input || (!p.mergedRgb && bytes != pixels * 2))
                 throw std::invalid_argument("Invalid FP16 capture buffer");
+            p.denoiseSupport = photon::kernelSupportFor(input);
         }
         if (kernels) {
             p.kernelMap.size = {shot.integer("kernelWidth"), shot.integer("kernelHeight")};
@@ -216,7 +217,6 @@ static void render(
             if (!data || p.kernelMap.size.x <= 0 || p.kernelMap.size.y <= 0 || texels > INT32_MAX / 8 ||
                 env->GetDirectBufferCapacity(kernels) != texels * 4)
                 throw std::invalid_argument("Invalid FP16 reference kernel map");
-            p.denoiseSupport = photon::kernelSupportFor(data);
             p.kernelMap.pixels.resize(texels * 2);
             std::memcpy(p.kernelMap.pixels.data(), data, texels * 8);
         }

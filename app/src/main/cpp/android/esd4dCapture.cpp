@@ -151,7 +151,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
             opt.motion = makeFlowNetMotion(opt.sensor, AAssetManager_fromJava(env, assets));
 #endif
         auto ctx = std::make_shared<photon::gpu::ComputeContext>(opt.pipelineCacheDirectory);
-        checkMergeLimits(*ctx, geometry, opt.tunables.mergeType == MergeType::cfaCoverage);
+        checkMergeLimits(*ctx, geometry, opt.tunables.mergeType != MergeType::current);
         auto cls = env->GetObjectClass(self);
         auto method = [&](const char* name, const char* signature) {
             auto id = env->GetMethodID(cls, name, signature);
@@ -211,18 +211,22 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
                 reportDefects(env, replay, result.hotPixelSites, hotPixelStats);
 #endif
             timing.mark("burstTeardown");
-            size_t bytes = result.normalizedBayer.size() * 2;
+            const size_t bytes = result.normalizedBayer.size() * 2;
             auto output = env->CallObjectMethod(self, bayer, static_cast<jint>(bytes));
             checkJava(env);
-            std::memcpy(buffer(env, output, bytes), result.normalizedBayer.data(), bytes);
+            auto* bayerAddress = buffer(env, output, bytes);
+            std::memcpy(bayerAddress, result.normalizedBayer.data(), bytes);
+            if (result.denoiseSupport) photon::attachKernelSupport(bayerAddress, std::move(result.denoiseSupport));
             timing.mark("copyBayerOutput");
-            auto map = env->CallObjectMethod(self, kernels, geometry.kernelWidth, geometry.kernelHeight,
-                                             static_cast<jdouble>(result.kernelSigma));
-            checkJava(env);
-            bytes = result.kernelMap.size() * sizeof(uint32_t);
-            auto* mapAddress = buffer(env, map, bytes);
-            std::memcpy(mapAddress, result.kernelMap.data(), bytes);
-            if (result.denoiseSupport) photon::attachKernelSupport(mapAddress, std::move(result.denoiseSupport));
+            if (!result.kernelMap.empty()) {
+                if (result.kernelMap.size() != size_t(geometry.kernelWidth) * geometry.kernelHeight * 2)
+                    throw std::runtime_error("Invalid burst kernel map size");
+                auto map = env->CallObjectMethod(self, kernels, geometry.kernelWidth, geometry.kernelHeight,
+                                                 static_cast<jdouble>(result.kernelSigma));
+                checkJava(env);
+                const size_t mapBytes = result.kernelMap.size() * sizeof(uint32_t);
+                std::memcpy(buffer(env, map, mapBytes), result.kernelMap.data(), mapBytes);
+            }
             if (opt.tunables.enableAdaptiveNoise)
                 env->CallVoidMethod(self, noise, result.appliedNoise.s, result.appliedNoise.o);
             checkJava(env);

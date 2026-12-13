@@ -46,11 +46,7 @@ uniform vec4 analogBalance;
 float luma(vec4 c) {
     return dot(c, vec4(0.25));
 }
-void main() {
-    ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 outSize = imageSize(outTexture);
-    if (any(greaterThanEqual(xy,outSize))) return;
-    vec4 bayerBase = imageLoad(baseTexture,xy);
+vec2 guidedMotion(ivec2 xy, ivec2 outSize, vec4 bayerBase) {
     // Guided upsampling of the dense flow field (high-res guide + low-res
     // nearest flow), radius 2, eps 3e-4. Local linear model q = a*I + b is fit
     // per output pixel from 5x5-window sums of the full-res guide (I, I^2) and
@@ -86,7 +82,15 @@ void main() {
     // The guided fit can return an integer translation one ULP toward zero.
     // Preserve that translation before the legacy integer lookup truncates it.
     vec2 nearest = round(flowOut);
-    flowOut = mix(flowOut, nearest, lessThan(abs(flowOut-nearest), vec2(1e-5)));
+    return mix(flowOut, nearest, lessThan(abs(flowOut-nearest), vec2(1e-5)));
+}
+#ifndef ESD4D_MOTION_ONLY
+void main() {
+    ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(outTexture);
+    if (any(greaterThanEqual(xy,outSize))) return;
+    vec4 bayerBase = imageLoad(baseTexture,xy);
+    vec2 flowOut = guidedMotion(xy, outSize, bayerBase);
 #ifdef CFA_COVERAGE
     vec4 bayerAlter = gatherCfa(xy, flowOut);
 #else
@@ -96,3 +100,4 @@ void main() {
 #endif
     imageStore(outTexture, xy, clamp(bayerAlter*vec4(exposure), vec4(0.0), vec4(1.0)));
 }
+#endif

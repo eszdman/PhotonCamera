@@ -18,6 +18,15 @@ struct TUNABLE_GROUP("ESD4D") Esd4dTunables
 #include "framework/tuning/Loader.hpp"
 #include "Esd4dBindings.inc"
 
+namespace photon::tuning {
+template<>
+constexpr std::string_view canonicalChoice<esd4d::MergeType>(std::string_view value) {
+    if (value == "tangent") return "rapid";
+    if (value == "hybrid") return "phased";
+    return value;
+}
+} // namespace photon::tuning
+
 namespace photon::esd4d {
 using Esd4dSchema = tuning::Schema<Esd4dTunables>;
 

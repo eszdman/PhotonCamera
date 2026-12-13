@@ -1,0 +1,52 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "workgroup.glsl"
+layout(push_constant) uniform Parameters { ivec2 extent; };
+layout(rgba32f,binding=0) uniform readonly image2D InputStats;
+#if VERTICAL
+layout(rgba32f,binding=1) uniform readonly image2D LocalStats;
+layout(rgba16f,binding=2) uniform readonly image2D Stable;
+layout(rgba16f,binding=3) uniform readonly image2D Direct;
+layout(r32f,binding=4) uniform writeonly image2D Effective;
+layout(rgba16f,binding=5) uniform writeonly image2D Output;
+const ivec2 axis = ivec2(0,1);
+#else
+layout(rgba32f,binding=1) uniform writeonly image2D Output;
+const ivec2 axis = ivec2(1,0);
+#endif
+
+// BORDER_REFLECT_101, including dimensions shorter than the kernel radius.
+ivec2 mirror(ivec2 p) {
+    ivec2 last = extent-1;
+    return last-abs(last-(abs(p) % max(2*last,ivec2(1))));
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,extent))) return;
+    // Normalized 13-tap Gaussian, sigma = 2.25 packed quads.
+    const float w[7] = float[7](.17794521,.16121039,.11987074,.07315546,.03664323,.01506448,.00508309);
+    vec3 stats = w[0]*imageLoad(InputStats,p).xyz;
+    for (int k=1; k<=6; ++k) {
+        ivec2 d = k*axis;
+        stats += w[k]*(imageLoad(InputStats,mirror(p-d)).xyz+imageLoad(InputStats,mirror(p+d)).xyz);
+    }
+#if VERTICAL
+    // The four-neighbor Laplacian has squared norm 20; a quad averages four sites.
+    float power = max(0.,stats.x-5.*stats.y);
+    float count = 1./stats.z;
+    float signal = sqrt(power*count);
+    float alpha = smoothstep(3.,6.,signal)*smoothstep(4.,8.,count+max(0.,signal-8.));
+    vec4 stable = imageLoad(Stable,p);
+    vec4 result = stable+(imageLoad(Direct,p)-stable)*alpha;
+    // Match the reference half conversion even on GPUs that truncate image stores.
+    imageStore(Output,p,vec4(unpackHalf2x16(packHalf2x16(result.xy)),
+                             unpackHalf2x16(packHalf2x16(result.zw))));
+    // Both estimates use the same sensor frames. Assume full correlation
+    // rather than claiming independent samples in the transition region.
+    vec2 sigma = sqrt(imageLoad(LocalStats,p).yz);
+    float noise = mix(sigma.x,sigma.y,alpha);
+    imageStore(Effective,p,vec4(1./(noise*noise)));
+#else
+    imageStore(Output,p,vec4(stats,0.));
+#endif
+}

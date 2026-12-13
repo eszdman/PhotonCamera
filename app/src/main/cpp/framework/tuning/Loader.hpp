@@ -19,6 +19,10 @@ namespace photon::tuning {
 // Generated specializations visit the annotated members of a group in wire order.
 template<class Group> struct Schema;
 
+// Enum owners can accept legacy config names without exposing them as extra choices.
+template<class Enum>
+constexpr std::string_view canonicalChoice(std::string_view value) { return value; }
+
 namespace detail {
 using Choices = std::initializer_list<std::string_view>;
 
@@ -92,7 +96,7 @@ void inject(Group& target, std::istream& input) {
             double value;
             using T = std::decay_t<decltype(field)>;
             if constexpr (std::is_enum_v<T>) {
-                auto it = std::find(choices.begin(), choices.end(), text);
+                auto it = std::find(choices.begin(), choices.end(), canonicalChoice<T>(text));
                 if (it == choices.end()) throw std::invalid_argument("Invalid choice for " + key);
                 value = it - choices.begin();
             } else if (std::is_same_v<T, bool> && (text == "true" || text == "false")) {
