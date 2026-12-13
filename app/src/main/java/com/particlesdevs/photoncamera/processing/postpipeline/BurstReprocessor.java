@@ -90,22 +90,28 @@ public final class BurstReprocessor {
 
     /** Keep the source display name when the input was staged from a content URI. */
     public static NativeFrame render(File input, File cacheDir, String displayName, File mergedDng) throws IOException {
-        return render(input, cacheDir, mergedDng, null, displayName);
+        return replay(input, cacheDir, mergedDng, null, displayName, true);
+    }
+
+    /** Write only the merged Bayer plane, without rendering or allocating an output image. */
+    public static void mergeToDng(File input, File cacheDir, String displayName, File mergedDng) throws IOException {
+        if (mergedDng == null) throw new IOException("Missing merged DNG destination");
+        replay(input, cacheDir, mergedDng, null, displayName, false);
     }
 
     /** Package-private benchmark hook: retains the caller's native stage timings. */
     static NativeFrame render(File input, File cacheDir, File mergedDng, NativePost post) throws IOException {
-        return render(input, cacheDir, mergedDng, post, input == null ? null : input.getName());
+        return replay(input, cacheDir, mergedDng, post, input == null ? null : input.getName(), true);
     }
 
-    private static NativeFrame render(File input, File cacheDir, File mergedDng, NativePost post,
-                                      String displayName) throws IOException {
+    private static NativeFrame replay(File input, File cacheDir, File mergedDng, NativePost post,
+                                      String displayName, boolean renderImage) throws IOException {
         if (input == null || !input.isFile() || cacheDir == null || !cacheDir.isDirectory())
             throw new IOException("Missing burst archive or cache directory");
         int magic;
         try (DataInputStream stream = new DataInputStream(new FileInputStream(input))) { magic = stream.readInt(); }
         if (magic != 0x43524157 && magic != 0x504b0304) throw new IOException("Not a CRAW or ZIP burst");
-        NativeFrame frame = new NativeFrame();
+        NativeFrame frame = renderImage ? new NativeFrame() : null;
         boolean success = false, reserved = false;
         try {
             if (mergedDng != null) {
@@ -122,7 +128,7 @@ public final class BurstReprocessor {
             throw new IOException("Cannot reprocess burst: " + e.getMessage(), e);
         } finally {
             if (!success) {
-                frame.close();
+                if (frame != null) frame.close();
                 if (reserved) java.nio.file.Files.deleteIfExists(mergedDng.toPath());
             }
         }

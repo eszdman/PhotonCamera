@@ -45,6 +45,17 @@ public class ReprocessedJpegNameTest {
         assertEquals("IMG.jpg", ReprocessedJpegName.publish(jpeg, directory, "IMG.dng").getFileName().toString());
     }
 
+    @Test public void mergedDngOnlyReservesANewDngWithoutAnImage() throws Exception {
+        Path directory = temporary.newFolder().toPath();
+        Path original = Files.write(directory.resolve("IMG.dng"), new byte[]{42});
+        Path merged = Files.write(temporary.newFile("merged.dng").toPath(), new byte[]{7});
+        Path result = ReprocessedJpegName.publish(merged, directory, "IMG.craw");
+        assertEquals("IMG_1.dng", result.getFileName().toString());
+        assertArrayEquals(new byte[]{42}, Files.readAllBytes(original));
+        assertArrayEquals(new byte[]{7}, Files.readAllBytes(result));
+        assertEquals(2, directory.toFile().list().length);
+    }
+
     @Test public void failedCopyDoesNotLeaveAReservedFilename() throws Exception {
         Path directory = temporary.newFolder().toPath();
         Path missing = directory.resolve("missing.jpg");

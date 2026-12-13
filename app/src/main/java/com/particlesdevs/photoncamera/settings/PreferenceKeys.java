@@ -50,6 +50,8 @@ public class PreferenceKeys {
         COMMON_KEYS.add(Key.CAMERA_MODE.mValue);
         COMMON_KEYS.add(Key.KEY_SAVE_RAW.mValue);
         COMMON_KEYS.add(Key.KEY_SAVE_HEIC.mValue);
+        COMMON_KEYS.add(Key.GALLERY_EDGE_TAPS.mValue);
+        COMMON_KEYS.add(Key.GALLERY_REPROCESS_OUTPUT.mValue);
         COMMON_KEYS.add(Key.KEY_ZOOM_LOCK.mValue);
         COMMON_KEYS.add(Key.KEY_AUTO_ZOOM_SWITCH.mValue);
         // Video settings are global: per-lens copies would resurrect another
@@ -339,6 +341,15 @@ public class PreferenceKeys {
     /** True when the Save HEIC toggle is on: HEIC is used instead of JPEG. */
     public static boolean isHeicSave() {
         return getBool(Key.KEY_SAVE_HEIC);
+    }
+
+    public static boolean galleryEdgeTapsEnabled() {
+        return preferenceKeys.settingsManager.getBoolean(SCOPE_GLOBAL, Key.GALLERY_EDGE_TAPS, true);
+    }
+
+    public static ReprocessOutput getGalleryReprocessOutput() {
+        return ReprocessOutput.parse(preferenceKeys.settingsManager.getString(SCOPE_GLOBAL,
+                Key.GALLERY_REPROCESS_OUTPUT, ReprocessOutput.IMAGE_DNG.value));
     }
 
     public static BurstSaveMode getBurstSaveMode() {
@@ -880,7 +891,9 @@ public class PreferenceKeys {
          * Per Lens File
          */
         PER_LENS_FILE_NAME(R.string._per_lens),
-        FOLDERS_LIST(R.string.pref_folders_list);
+        FOLDERS_LIST(R.string.pref_folders_list),
+        GALLERY_EDGE_TAPS(R.string.pref_gallery_edge_taps),
+        GALLERY_REPROCESS_OUTPUT(R.string.pref_gallery_reprocess_output);
         public final String mValue;
 
         Key(@StringRes int stringId) {

@@ -23,6 +23,7 @@ import com.particlesdevs.photoncamera.gallery.files.MediaFile;
 import com.particlesdevs.photoncamera.gallery.files.RawInputType;
 import com.particlesdevs.photoncamera.processing.postpipeline.BurstReprocessor;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.ReprocessOutput;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.processing.encoder.StillEncoder;
 import com.particlesdevs.photoncamera.processing.postpipeline.DngReprocessor;
@@ -104,7 +105,8 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
         int total = queue.accept(inputs);
         if (total == 0) return false;
         state.setValue(new State(true, total, 0, 0, 0, null, null, null));
-        WORKER.execute(() -> queue.run(this::process, progress -> main.post(() -> {
+        ReprocessOutput output = PreferenceKeys.getGalleryReprocessOutput();
+        WORKER.execute(() -> queue.run(input -> process(input, output), progress -> main.post(() -> {
             if (!cleared) state.setValue(new State(progress.running, progress.total,
                     progress.completed, progress.succeeded, progress.failed,
                     progress.currentName, progress.savedName, progress.failure));
@@ -112,7 +114,7 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
         return true;
     }
 
-    private String process(RawReprocessQueue.Input source) throws IOException {
+    private String process(RawReprocessQueue.Input source, ReprocessOutput output) throws IOException {
         Path staged = null;
         Path encoded = null;
         Path mergedDng = null;
@@ -138,8 +140,15 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
                 throw new IOException("RAW input is unavailable");
             }
             if (cleared) return null;
+            if (burst) {
+                // Even image-only replay reads EXIF from the staged merge. It is never published in that mode.
+                mergedDng = workDir.resolve("merged.dng");
+                if (output == ReprocessOutput.DNG) {
+                    BurstReprocessor.mergeToDng(input, workDir.toFile(), source.name, mergedDng.toFile());
+                    return cleared ? null : publish(mergedDng, source.path, source.name);
+                }
+            }
             boolean heic = PreferenceKeys.isHeicSave();
-            if (burst) mergedDng = workDir.resolve("merged.dng");
             encoded = workDir.resolve(heic ? "render.heic" : "render.jpg");
             try (NativeFrame frame = burst
                     ? BurstReprocessor.render(input, workDir.toFile(), source.name, mergedDng.toFile())
@@ -154,7 +163,9 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
                 encoded = result.file;
             }
             if (cleared) return null;
-            if (burst) return BurstPairPublisher.publish(getApplication(), mergedDng, encoded, source.path, source.name);
+            if (burst && output == ReprocessOutput.IMAGE_DNG) {
+                return BurstPairPublisher.publish(getApplication(), mergedDng, encoded, source.path, source.name);
+            }
             return publish(encoded, source.path, source.name);
         } catch (IOException | RuntimeException | OutOfMemoryError | LinkageError failure) {
             Log.e(TAG, "RAW reprocessing failed: " + source.name, failure);
@@ -198,7 +209,7 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
         String relativePath = Environment.DIRECTORY_DCIM + "/PhotonCamera/";
         String candidate = null;
         for (int suffix = 0; suffix < Integer.MAX_VALUE; suffix++) {
-            candidate = ReprocessedJpegName.candidate(name, suffix, mimeType(encoded).equals("image/heic") ? "heic" : "jpg");
+            candidate = ReprocessedJpegName.candidate(name, suffix, ReprocessedJpegName.extension(encoded));
             try (Cursor cursor = resolver.query(collection, new String[]{MediaStore.Images.Media._ID},
                     MediaStore.Images.Media.RELATIVE_PATH + "=? AND " + MediaStore.Images.Media.DISPLAY_NAME + "=?",
                     new String[]{relativePath, candidate}, null)) {
@@ -234,7 +245,11 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
     }
 
     private static String mimeType(Path encoded) {
-        return encoded.getFileName().toString().endsWith(".heic") ? "image/heic" : "image/jpeg";
+        return switch (ReprocessedJpegName.extension(encoded)) {
+            case "dng" -> "image/x-adobe-dng";
+            case "heic" -> "image/heic";
+            default -> "image/jpeg";
+        };
     }
 
     /** Scanner callbacks must not finish individual items as independent completion events. */

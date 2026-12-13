@@ -65,6 +65,7 @@ import com.particlesdevs.photoncamera.gallery.viewmodel.GalleryViewModel;
 import com.particlesdevs.photoncamera.gallery.views.CustomSSIV;
 import com.particlesdevs.photoncamera.gallery.views.ExifBackdropView;
 import com.particlesdevs.photoncamera.processing.ImagePath;
+import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.util.SystemBarsHelper;
 
 import org.apache.commons.io.FileUtils;
@@ -789,13 +790,27 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 ? R.string.exif_hide_description : R.string.exif_show_description));
     }
 
-    private void onImageViewClicked(View view) {
+    static int edgeTapTarget(int position, int count, float x, boolean rtl) {
+        int step = x < 0.2f ? -1 : x > 0.8f ? 1 : 0;
+        int target = position + (rtl ? -step : step);
+        return target >= 0 && target < count ? target : position;
+    }
+
+    private void onImageViewClicked(int position, float tapFraction) {
+        if (getView() == null || position != viewPager.getCurrentItem()) return;
         if (isCompareMode()) {
             onExifButtonClick(null);
             fragmentGalleryImageViewerBinding.setMiniExifVisible(!isExifVisible);
         } else {
+            if (viewPager.isUserInputEnabled() && PreferenceKeys.galleryEdgeTapsEnabled()) {
+                int target = edgeTapTarget(position, adapter.getItemCount(), tapFraction,
+                        viewPager.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
+                if (target != position) {
+                    viewPager.setCurrentItem(target, true);
+                    return;
+                }
+            }
             fragmentGalleryImageViewerBinding.setButtonsVisible(!fragmentGalleryImageViewerBinding.getButtonsVisible());
-            int position = viewPager.getCurrentItem();
             updateHdrToggleUi(adapter != null && adapter.isHdrAvailable(position), adapter != null && adapter.isHdrActive(position));
             fragmentGalleryImageViewerBinding.setMiniExifVisible(!isCurrentArchive() && !fragmentGalleryImageViewerBinding.getButtonsVisible());
             if (isExifVisible) {

@@ -25,6 +25,7 @@ import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.encoder.HeicSupport;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.ReprocessOutput;
 import com.particlesdevs.photoncamera.util.CrawWriter;
 
 import org.junit.Test;
@@ -44,11 +45,19 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class CrawBurstReprocessorDeviceTest {
     @Test public void galleryPublishesMergedDngAndJpegWithHeicDisabled() throws Exception {
-        checkGalleryOutputs(false);
+        checkGalleryOutputs(false, ReprocessOutput.IMAGE_DNG);
     }
 
     @Test public void galleryPublishesMergedDngAndHeicWhenEnabled() throws Exception {
-        checkGalleryOutputs(true);
+        checkGalleryOutputs(true, ReprocessOutput.IMAGE_DNG);
+    }
+
+    @Test public void galleryPublishesOnlyImageWithCaptureExif() throws Exception {
+        checkGalleryOutputs(false, ReprocessOutput.IMAGE);
+    }
+
+    @Test public void galleryPublishesOnlyMergedDng() throws Exception {
+        checkGalleryOutputs(false, ReprocessOutput.DNG);
     }
 
     private static String description(ExifInterface exif) {
@@ -120,8 +129,11 @@ public class CrawBurstReprocessorDeviceTest {
         }
     }
 
-    private void checkGalleryOutputs(boolean requestHeic) throws Exception {
+    private void checkGalleryOutputs(boolean requestHeic, ReprocessOutput output) throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var preferences = PreferenceManager.getDefaultSharedPreferences(context);
+        String outputKey = context.getString(R.string.pref_gallery_reprocess_output);
+        String oldOutput = preferences.getString(outputKey, null);
         PreferenceManager.setDefaultValues(context, R.xml.preferences, false);
         PreferenceKeys.setDefaults(context);
         File dir = Files.createTempDirectory(context.getCacheDir().toPath(), "burst-test-").toFile();
@@ -164,6 +176,9 @@ public class CrawBurstReprocessorDeviceTest {
                     input.lastModified(), input.length(), input.getAbsolutePath());
             assertArchiveDetails(context, archiveImage);
             PreferenceKeys.setHeicSave(requestHeic);
+            // Exercise the initial default before the gallery settings screen has been opened.
+            preferences.edit().putString(outputKey, output == ReprocessOutput.IMAGE_DNG ? null : output.value).apply();
+            assertEquals(output, PreferenceKeys.getGalleryReprocessOutput());
             GalleryRawReprocessor queue = new GalleryRawReprocessor((Application) context.getApplicationContext());
             CountDownLatch done = new CountDownLatch(1);
             AtomicReference<GalleryRawReprocessor.State> result = new AtomicReference<>();
@@ -180,6 +195,14 @@ public class CrawBurstReprocessorDeviceTest {
             } finally {
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> queue.getState().removeObserver(observer));
             }
+            assertTrue(input.isFile());
+            assertEquals(output != ReprocessOutput.IMAGE, dng.isFile());
+            if (output == ReprocessOutput.DNG) {
+                assertFalse(jpg.exists());
+                assertFalse(heic.exists());
+                assertTrue(description(new ExifInterface(dng)).contains("PhotonCamera merged burst"));
+                return;
+            }
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             boolean expectHeic = requestHeic && HeicSupport.isHeicEncodeSupported();
@@ -195,9 +218,6 @@ public class CrawBurstReprocessorDeviceTest {
             }
             // TinyDNG currently writes capture tags in IFD0; the gallery must still propagate them
             // into a standard EXIF IFD in both JPEG and HEIC companions.
-            ParseExif.ExifData capture = ParseExif.fromReprocessedDng(dng);
-            assertEquals("100", capture.PHOTOGRAPHIC_SENSITIVITY);
-            assertEquals(0.01, Double.parseDouble(capture.EXPOSURE_TIME), 1e-6);
             ExifInterface savedExif = new ExifInterface(photo);
             assertEquals("Original make", savedExif.getAttribute(ExifInterface.TAG_MAKE));
             assertEquals("Original camera", savedExif.getAttribute(ExifInterface.TAG_MODEL));
@@ -211,6 +231,10 @@ public class CrawBurstReprocessorDeviceTest {
             assertEquals(bounds.outHeight, savedExif.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, -1));
             assertEquals(ExifInterface.ORIENTATION_NORMAL,
                     savedExif.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1));
+            if (output == ReprocessOutput.IMAGE) return;
+            ParseExif.ExifData capture = ParseExif.fromReprocessedDng(dng);
+            assertEquals("100", capture.PHOTOGRAPHIC_SENSITIVITY);
+            assertEquals(0.01, Double.parseDouble(capture.EXPOSURE_TIME), 1e-6);
             ExifInterface merged = new ExifInterface(dng);
             String photoDescription = description(savedExif);
             String mergedDescription = description(merged);
@@ -260,8 +284,8 @@ public class CrawBurstReprocessorDeviceTest {
                 assertEquals(bounds.outWidth, rendered.width());
                 assertEquals(bounds.outHeight, rendered.height());
             }
-            assertTrue(input.isFile());
         } finally {
+            preferences.edit().putString(outputKey, oldOutput).apply();
             PreferenceKeys.setHeicSave(oldHeic);
             Files.deleteIfExists(dng.toPath());
             Files.deleteIfExists(jpg.toPath());

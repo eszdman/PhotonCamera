@@ -7,6 +7,20 @@
                 app:title="@string/gallery_folders"
                 app:useSimpleSummaryProvider="true" />
 
+        <com.particlesdevs.photoncamera.ui.settings.custompreferences.ManagedSwitchPreference
+                app:key="@string/pref_gallery_edge_taps"
+                app:title="@string/gallery_edge_taps"
+                app:summary="@string/gallery_edge_taps_summary"
+                app:defaultValue="true" />
+
+        <ListPreference
+                app:key="@string/pref_gallery_reprocess_output"
+                app:title="@string/gallery_reprocess_output"
+                app:entries="@array/gallery_reprocess_outputs"
+                app:entryValues="@array/gallery_reprocess_output_values"
+                app:defaultValue="image_dng"
+                app:useSimpleSummaryProvider="true" />
+
     </PreferenceCategory>
 
 </PreferenceScreen>

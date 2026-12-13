@@ -190,6 +190,8 @@
     <string name="wide169" translatable="false">16:9</string>
     <string name="binning">Process 4x lower resolution</string>
     <string name="gallery_folders">Gallery Folders</string>
+    <string name="gallery_edge_taps">Tap edges to switch photos</string>
+    <string name="gallery_edge_taps_summary">Tap the left or right edge to change photos. Tap the center to show or hide controls.</string>
     <string name="options">Options</string>
     <string name="session_on_configure_failed">System session configuration failed try changing preview format</string>
 

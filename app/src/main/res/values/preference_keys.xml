@@ -111,6 +111,8 @@
     <string name="pref_photoncamera" translatable="false">pref_photoncamera</string>
     <string name="pref_version_key" translatable="false">pref_version_key</string>
     <string name="pref_folders_list" translatable="false">pref_folders_list</string>
+    <string name="pref_gallery_edge_taps" translatable="false">pref_gallery_edge_taps</string>
+    <string name="pref_gallery_reprocess_output" translatable="false">pref_gallery_reprocess_output</string>
     <string name="pref_hide_gallery_icon_key" translatable="false">pref_hide_gallery_icon_key</string>
     <string name="pref_category_device_key" translatable="false">pref_category_device_key</string>
     <string name="pref_fetch_configurations_key" translatable="false">pref_fetch_configurations_key</string>

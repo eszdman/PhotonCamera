@@ -17,7 +17,8 @@ public final class ReprocessedJpegName {
     }
 
     public static String candidate(String sourceName, int suffix, String extension) {
-        if (!"jpg".equals(extension) && !"heic".equals(extension)) throw new IllegalArgumentException("Unsupported extension");
+        if (!"jpg".equals(extension) && !"heic".equals(extension) && !"dng".equals(extension))
+            throw new IllegalArgumentException("Unsupported extension");
         if (suffix < 0) throw new IllegalArgumentException("Negative suffix");
         String name = sourceName == null ? "RAW" : new File(sourceName).getName();
         // Provider display names must never introduce a directory traversal.
@@ -28,9 +29,15 @@ public final class ReprocessedJpegName {
         return stem + (suffix == 0 ? "" : "_" + suffix) + "." + extension;
     }
 
+    static String extension(Path staged) {
+        String name = staged.getFileName().toString();
+        if (name.endsWith(".dng")) return "dng";
+        return name.endsWith(".heic") ? "heic" : "jpg";
+    }
+
     /** CREATE_NEW is the reservation: even another concurrent publisher cannot overwrite a file. */
     public static Path publish(Path encoded, Path directory, String sourceName) throws IOException {
-        String extension = encoded.getFileName().toString().endsWith(".heic") ? "heic" : "jpg";
+        String extension = extension(encoded);
         for (int suffix = 0; suffix < Integer.MAX_VALUE; suffix++) {
             Path target = directory.resolve(candidate(sourceName, suffix, extension));
             OutputStream stream;
@@ -48,6 +55,6 @@ public final class ReprocessedJpegName {
             }
             return target;
         }
-        throw new IOException("No free JPEG filename");
+        throw new IOException("No free output filename");
     }
 }

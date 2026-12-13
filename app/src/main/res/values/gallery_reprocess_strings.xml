@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="gallery_delete_failed">Could not delete the selected files.</string>
+    <string name="gallery_reprocess_output">Burst reprocessing output</string>
+    <string-array name="gallery_reprocess_outputs">
+        <item>Image + DNG</item>
+        <item>Image only</item>
+        <item>DNG only</item>
+    </string-array>
+    <string-array name="gallery_reprocess_output_values" translatable="false">
+        <item>image_dng</item>
+        <item>image</item>
+        <item>dng</item>
+    </string-array>
     <string name="gallery_reprocess_failed">Could not reprocess this RAW image.</string>
     <string name="gallery_reprocess_queue_progress">Reprocessing RAW %1$d of %2$d</string>
     <string name="gallery_reprocess_queue_result">RAW queue finished: %1$d saved, %2$d failed.</string>

@@ -153,6 +153,7 @@ final class NativePost {
         renderFile(path, archive, PhotonCamera.getAppContext().getAssets(),
                 PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
                 lut == null ? null : pathBytes(lut), frame);
+        if (frame == null) return; // Merge-only archive replay already wrote its DNG metadata.
         // Standalone DNG replay records only the render. Burst replay also carries its existing merge metadata.
         String description = archive == null
                 ? replayDescription.format(null, null, null, Double.NaN, "DNG",

@@ -7,8 +7,11 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
@@ -192,20 +195,17 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     @Override
     public void onBindViewHolder(@NonNull Holder holder, int position) {
         GalleryItem item = galleryItemList.get(position);
+        holder.bindClicks(imageViewClickListener);
         if (item.getFile().isBurstArchive()) {
             TextView archive = holder.itemView.findViewById(R.id.archive_description);
             archive.setText(archive.getContext().getString(R.string.burst_archive_placeholder,
                     item.getFile().getDisplayName(), android.text.format.Formatter.formatFileSize(archive.getContext(), item.getFile().getSize())));
-            holder.itemView.setOnClickListener(view -> {
-                if (imageViewClickListener != null) imageViewClickListener.onImageViewClicked(view);
-            });
             return;
         }
         CustomSSIV ssiv = holder.ssiv;
         clearRawTarget(holder);
         ssiv.recycleIfNeeded();
         ssiv.setTag(position);
-        if (imageViewClickListener != null) ssiv.setOnClickListener(imageViewClickListener::onImageViewClicked);
         if (ssivListener != null) {
             ssiv.setOnStateChangedListener(ssivListener);
             ssiv.setTouchCallBack(ssivListener);
@@ -348,10 +348,8 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     public void onViewRecycled(@NonNull Holder holder) {
         super.onViewRecycled(holder);
         CustomSSIV ssiv = holder.ssiv;
-        if (ssiv == null) {
-            holder.itemView.setOnClickListener(null);
-            return;
-        }
+        holder.bindClicks(null);
+        if (ssiv == null) return;
         clearRawTarget(holder);
         requests.clear(ssiv);
         Object tag = ssiv.getTag();
@@ -368,7 +366,6 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         ssiv.setOnImageEventListener(null);
         ssiv.setOnStateChangedListener((SubsamplingScaleImageView.OnStateChangedListener) null);
         ssiv.setTouchCallBack(null);
-        ssiv.setOnClickListener(null);
     }
 
     @Override
@@ -482,9 +479,33 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         Holder(CustomSSIV ssiv) { super(ssiv); this.ssiv = ssiv; }
         Holder(View archive) { super(archive); this.ssiv = null; }
         public CustomSSIV getSsiv() { return ssiv; }
+
+        private float tapFraction;
+        private long tapTime;
+
+        private void bindClicks(@Nullable ImageViewClickListener listener) {
+            tapFraction = Float.NaN;
+            // Observe only: SSIV decides when a single tap is confirmed, after double-tap zoom is ruled out.
+            itemView.setOnTouchListener(listener == null ? null : (view, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_UP && view.getWidth() > 0) {
+                    tapFraction = event.getX() / view.getWidth();
+                    tapTime = event.getEventTime();
+                } else {
+                    tapFraction = Float.NaN;
+                }
+                return false;
+            });
+            itemView.setOnClickListener(listener == null ? null : view -> {
+                // Keyboard and accessibility clicks have no tap location.
+                int timeout = ViewConfiguration.getDoubleTapTimeout() + ViewConfiguration.getTapTimeout();
+                float x = SystemClock.uptimeMillis() - tapTime <= timeout ? tapFraction : Float.NaN;
+                tapFraction = Float.NaN;
+                listener.onImageViewClicked(getBindingAdapterPosition(), x);
+            });
+        }
     }
 
-    public interface ImageViewClickListener { void onImageViewClicked(android.view.View v); }
+    public interface ImageViewClickListener { void onImageViewClicked(int position, float tapFraction); }
     public interface HdrStateListener {
         void onHdrStateChanged(int position, boolean isHdr);
         void onHdrAvailabilityChanged(int position, boolean isUltraHdr);
