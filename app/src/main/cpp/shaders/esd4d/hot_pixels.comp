@@ -1,38 +1,67 @@
 #version 450
-//
-// Created by eszdman on 19.11.2026.
-//
-
 #extension GL_GOOGLE_include_directive : require
 #include "workgroup.glsl"
 layout(std430,binding=0) readonly buffer Reference {uvec2 pixels[];};
-layout(std430,binding=1) buffer Proposals {uint count;uint entries[];};
+layout(std430,binding=1) readonly buffer Alternate {uint probe[];};
+// Two disjoint bit planes: strong peaks first, then weaker candidates. Each
+// sensor coordinate has its own slot, independent of dispatch order or density.
+layout(std430,binding=2) buffer Proposals {uint bits[];};
 layout(push_constant) uniform Detector {
     ivec2 rawSize,shift;
+    vec4 black;
     float exposure,noiseS,noiseO,threshold;
-    uint capacity;
+    float white,shadowCeiling;
+    uint packed10,planeWords,listCapacity;
 };
 vec4 unpackAt(int index) {
     uvec2 q=pixels[index];
     return vec4(unpackHalf2x16(q.x),unpackHalf2x16(q.y))/exposure;
 }
+float alternate(uint i) {
+    if(packed10==0u) return unpackHalf2x16(probe[i>>1u])[i&1u];
+    // Contiguous LSB-first RAW10, not MIPI. The host bounds the bit index.
+    uint word=(i*10u)>>5u, offset=(i*10u)&31u;
+    uint value=probe[word]>>offset;
+    if(offset>22u) value|=probe[word+1u]<<(32u-offset);
+    float b=black[(i&1u)+2u*((i/uint(rawSize.x))&1u)];
+    return clamp((float(value&1023u)-b)/max(1.,white-b),0.,1.);
+}
 void main() {
     ivec2 p=ivec2(gl_GlobalInvocationID.xy),org=2*p-shift;
     if(any(lessThan(org,ivec2(3))) || any(greaterThanEqual(org,rawSize-4))) return;
     int pitch=rawSize.x/2+shift.x, index=p.y*pitch+p.x;
-    vec4 maximum=vec4(0);
-    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
-        if(x!=0 || y!=0) maximum=max(maximum,unpackAt(index+y*pitch+x));
-    vec4 limit=max(vec4(.02),threshold*sqrt(max(vec4(0),noiseS*maximum+noiseO)));
-    bvec4 proposed=greaterThan(unpackAt(index)-maximum,limit);
-    uint mask=0;
+    vec4 maximum=vec4(0),sum=vec4(0);
+    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
+        if(x==0 && y==0) continue;
+        vec4 v=unpackAt(index+y*pitch+x);
+        maximum=max(maximum,v);
+        sum+=v;
+    }
+    vec4 ref=unpackAt(index);
+    vec4 limit=max(vec4(.003),threshold*sqrt(max(vec4(0),noiseS*maximum+noiseO)));
+    // A second hot site may dominate the ring. Trim it only in shadows, where
+    // an intermittent defect may also be dark in the reference itself.
+    vec4 bg=(sum-maximum)/7.;
+    vec4 shadowLimit=max(vec4(.006),threshold*(7./6.)*sqrt(max(vec4(0),noiseS*bg+noiseO)));
     for(int c=0;c<4;++c) {
         ivec2 site=org+ivec2(c%2,c/2);
-        if(proposed[c] && all(greaterThanEqual(site,ivec2(4))) && all(lessThan(site,rawSize-4)))
-            mask|=1u<<uint(c);
-    }
-    if(mask!=0) {
-        uint n=atomicAdd(count,1);
-        if(n<capacity) {entries[2*n]=uint(index);entries[2*n+1]=mask;}
+        if(any(lessThan(site,ivec2(4))) || any(greaterThanEqual(site,rawSize-4))) continue;
+        uint i=uint(site.y*rawSize.x+site.x);
+        float score=(ref[c]-maximum[c])/limit[c];
+        if(shadowCeiling>0. && bg[c]<shadowCeiling) {
+            float other=alternate(i);
+            float peak=max(ref[c],other)-bg[c];
+            float repeated=min(ref[c],other)-bg[c];
+            score=max(score,max(peak,1.25*repeated)/shadowLimit[c]);
+        }
+        if(score>1.) {
+            uint base=score>1.5 ? 0u : planeWords;
+            atomicOr(bits[base+(i>>5u)],1u<<(i&31u));
+            // The compact list is a readback shortcut only. Dense bursts still
+            // have the complete, deterministic bitmap above.
+            uint countIndex=2u*planeWords;
+            uint slot=atomicAdd(bits[countIndex],1u);
+            if(slot<listCapacity) bits[countIndex+1u+slot]=i;
+        }
     }
 }

@@ -8,6 +8,7 @@ public final class TunableRegistry {
     public static final Class<?>[] TUNABLE_CLASSES = {
         com.particlesdevs.photoncamera.ui.camera.CameraUIViewImpl.class,
         DynamicNoiseStore.class,
+        HotPixelStore.class,
         com.particlesdevs.photoncamera.processing.render.Parameters.class,
         com.particlesdevs.photoncamera.processing.ImageSaverSettings.class,
     };

@@ -55,6 +55,56 @@ public class TunableActionTest {
         assertFalse(action.confirmation().isEmpty());
     }
 
+    @Test public void hotPixelResetIsConfirmedAndReportsNativeCountWithoutResetting() throws Exception {
+        assertTrue(Arrays.asList(TunableRegistry.TUNABLE_CLASSES).contains(HotPixelStore.class));
+        Method reset = HotPixelStore.class.getMethod("resetAdaptiveHotPixelMap");
+        assertTrue(Modifier.isStatic(reset.getModifiers()));
+        assertEquals(void.class, reset.getReturnType());
+        TunableAction action = reset.getAnnotation(TunableAction.class);
+        assertNotNull(action);
+        assertEquals("Merge", action.category());
+        assertFalse(action.confirmation().isEmpty());
+        Method summary = HotPixelStore.class.getMethod(action.summaryMethod());
+        assertEquals(String.class, summary.getReturnType());
+        assertTrue(((String) summary.invoke(null)).matches(".*: [0-9]+"));
+    }
+
+    public static class CountAction {
+        static int saved;
+
+        @TunableAction(title = "Reset", summaryMethod = "summary")
+        public static void reset() { saved = 0; }
+
+        public static String summary() {
+            assertNotSame(Looper.getMainLooper(), Looper.myLooper());
+            return "Saved: " + saved;
+        }
+    }
+
+    @Test public void summaryLoadsOffMainAndRefreshesAfterAction() throws Exception {
+        CountAction.saved = 42;
+        Method reset = CountAction.class.getMethod("reset");
+        CountDownLatch loaded = new CountDownLatch(1), refreshed = new CountDownLatch(1);
+        Preference[] button = new Preference[1];
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            Context context = new ContextThemeWrapper(ApplicationProvider.getApplicationContext(),
+                    androidx.appcompat.R.style.Theme_AppCompat);
+            button[0] = new TunableActionPreference(context, reset, reset.getAnnotation(TunableAction.class)) {
+                @Override public void setSummary(CharSequence summary) {
+                    assertSame(Looper.getMainLooper(), Looper.myLooper());
+                    super.setSummary(summary);
+                    if ("Saved: 42".equals(summary)) loaded.countDown();
+                    if ("Saved: 0".equals(summary)) refreshed.countDown();
+                }
+            };
+            button[0].onAttached();
+        });
+        assertTrue(loaded.await(5, TimeUnit.SECONDS));
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+                button[0].getOnPreferenceClickListener().onPreferenceClick(button[0]));
+        assertTrue(refreshed.await(5, TimeUnit.SECONDS));
+    }
+
     @Test public void generatedActionIsExplicitNonPersistentAndRunsOffMainThread() throws Exception {
         Actions.calls = 0;
         Actions.ranOnMain = true;

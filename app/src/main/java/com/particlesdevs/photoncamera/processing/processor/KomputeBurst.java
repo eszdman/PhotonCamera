@@ -14,6 +14,7 @@ import com.particlesdevs.photoncamera.processing.ImageFrame;
 import com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
+import com.particlesdevs.photoncamera.settings.HotPixelStore;
 import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter;
 import com.particlesdevs.photoncamera.util.Allocator;
 import com.particlesdevs.photoncamera.util.Log;
@@ -87,14 +88,19 @@ final class KomputeBurst {
     private native String mergeWithTunables(int w, int h, int cfa, int white, float[] black, double s, double o,
             boolean binned, float strength, double[] tunables, String cache, AssetManager assets, Object replayDiagnostics);
     private static native void add(long burst, ByteBuffer raw, int bits, boolean fp16, float exposure,
-            int iso, int x, int y, boolean binned, float[] homography);
+            int iso, long exposureNs, int x, int y, boolean binned, float[] homography);
+
+    private String hotPixelDirectory() {
+        ImageFrame ref = frames.get(0);
+        return HotPixelStore.profileDirectory(params.physicalID, ref.sourceWidth, ref.sourceHeight);
+    }
 
     private void collect(long burst, boolean useGyro) {
         ImageFrame ref = frames.get(0);
         for (ImageFrame frame : frames) {
             float[] h = useGyro && frame != ref ? GyroAlignment.between(ref, frame, params) : null;
             add(burst, frame.buffer, frame.packedBits, frame.fp16, frame.pair.layerMpy,
-                    frame.pair.iso, frame.cropOriginX, frame.cropOriginY, frame.binned,
+                    frame.pair.iso, frame.pair.exposure, frame.cropOriginX, frame.cropOriginY, frame.binned,
                     h == null ? null : GyroAlignment.columnMajor(h));
             frame.close();
         }

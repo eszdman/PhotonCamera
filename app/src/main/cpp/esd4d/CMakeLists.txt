@@ -90,6 +90,7 @@ add_library(photon_esd4d STATIC
     ../shaders/PreparePipelines.cpp
     Shader.cpp
     MergeQueue.cpp
+    HotPixelMap.cpp
     nodes/BurstAlignment.cpp
     Merge.cpp
     nodes/Bayer.cpp

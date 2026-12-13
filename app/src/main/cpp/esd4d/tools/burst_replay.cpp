@@ -22,7 +22,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (argc < 3) {
-        std::cerr << "Usage: esd4d_burst manifest.txt merged.f16 [--tunables file] [--fixed-noise] [--merge-strength stops] [--pipeline-cache dir]\n"
+        std::cerr << "Usage: esd4d_burst manifest.txt merged.f16 [--tunables file] [--fixed-noise] [--timings] [--merge-strength stops] [--pipeline-cache dir] [--hot-pixel-dir dir] [--exposure-ns ns]\n"
                      "       esd4d_burst --prepare-pipelines dir\n";
         return 2;
     }
@@ -51,15 +51,24 @@ int main(int argc, char** argv) try {
 #endif
     else
         throw std::runtime_error("Unknown or unavailable matcher: " + motion);
+    photon::CaptureTimings wall, gpu, worker;
     bool fixedNoise = false;
+    std::int64_t exposureNs = 0;
+    photon::esd4d::HotPixelStats hotPixels;
     for (int i = 3; i < argc; ++i) {
         std::string flag = argv[i];
         if (flag == "--fixed-noise") fixedNoise = true;
-        else if (flag == "--tunables" && i + 1 < argc) {
+        else if (flag == "--timings") {
+            options.timings = &wall;
+            options.mergeGpuTimings = &gpu;
+            options.alignmentWorkerTimings = &worker;
+        } else if (flag == "--tunables" && i + 1 < argc) {
             std::ifstream settings(argv[++i]);
             if (!settings) throw std::runtime_error("Cannot open tunables file: " + std::string(argv[i]));
             photon::tuning::inject(options.tunables, settings);
         } else if (flag == "--pipeline-cache" && i + 1 < argc) options.pipelineCacheDirectory = argv[++i];
+        else if (flag == "--hot-pixel-dir" && i + 1 < argc) options.hotPixelDirectory = argv[++i];
+        else if (flag == "--exposure-ns" && i + 1 < argc) exposureNs = std::stoll(argv[++i]);
         else if (flag == "--merge-strength" && i + 1 < argc) options.mergeStrength = std::stof(argv[++i]);
         else throw std::runtime_error("Invalid option: " + flag);
     }
@@ -78,21 +87,41 @@ int main(int argc, char** argv) try {
         photon::esd4d::BurstFrame frame;
         std::string format;
         if (!(manifest >> format >> frame.layerMultiplier >> frame.iso) ||
-            (format != "f16" && format != "u16"))
+            (format != "f16" && format != "u16" && format != "raw10"))
             throw std::runtime_error("Invalid frame entry: " + path);
-        frame.format = format == "u16" ? photon::esd4d::SampleFormat::SensorU16
-                                       : photon::esd4d::SampleFormat::NormalizedF16;
         std::ifstream in(directory / path, std::ios::binary | std::ios::ate);
-        auto samples = std::size_t(s.width) * s.height;
-        if (in.tellg() != std::streamoff(samples * 2))
-            throw std::runtime_error("Invalid plane size: " + path);
-        frame.pixels.resize(samples);
-        in.seekg(0);
-        if (!in.read(reinterpret_cast<char*>(frame.pixels.data()), samples * 2))
-            throw std::runtime_error("Read failed: " + path);
+        const auto samples = std::size_t(s.width) * s.height;
+        auto read = [&](auto& plane, size_t count) {
+            const auto bytes = std::streamsize(count * sizeof(plane[0]));
+            if (in.tellg() != bytes) throw std::runtime_error("Invalid plane size: " + path);
+            plane.resize(count);
+            in.seekg(0);
+            if (!in.read(reinterpret_cast<char*>(plane.data()), bytes))
+                throw std::runtime_error("Read failed: " + path);
+        };
+        if (format == "raw10") {
+            read(frame.packedRaw10, (samples * 10 + 7) / 8);
+        } else {
+            if (format == "f16") frame.format = photon::esd4d::SampleFormat::NormalizedF16;
+            read(frame.pixels, samples);
+        }
+        frame.exposureNs = exposureNs;
         frames.push_back(std::move(frame));
     }
+    if (options.tunables.enableHotPixelCorrection) options.hotPixelStats = &hotPixels;
+    wall.start();
     auto result = photon::esd4d::processBurst(options, std::move(frames));
+    if (options.hotPixelStats) {
+        std::cout << "HotPixels: candidates=" << hotPixels.candidates << " checked=" << hotPixels.verifiedCandidates
+                  << " overfull=" << hotPixels.rejectedOverfull
+                  << " sites=" << result.hotPixelSites.size() << " corrected:";
+        for (int n : hotPixels.correctedPerFrame) std::cout << ' ' << n;
+        std::cout << '\n';
+    }
+    if (options.timings) {
+        std::cout << "MergeWallMs:" << wall.summary() << "\nMergeGpuMs:" << gpu.summary()
+                  << "\nWorkerOverlapMs:" << worker.summary() << '\n';
+    }
     std::ofstream out;
     out.exceptions(std::ios::badbit | std::ios::failbit);
     out.open(argv[2], std::ios::binary);

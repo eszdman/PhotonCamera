@@ -7,23 +7,29 @@ namespace photon::esd4d {
 
 struct RepairHotPixelsSettings {
     TUNABLE("Merge", "Max hotPixels",
-            "Maximum proposed Bayer quads; skip correction if exceeded",
+            "Maximum candidate sites to verify per burst. Strong peaks get priority",
             16384, 262144, 1000)
     int MAX_HOT_PIXELS = 65535;
 
     TUNABLE("Merge", "Max reasonable hotPixels",
-            "Maximum confirmed defect sites; skip correction if exceeded",
-            1000, 10000, 100)
-    int MAX_REASONABLE_HOTPIXELS = 2000;
+            "Maximum saved sites per sensor profile. A smaller map does not disable live correction",
+            1000, 16000, 100)
+    int MAX_REASONABLE_HOTPIXELS = 16000;
 
-    TUNABLE_OPTION("Merge", "Enable hotPixel correction",
-            "Conservative burst-only correction of persistent isolated bright sensor defects before "
-            "alignment. Requires at least three frames")
+    TUNABLE_OPTION("Merge", "Enable hot-pixel correction",
+            "Repair isolated bright sensor defects before alignment. Uses the saved map even on single frames")
     bool enableHotPixelCorrection = false;
 
+    TUNABLE_OPTION("Merge", "Detect hot pixels",
+            "Search for new defects in bursts of at least three matching frames. Turn off for saved map only")
+    bool enableHotPixelDetection = true;
+
+    TUNABLE_OPTION("Merge", "Update adaptive hot-pixel map",
+            "Learn sensor coordinates, exposure times and confidence from detection. Turn off to freeze the map")
+    bool updateHotPixelMap = true;
+
     TUNABLE("Merge", "HotPixels detect threshold",
-            "Higher values require stronger outliers; minimum six-sigma and burst/texture safeguards "
-            "always apply",
+            "Higher values require stronger isolated peaks across matching frames",
             0.5, 5.0, 0.1)
     double detectThr = 1.5;
 };
@@ -33,15 +39,15 @@ struct RepairHotPixelsSettings {
 
 #ifndef PHOTON_DISCOVER_TUNABLES
 #include "BurstPipeline.hpp"
-//
-// Created by eszdman on 21.11.2026.
-//
-
-#include "framework/kompute/ComputeContext.hpp"
-#include "../../halfConvert.h"
 #include "EsdShaders.hpp"
+#include "HotPixelMap.hpp"
+#include "framework/kompute/ComputeContext.hpp"
+#include "normalizeRaw.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <future>
+#include <mutex>
 
 namespace photon::esd4d {
 namespace {
@@ -49,265 +55,489 @@ class RepairHotPixels final : public BurstNode {
     void run(BurstState&) override;
 };
 
-using Index = std::ptrdiff_t;
-float sample(const BurstFrame& frame, Index i) {
-    return std::clamp(halfValue(frame.pixels[i]), 0.f, 1.f);
-}
-
-std::array<float, 8> neighbors(const BurstFrame& frame, Index i, int width) {
-    std::array<float, 8> result;
-    unsigned k = 0;
-    for (int dy = -2; dy <= 2; dy += 2)
-        for (int dx = -2; dx <= 2; dx += 2)
-            if (dx || dy)
-                result[k++] = sample(frame, i + dy * width + dx);
-    std::sort(result.begin(), result.end());
-    return result;
-}
-
-float noiseThreshold(NoiseModel noise, float value, float sigma) {
-    return sigma * std::sqrt(std::max(0., noise.s * value + noise.o));
-}
-
-using Patch = std::array<float, 81>;
-using Residuals = std::array<float, 25>;
-
-Residuals localResiduals(const Patch& patch) {
-    Residuals result;
-    for (int y = 2; y < 7; ++y)
-        for (int x = 2; x < 7; ++x) {
-            int i = y * 9 + x;
-            std::array<float, 9> values;
-            unsigned k = 0;
-            for (int dy = -2; dy <= 2; dy += 2)
-                for (int dx = -2; dx <= 2; dx += 2)
-                    values[k++] = patch[i + dy * 9 + dx];
-            std::nth_element(values.begin(), values.begin() + 4, values.end());
-            result[(y - 2) * 5 + x - 2] = patch[i] - values[4];
+// Read just the candidate and its neighbors, including from still-packed
+// alternates. RAW10 is the same contiguous little-endian bitstream as unpackSensorBits.
+struct Samples : std::vector<const BurstFrame*> {
+    explicit Samples(const Sensor& sensor) : width(sensor.width) {
+        for (int c = 0; c < 4; ++c) {
+            const auto black = sensor.black[c], inv = inverseRawRange(sensor.white, black);
+            for (unsigned i = 0; i < 1024; ++i) normalized[c][i] = halfValue(normalizeSample(i, black, inv));
         }
-    return result;
-}
-
-bool textureOutlier(const Residuals& residuals) {
-    float sum = 0, largest = 0;
-    for (unsigned i = 0; i < residuals.size(); ++i)
-        if (i != 12) {
-            float r = std::abs(residuals[i]);
-            sum += r;
-            largest = std::max(largest, r);
-        }
-    return residuals[12] > 21 * std::max(0.f, sum - largest) / 23;
-}
-
-bool persistent(const std::vector<const BurstFrame*>& samples, Index site, int width, NoiseModel noise,
-                float sigma, float weak) {
-    int misses = 0, strong = 0;
-    std::array<float, 10> values{}, excess{};
-    const int n = static_cast<int>(samples.size());
-    for (int j = 0; j < n; ++j) {
-        auto& f = *samples[j];
-        auto v = neighbors(f, site, width);
-        float background = (v[3] + v[4]) * .5f;
-        values[j] = sample(f, site);
-        excess[j] = values[j] - background;
-        if (values[j] <= v.back() || excess[j] <= std::max(.02f, noiseThreshold(noise, background, weak)))
-            if (++misses > n / 5)
-                return false;
-        if (excess[j] > std::max(.02f, noiseThreshold(noise, background, sigma)))
-            ++strong;
     }
-    if (strong <= n / 2)
-        return false;
-    std::sort(values.begin(), values.begin() + n);
-    std::sort(excess.begin(), excess.begin() + n);
-    int trim = n >= 5;
-    if (excess[n - 1 - trim] - excess[trim] > std::max(.02f, noiseThreshold(noise, values[n / 2], sigma)))
-        return false;
-
-    std::array<Patch, 10> patches;
-    Patch median;
-    auto temporalMedian = [&](auto value) {
-        for (int j = 0; j < n; ++j)
-            values[j] = value(j);
-        std::sort(values.begin(), values.begin() + n);
-        return (values[(n - 1) / 2] + values[n / 2]) * .5f;
-    };
-    for (int y = 0; y < 9; ++y)
-        for (int x = 0; x < 9; ++x) {
-            int k = y * 9 + x;
-            median[k] = temporalMedian([&](int j) {
-                return patches[j][k] = sample(*samples[j], site + (y - 4) * width + x - 4);
-            });
-        }
-    if (textureOutlier(localResiduals(median)))
-        return true;
-    std::array<Residuals, 10> residuals;
-    for (int j = 0; j < n; ++j)
-        residuals[j] = localResiduals(patches[j]);
-    Residuals local;
-    for (unsigned k = 0; k < local.size(); ++k)
-        local[k] = temporalMedian([&](int j) { return residuals[j][k]; });
-    return textureOutlier(local);
-}
-
-float replacement(const BurstFrame& f, Index i, const Sensor& sensor, NoiseModel noise,
-                  const std::vector<std::size_t>& defects) {
-    int width = sensor.width, parity = (i % width + i / width) % 2;
-    int diagonal = (parity == (sensor.cfa == 0 || sensor.cfa == 3)) ? 1 : 2;
-    std::array<int, 4> offsets{2, 2 * width, diagonal * (width + 1), diagonal * (width - 1)};
-    double sum = 0, mass = 0;
-    for (unsigned k = 0; k < 4; ++k) {
-        int d = offsets[k];
-        if (std::binary_search(defects.begin(), defects.end(), i - d) ||
-            std::binary_search(defects.begin(), defects.end(), i + d))
-            continue;
-        float a = sample(f, i - d), b = sample(f, i + d);
-        double mean = .5 * (a + b);
-        double epsilon = std::max(1. / 65535, std::sqrt(noise.s * mean + noise.o));
-        double weight = 1 / ((k < 2 ? 2. : std::sqrt(2.) * diagonal) * (std::abs(a - b) + epsilon));
-        sum += weight * mean;
-        mass += weight;
+    int lane(size_t site) const { return int(2 * ((site / width) & 1) + (site & 1)); }
+    float read(const BurstFrame& frame, size_t i, int channel) const {
+        if (frame.packedRaw10.empty()) return halfValue(frame.pixels[i]);
+        const auto* bytes = frame.packedRaw10.data() + i + i / 4;
+        const auto raw = ((bytes[0] | (unsigned(bytes[1]) << 8)) >> ((i & 3) * 2)) & 1023;
+        return normalized[channel][raw];
     }
-    return mass ? float(sum / mass) : sample(f, i);
-}
-
-struct Thresholds {
-    float strong, weak;
+    int width;
+    float normalized[4][1024];
 };
 
-Thresholds detectionThresholds(double sensitivity) {
-    const float strong = std::max(6.f, 4 * float(sensitivity));
-    return {strong, std::max(3.f, strong * .5f)};
+constexpr int maxSamples = 15;
+constexpr float shadowCeiling = .012f;
+
+// At low read noise, texture in dark scenes is more likely than a blinking
+// defect. Retain strict verification and skip the alternate upload there.
+bool useShadowVotes(const Samples& samples, NoiseModel noise) {
+    return samples.size() >= 5 && noise.o >= 1e-6;
 }
 
-bool canCompareFrames(const Sensor& sensor, const std::vector<BurstFrame>& frames) {
-    if (frames.size() < 3 || sensor.cfa < 0 || sensor.cfa > 3) return false;
-    const auto& reference = frames.front();
-    return std::all_of(frames.begin(), frames.end(), [&](const BurstFrame& frame) {
-        return frame.cropOrigin == reference.cropOrigin && frame.binned == reference.binned;
-    });
+float strictPersistence(const Samples& samples, size_t site, const Sensor& sensor, NoiseModel noise, float sigma) {
+    const int n = int(samples.size()), allowedMisses = n == 3 ? 0 : (n + 2) / 5;
+    const int lane = samples.lane(site);
+    int misses = 0, strong = 0;
+    float sum = 0, squares = 0, signal = 0;
+    std::array<float, 8> surround{};
+    for (int i = 0; i < n; ++i) {
+        const auto& frame = *samples[i];
+        const float center = samples.read(frame, site, lane);
+        std::array<float, 8> ring;
+        int k = 0;
+        for (int y = -2; y <= 2; y += 2)
+            for (int x = -2; x <= 2; x += 2)
+                if (x || y) {
+                    ring[k] = samples.read(frame, site + y * sensor.width + x, lane);
+                    surround[k] += ring[k];
+                    ++k;
+                }
+        std::sort(ring.begin(), ring.end());
+        const float bg = .5f * (ring[3] + ring[4]), excess = center - bg;
+        const float limit = std::max(.006f, sigma * std::sqrt(float(noise.s * bg + noise.o)));
+        if (center <= ring.back() || excess <= .5f * limit) {
+            if (++misses > allowedMisses) return 0;
+        } else if (excess > limit) ++strong;
+        sum += excess;
+        squares += excess * excess;
+        signal += center;
+    }
+    if (strong <= n / 2 || sum <= 0) return 0;
+    const float variance = squares / n - (sum / n) * (sum / n);
+    if (variance > std::max(.000036, 4 * (noise.s * signal / n + noise.o))) return 0;
+    const auto range = std::minmax_element(surround.begin(), surround.end());
+    if (*range.second - *range.first > .65f * sum) return 0;
+    // A real point source can also be persistent. Its light spills into other
+    // colors: compare radius 1 against radius 3 along each ray (same CFA lane).
+    // Ignore the strongest ray in case it contains another defect.
+    float spill = 0, largest = 0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            if (!x && !y) continue;
+            const int d = y * sensor.width + x;
+            float delta = 0;
+            const int color = samples.lane(site + d);
+            for (const auto* f : samples)
+                delta += samples.read(*f, site + d, color) - samples.read(*f, site + 3 * d, color);
+            spill += std::abs(delta);
+            largest = std::max(largest, std::abs(delta));
+        }
+    if (spill - largest > 7 * .25f * sum) return 0;
+    return float(n - misses + strong) / (2 * n);
 }
 
-// Each shader entry describes a Bayer quad. Decode only populated entries,
-// so the full reference and proposal buffers can be released before verification.
+// Use the entire temporal trace for blinking defects, but sample the spatial
+// background less often. In shadows a second bright site need not veto a pair.
+float persistence(const Samples& samples, size_t site, const Sensor& sensor, NoiseModel noise, float sigma) {
+    const int n = int(samples.size()), lane = samples.lane(site), w = sensor.width;
+    if (!useShadowVotes(samples, noise)) return strictPersistence(samples, site, sensor, noise, sigma);
+    const int m = std::min(n, 7);
+    std::array<float, 8> surround{};
+    const int rays[] = {-w-1, -w, -w+1, -1, 1, w-1, w, w+1};
+    for (int i = 0; i < m; ++i) {
+        const auto& f = *samples[i * (n - 1) / (m - 1)];
+        for (int k = 0; k < 8; ++k) surround[k] += samples.read(f, site + 2 * rays[k], lane);
+    }
+    std::sort(surround.begin(), surround.end());
+    const float bg = (surround[3] + surround[4]) / (2 * m);
+    if (bg >= shadowCeiling) return strictPersistence(samples, site, sensor, noise, sigma);
+    const float unit = std::max(.001f, std::sqrt(float(noise.s * bg + noise.o)));
+    const float limit = sigma * .5f * unit;
+    int votes = 0, strong = 0;
+    float sum = 0;
+    for (const auto* f : samples) {
+        const float excess = samples.read(*f, site, lane) - bg;
+        votes += excess > limit;
+        strong += excess > 2 * limit;
+        // A pair of extreme flashes must not carry an otherwise dark trace.
+        sum += std::min(excess, 4 * limit);
+    }
+    if (strong < 3 && (votes < std::max(3, (n + 3) / 4) || sum < .7f * limit * n)) return 0;
+    if (sum < .45f * limit * n) return 0;
+    const float excess = sum / n;
+    // Permit a second outlier only for a tight cluster with a flat outer ring.
+    if (surround[6] - surround[0] > .65f * excess * m) {
+        if (surround[5] - surround[0] > .65f * excess * m) return 0;
+        for (int d : rays) {
+            float outer = 0;
+            for (int i = 0; i < m; ++i)
+                outer += samples.read(*samples[i * (n - 1) / (m - 1)], site + 4 * d, lane);
+            if (outer > (bg + .5f * excess) * m) return 0;
+        }
+    }
+    float spill = 0, largest = 0;
+    for (int d : rays) {
+        float delta = 0;
+        const int color = samples.lane(site + d);
+        for (int i = 0; i < m; ++i) {
+            const auto& f = *samples[i * (n - 1) / (m - 1)];
+            delta += samples.read(f, site + d, color) - samples.read(f, site + 3 * d, color);
+        }
+        spill += std::abs(delta);
+        largest = std::max(largest, std::abs(delta));
+    }
+    if (spill - largest > 7 * .25f * excess * m) return 0;
+    return .5f + .5f * votes / n;
+}
+
+// Bound verification work, not GPU output. Evenly sample a tier if it exceeds
+// its budget instead of taking the first racing workgroups or dropping a burst.
+std::vector<size_t> selectCandidates(const uint32_t* words, size_t planeWords, size_t budget, HotPixelStats& stats) {
+    std::vector<size_t> sites;
+    size_t strong = 0;
+    for (int tier = 0; tier < 2; ++tier, words += planeWords) {
+        size_t count = 0;
+        for (size_t i = 0; i < planeWords; ++i) count += __builtin_popcount(words[i]);
+        stats.candidates += count;
+        const size_t take = std::min(count, budget - sites.size());
+        if (!take) continue;
+        if (tier == 0) strong = take;
+        sites.reserve(sites.size() + take);
+        size_t phase = count / 2;
+        for (size_t i = 0; i < planeWords; ++i) {
+            for (uint32_t mask = words[i]; mask; mask &= mask - 1) {
+                phase += take;
+                if (phase < count) continue;
+                phase -= count;
+                sites.push_back(32 * i + __builtin_ctz(mask));
+            }
+        }
+    }
+    stats.verifiedCandidates = sites.size();
+    std::inplace_merge(sites.begin(), sites.begin() + strong, sites.end());
+    return sites;
+}
+
 std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, const Sensor& sensor,
-                                                 const BurstFrame& reference, NoiseModel noise,
-                                                 float threshold, unsigned maxQuads, HotPixelStats* stats) {
+                                                 const PackedReference& reference, const Samples& samples,
+                                                 NoiseModel noise, float threshold, unsigned budget, HotPixelStats& stats) {
     const auto geometry = geometryFor(sensor);
     const int width = geometry.rawHalfWidth + geometry.shiftX;
     const int height = geometry.rawHalfHeight + geometry.shiftY;
     auto& gpu = context.device();
-    const unsigned capacity = std::min<std::size_t>(maxQuads, std::size_t(width) * height);
-    if (4 * (1 + std::uint64_t(capacity) * 2) > gpu.getDeviceProperties().limits.maxStorageBufferRange)
-        throw std::invalid_argument("Hot-pixel proposal list exceeds device range");
+    const size_t pixels = size_t(sensor.width) * sensor.height;
+    const unsigned planeWords = unsigned((pixels + 31) / 32);
+    const auto& alternate = *samples[samples.size() / 2];
+    const bool shadows = useShadowVotes(samples, noise);
+    const bool packed = !alternate.packedRaw10.empty();
+    const size_t bytes = packed ? (pixels * 10 + 7) / 8 : pixels * 2;
+    const size_t probeWords = shadows ? (bytes + 3) / 4 : 1;
+    const auto maxRange = gpu.getDeviceProperties().limits.maxStorageBufferRange;
+    const unsigned listCapacity = std::min<size_t>(budget, pixels);
+    const size_t countIndex = 2 * planeWords;
+    if (4ull * (countIndex + 1 + listCapacity) > maxRange || 4ull * probeWords > maxRange ||
+        (shadows && packed && pixels > UINT32_MAX / 10))
+        throw std::invalid_argument("Hot-pixel inputs exceed device range");
 
-    const float exposure = reference.exposure();
-    auto packedReference = gpu.tensorT(packBayer(sensor, reference.pixels, reference.format, exposure));
-    auto candidates = gpu.tensorT(std::vector<std::uint32_t>(1 + 2 * capacity, 0));
+    // On shared-memory GPUs, scan the coherent upload directly.
+    using Memory = kp::Memory::MemoryTypes;
+    using Access = vk::AccessFlagBits;
+    using Stage = vk::PipelineStageFlagBits;
     using Shader = shaders::hot_pixels;
     using Buffers = std::vector<std::shared_ptr<kp::Memory>>;
+    const bool discrete = gpu.getDeviceProperties().deviceType == vk::PhysicalDeviceType::eDiscreteGpu;
+    const auto memory = discrete ? Memory::eDevice : Memory::eHost;
+    auto packedReference = gpu.tensorT(reference.quads, memory);
+    auto probe = gpu.tensorT<uint32_t>(probeWords, memory);
+    probe->data()[probeWords - 1] = 0;
+    if (shadows) {
+        if (packed) std::memcpy(probe->data(), alternate.packedRaw10.data(), bytes);
+        else std::memcpy(probe->data(), alternate.pixels.data(), bytes);
+    }
+    auto candidates = gpu.tensorT<uint32_t>(countIndex + 1 + listCapacity, Memory::eHost);
+    std::fill_n(candidates->data(), countIndex + 1, 0u);
     auto sequence = gpu.sequence();
-    sequence->record<kp::OpSyncDevice>(Buffers{packedReference, candidates});
+    if (discrete) {
+        sequence->record<kp::OpSyncDevice>(Buffers{packedReference, probe});
+        sequence->record<kp::OpMemoryBarrier>(Buffers{packedReference, probe}, Access::eTransferWrite,
+                Access::eShaderRead, Stage::eTransfer, Stage::eComputeShader);
+    }
     TensorPass detector;
     auto program = detector.useProgram(gpu, *sequence, assets::hot_pixels, width, height);
     program.setVar(Shader::rawSize, {sensor.width, sensor.height});
     program.setVar(Shader::shift, {geometry.shiftX, geometry.shiftY});
-    program.setVar(Shader::exposure, exposure);
+    program.setVar(Shader::exposure, reference.exposure);
     program.setVar(Shader::noiseS, float(noise.s));
     program.setVar(Shader::noiseO, float(noise.o));
     program.setVar(Shader::threshold, threshold);
-    program.setVar(Shader::capacity, capacity);
-    program.bindInputs(Shader::Reference(packedReference)).writeTo(Shader::Proposals(candidates));
-    sequence->record<kp::OpSyncLocal>(Buffers{candidates})->eval();
+    program.setVar(Shader::black, sensor.black);
+    program.setVar(Shader::white, sensor.white);
+    program.setVar(Shader::shadowCeiling, shadows ? shadowCeiling : 0.f);
+    program.setVar(Shader::packed10, unsigned(packed));
+    program.setVar(Shader::planeWords, planeWords);
+    program.setVar(Shader::listCapacity, listCapacity);
+    program.bindInputs(Shader::Reference(packedReference), Shader::Alternate(probe)).writeTo(Shader::Proposals(candidates));
+    sequence->record<kp::OpMemoryBarrier>(Buffers{candidates}, Access::eShaderWrite,
+            Access::eHostRead, Stage::eComputeShader, Stage::eHost)->eval();
 
-    const auto* words = candidates->data();
-    const unsigned count = words[0];
-    if (count > capacity) {
-        if (stats) stats->rejectedOverfull = true;
-        return {};
+    // Mapped Vulkan memory can be uncached. Read it once in bulk, not one
+    // word per popcount, and never select a partial list in GPU arrival order.
+    const auto* mapped = candidates->data();
+    const auto count = mapped[countIndex];
+    if (count <= listCapacity) {
+        stats.candidates = stats.verifiedCandidates = count;
+        if (!count) return {};
+        std::vector<uint32_t> sites(mapped + countIndex + 1, mapped + countIndex + 1 + count);
+        std::sort(sites.begin(), sites.end());
+        return {sites.begin(), sites.end()};
     }
-    std::vector<std::size_t> sites;
-    sites.reserve(count);
-    for (unsigned i = 0; i < count; ++i) {
-        const auto quad = words[1 + 2 * i];
-        const auto mask = words[2 + 2 * i];
-        const int x = 2 * int(quad % width) - geometry.shiftX;
-        const int y = 2 * int(quad / width) - geometry.shiftY;
-        for (int channel = 0; channel < 4; ++channel)
-            if (mask & (1u << channel))
-                sites.push_back(Index(y + channel / 2) * sensor.width + x + channel % 2);
-    }
-    if (stats) stats->candidates = sites.size();
-    return sites;
+    std::vector<uint32_t> cached(mapped, mapped + countIndex);
+    return selectCandidates(cached.data(), planeWords, budget, stats);
 }
 
-std::vector<std::size_t> confirmPersistentDefects(const std::vector<std::size_t>& candidates,
-                                                 const std::vector<BurstFrame>& frames, int width,
-                                                 NoiseModel noise, Thresholds thresholds, std::size_t limit, HotPixelStats* stats) {
-    if (candidates.empty()) return {};
-    const auto count = std::min<std::size_t>(10, frames.size());
-    std::vector<const BurstFrame*> samples;
-    for (std::size_t i = 0; i < count; ++i)
-        samples.push_back(&frames[i * (frames.size() - 1) / (count - 1)]);
-
-    std::vector<std::size_t> confirmed;
-    for (auto site : candidates) {
-        if (persistent(samples, site, width, noise, thresholds.strong, thresholds.weak)) {
-            if (confirmed.size() == limit) {
-                if (stats) stats->rejectedOverfull = true;
-                return {};
-            }
-            confirmed.push_back(site);
+HotPixelMap detect(BurstState& state, const Samples& samples, HotPixelStats& stats) {
+    const auto& opt = state.options;
+    const auto& settings = opt.tunables;
+    const int width = opt.sensor.width;
+    // These are individual sensor samples, not the denoised merge. A very low
+    // learned read-noise estimate must not turn ordinary shadows into defects.
+    const auto noise = opt.sensorNoise.o > 0 ? opt.sensorNoise : state.result.appliedNoise;
+    const float sigma = std::max(6.f, 4 * float(settings.detectThr));
+    const auto candidates = detectHotPixelCandidates(state.context, opt.sensor, state.reference,
+            samples, noise, sigma * .5f, settings.MAX_HOT_PIXELS, stats);
+    std::vector<float> scores(candidates.size());
+    auto verify = [&](size_t first, size_t last) {
+        for (size_t i = first; i < last; ++i)
+            scores[i] = persistence(samples, candidates[i], opt.sensor, noise, sigma);
+    };
+    if (candidates.size() >= 4096) {
+        const size_t chunk = candidates.size() / 3;
+        auto a = std::async(std::launch::async, verify, 0, chunk);
+        auto b = std::async(std::launch::async, verify, chunk, 2 * chunk);
+        verify(2 * chunk, candidates.size());
+        a.get();
+        b.get();
+    } else verify(0, candidates.size());
+    HotPixelMap confirmed;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        const auto site = candidates[i];
+        const float confidence = scores[i];
+        if (!confidence) continue;
+        // The user's retention limit (including older 2,000-site settings)
+        // must not veto a live burst. Reject implausible detections separately.
+        if (confirmed.size() >= maxHotPixelEntries) {
+            stats.rejectedOverfull = true;
+            return {};
         }
+        confirmed.push_back({samples.front()->exposureNs, uint32_t(site % width), uint32_t(site / width),
+                             confidence, samples.front()->iso});
     }
-    std::sort(confirmed.begin(), confirmed.end());
     return confirmed;
 }
 
-void repairFrames(std::vector<BurstFrame>& frames, const std::vector<std::size_t>& sites,
-                  const Sensor& sensor, NoiseModel noise, float threshold, HotPixelStats* stats) {
-    for (auto& frame : frames) {
-        int count = 0;
-        std::vector<std::uint16_t> repaired;
-        for (auto site : sites) {
-            auto v = neighbors(frame, site, sensor.width);
-            float b = (v[3] + v[4]) * .5f;
-            float center = sample(frame, site);
-            if (center > v.back() && center - b > noiseThreshold(noise, b, threshold)) {
-                repaired.push_back(f32ToF16(replacement(frame, site, sensor, noise, sites)));
-                ++count;
-            } else {
-                repaired.push_back(frame.pixels[site]);
+// Keep old evidence when a site simply misses the proposal threshold. Only
+// a consistent return to black under comparable conditions is a negative vote.
+bool learn(HotPixelMap& history, const HotPixelMap& found, const Samples& samples,
+           const Sensor& sensor, NoiseModel noise, size_t limit) {
+    bool changed = false;
+    size_t matches = 0;
+    const auto& ref = *samples.front();
+    const float dark = std::max(.003f, 2.f * std::sqrt(float(noise.o)));
+    auto next = found.begin();
+    for (auto& p : history) {
+        auto site = p.site(sensor.width);
+        while (next != found.end() && next->site(sensor.width) < site) ++next;
+        if (next != found.end() && next->site(sensor.width) == site) {
+            ++matches;
+            const float prior = p.confidence;
+            p.confidence += (1 - prior) * next->confidence * .5f;
+            changed |= prior != p.confidence;
+            if (ref.exposureNs < p.exposureNs) {
+                changed = true;
+                p.exposureNs = ref.exposureNs;
+                p.iso = ref.iso;
             }
+        } else if (ref.exposureNs >= p.exposureNs && ref.iso >= p.iso &&
+                   std::all_of(samples.begin(), samples.end(), [&](const BurstFrame* f) {
+                       return samples.read(*f, site, samples.lane(site)) < dark;
+                   })) {
+            changed = true;
+            p.confidence -= .15f;
         }
-        if (stats) stats->correctedPerFrame.push_back(count);
-        for (std::size_t i = 0; i < sites.size(); ++i)
-            frame.pixels[sites[i]] = repaired[i];
     }
+    if (!changed && matches == found.size()) return false;
+    history.erase(std::remove_if(history.begin(), history.end(), [](const HotPixel& p) {
+        return p.confidence < .3f;
+    }), history.end());
+    auto bySite = [&](const HotPixel& a, const HotPixel& b) { return a.site(sensor.width) < b.site(sensor.width); };
+    HotPixelMap updated;
+    std::set_union(history.begin(), history.end(), found.begin(), found.end(), std::back_inserter(updated), bySite);
+    if (updated.size() > limit) {
+        std::stable_sort(updated.begin(), updated.end(), [](const HotPixel& a, const HotPixel& b) {
+            return a.confidence > b.confidence;
+        });
+        updated.resize(limit);
+        std::sort(updated.begin(), updated.end(), bySite);
+    }
+    history = std::move(updated);
+    return true;
 }
 
-std::vector<std::size_t> repairHotPixels(gpu::ComputeContext& context, const Sensor& sensor,
-                                        std::vector<BurstFrame>& frames, NoiseModel noise,
-                                        const RepairHotPixelsSettings& settings, HotPixelStats* stats) {
-    if (!canCompareFrames(sensor, frames)) return {};
-    const auto thresholds = detectionThresholds(settings.detectThr);
-    auto candidates = detectHotPixelCandidates(context, sensor, frames.front(), noise,
-                                               thresholds.weak, settings.MAX_HOT_PIXELS, stats);
-    auto defects = confirmPersistentDefects(candidates, frames, sensor.width, noise,
-                                           thresholds, settings.MAX_REASONABLE_HOTPIXELS, stats);
-    repairFrames(frames, defects, sensor, noise, thresholds.weak, stats);
-    return defects;
+struct Repair {
+    size_t site;
+    int64_t minExposureNs;
+    std::array<int, 4> offsets;
+    int diagonal;
+};
+
+// Precompute which interpolation pairs are usable once, not for every frame.
+std::vector<Repair> makeRepairs(const Sensor& sensor, const std::vector<BurstFrame>& frames,
+                                const HotPixelMap& history, const HotPixelMap& found, std::vector<size_t>& sites) {
+    int w = sensor.width;
+    std::vector<Repair> repairs;
+    int64_t longest = 0;
+    for (const auto& f : frames) longest = std::max(longest, f.exposureNs);
+    auto add = [&](const HotPixel& p, int64_t minimum) {
+        if (minimum > longest || p.confidence < .6f) return;
+        const bool odd = (p.x + p.y) % 2;
+        const bool green = odd == (sensor.cfa == 0 || sensor.cfa == 3);
+        const int d = green ? 1 : 2;
+        repairs.push_back({p.site(w), minimum, {2, 2 * w, d * (w + 1), d * (w - 1)}, d});
+    };
+    auto prior = history.begin();
+    for (const auto& p : found) {
+        while (prior != history.end() && prior->site(w) < p.site(w)) {
+            add(*prior, prior->minExposureNs());
+            ++prior;
+        }
+        auto minimum = p.minExposureNs();
+        if (prior != history.end() && prior->site(w) == p.site(w)) {
+            if (prior->confidence >= .6f) minimum = std::min(minimum, prior->minExposureNs());
+            ++prior;
+        }
+        add(p, minimum);
+    }
+    for (; prior != history.end(); ++prior) add(*prior, prior->minExposureNs());
+    for (const auto& r : repairs) sites.push_back(r.site);
+    // Each color class has constant offsets. Walk its sorted neighbors once
+    // instead of doing eight binary searches per correction.
+    size_t cursor[2][4][2]{};
+    for (auto& r : repairs) {
+        for (int k = 0; k < 4; ++k) {
+            int& d = r.offsets[k];
+            auto& pair = cursor[r.diagonal - 1][k];
+            auto contains = [&](size_t& i, size_t target) {
+                while (i < sites.size() && sites[i] < target) ++i;
+                return i < sites.size() && sites[i] == target;
+            };
+            if (contains(pair[0], r.site - d) || contains(pair[1], r.site + d)) d = 0;
+        }
+    }
+    return repairs;
 }
 
+int repairFrame(BurstFrame& f, const std::vector<Repair>& repairs, NoiseModel noise) {
+    int count = 0;
+    for (const auto& r : repairs) {
+        if (r.minExposureNs && f.exposureNs < r.minExposureNs) continue;
+        float sum = 0, mass = 0;
+        for (int k = 0; k < 4; ++k) {
+            const int d = r.offsets[k];
+            if (!d) continue;
+            const float a = halfValue(f.pixels[r.site - d]), b = halfValue(f.pixels[r.site + d]);
+            const float mean = .5f * (a + b);
+            const float epsilon = std::max(1.f / 65535, std::sqrt(float(noise.s * mean + noise.o)));
+            const float weight = 1 / ((k < 2 ? 2.f : 1.41421356f * r.diagonal) * (std::abs(a - b) + epsilon));
+            sum += weight * mean;
+            mass += weight;
+        }
+        if (mass > 0) {
+            f.pixels[r.site] = f32ToF16(sum / mass);
+            ++count;
+        }
+    }
+    return count;
+}
 } // namespace
 
 void RepairHotPixels::run(BurstState& state) {
-    const auto& sensor = state.options.sensor;
+    const auto& opt = state.options;
+    const auto& sensor = opt.sensor;
+    const auto& settings = opt.tunables;
+    auto& frames = state.frames;
+    const auto& ref = frames.front();
+    HotPixelStats local;
+    auto& stats = opt.hotPixelStats ? *opt.hotPixelStats : local;
+    stats = {};
+    if (sensor.cfa < 0 || sensor.cfa > 3 || sensor.width < 10 || sensor.height < 10) return;
+    Samples samples(sensor);
+    for (const auto& f : frames) {
+        if (f.cropOrigin != ref.cropOrigin || f.binned != ref.binned) return;
+        if (f.exposureNs == ref.exposureNs && f.iso == ref.iso) samples.push_back(&f);
+    }
+    // Bound the sparse CPU work, keeping samples spread across the burst.
+    if (samples.size() > maxSamples) {
+        for (size_t i = 0; i < maxSamples; ++i) samples[i] = samples[i * (samples.size() - 1) / (maxSamples - 1)];
+        samples.resize(maxSamples);
+    }
+    const bool search = settings.enableHotPixelDetection && samples.size() >= 3;
+    HotPixelMap history;
+    if (!opt.hotPixelDirectory.empty()) {
+        std::lock_guard lock(hotPixelStorageMutex);
+        history = loadHotPixels(opt, ref);
+    }
+
+    // Start Halide from the last trustworthy map. Never correct the detector's
+    // input in place: doing so would hide real defects and decay their confidence.
+    // A local promise also unblocks the worker on exception before its owner joins.
+    std::optional<std::promise<FrameRepair>> pending;
+    if (search && state.useHalide && !history.empty()) {
+        std::vector<size_t> sites;
+        auto prior = makeRepairs(sensor, frames, history, {}, sites);
+        if (std::any_of(prior.begin(), prior.end(), [&](const Repair& r) { return r.minExposureNs <= ref.exposureNs; })) {
+            BurstFrame preview;
+            preview.pixels = ref.pixels;
+            preview.exposureNs = ref.exposureNs;
+            if (repairFrame(preview, prior, state.result.appliedNoise)) {
+                auto applyHistory = [prior = std::move(prior), noise = state.result.appliedNoise](BurstFrame& f) {
+                    repairFrame(f, prior, noise);
+                };
+                startAlignment(state, {std::move(preview.pixels), std::move(sites), std::move(applyHistory),
+                                       pending.emplace().get_future()});
+                state.mark("startMappedAlignment");
+            }
+        }
+    }
+    auto found = search ? detect(state, samples, stats) : HotPixelMap{};
+    if (search && settings.updateHotPixelMap && !stats.rejectedOverfull && !opt.hotPixelDirectory.empty() &&
+        ref.exposureNs > 0 && ref.iso > 0) {
+        // A reset or another capture may have committed during detection. Learn
+        // against current storage, not the provisional alignment snapshot.
+        std::lock_guard lock(hotPixelStorageMutex);
+        history = loadHotPixels(opt, ref);
+        if (learn(history, found, samples, sensor, state.result.appliedNoise, settings.MAX_REASONABLE_HOTPIXELS))
+            saveHotPixels(opt, ref, history);
+    }
     auto& sites = state.result.hotPixelSites;
-    sites = repairHotPixels(state.context, sensor, state.frames, state.result.appliedNoise,
-                            state.options.tunables, state.options.hotPixelStats);
-    if (!sites.empty())
-        refreshRepairedReference(state.reference, sensor, state.result.geometry, state.frames.front(), sites);
+    auto repairs = makeRepairs(sensor, frames, history, found, sites);
+    if (opt.hotPixelStats) stats.correctedPerFrame.resize(frames.size());
+    if (!repairs.empty()) {
+        state.repairFrame = [repairs = std::move(repairs), noise = state.result.appliedNoise,
+                             stats = opt.hotPixelStats](BurstFrame& f, size_t index) {
+            int count = repairFrame(f, repairs, noise);
+            if (stats) stats->correctedPerFrame[index] = count;
+        };
+        // Halide owns every alternate, including already normalized inputs.
+        const size_t count = state.useHalide ? 1 : frames.size();
+        for (size_t i = 0; i < count; ++i) state.repairFrame(frames[i], i);
+        refreshRepairedReference(state.reference, sensor, state.result.geometry, ref, sites);
+    }
+    // Even an empty final plan must release the first alternate.
+    if (pending) {
+        pending->set_value(std::move(state.repairFrame));
+        // Halide owns its preview; the final reference is already packed.
+        std::vector<uint16_t>().swap(frames.front().pixels);
+    }
 }
 
 PHOTON_NODE(RepairHotPixels, ());

@@ -5,14 +5,24 @@
 #pragma once
 
 #include "Burst.hpp"
-#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include <atomic>
 #include <future>
-#endif
 
 namespace photon::esd4d {
 
 struct BurstState;
+using FrameRepair = std::function<void(BurstFrame&, std::size_t)>;
+
+// Use the same history for the reference pyramid and first match. A fixed
+// boundary keeps motion independent of which thread wins the race.
+struct AlignmentPreview {
+    std::vector<std::uint16_t> reference;
+    std::vector<std::size_t> sites;
+    std::function<void(BurstFrame&)> applyHistory;
+    std::future<FrameRepair> repairs;
+};
+
+void startAlignment(BurstState&, AlignmentPreview preview = {});
 
 struct MatchedFrame {
     size_t index;
@@ -24,7 +34,7 @@ struct MatchedFrame {
 // outlive this object, including while the Halide producer is joining.
 class BurstAlignment {
   public:
-    BurstAlignment(BurstState&, std::vector<std::size_t> order);
+    BurstAlignment(BurstState&, std::vector<std::size_t> order, AlignmentPreview);
     ~BurstAlignment();
     BurstAlignment(const BurstAlignment&) = delete;
     BurstAlignment& operator=(const BurstAlignment&) = delete;

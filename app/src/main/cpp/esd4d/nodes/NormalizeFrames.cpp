@@ -37,19 +37,22 @@ void NormalizeFrames::run(BurstState& state) {
     const auto& options = state.options;
     auto& frames = state.frames;
     const auto geometry = validateInputs(options, frames);
-    const bool streamAlternates = !options.tunables.enableHotPixelCorrection && state.useHalide;
+    const bool streamAlternates = state.useHalide;
     for (auto& frame : frames) {
         if (!std::isfinite(frame.layerMultiplier) || frame.layerMultiplier <= 0 ||
             !std::isfinite(frame.exposure()))
             throw std::invalid_argument("Invalid exposure multiplier");
         if (!frame.packedRaw10.empty()) {
-            if (!streamAlternates || &frame == &frames.front()) frame.decodeRaw10(options.sensor);
+            // The detector and alignment worker can read the same packed alternates.
+            if (frame.packedRaw10.size() < (uint64_t(options.sensor.width) * options.sensor.height * 10 + 7) / 8)
+                throw std::invalid_argument("Invalid packed RAW10 plane");
+            if (!streamAlternates || &frame == &frames.front()) frame.useDecodedRaw10(frame.unpackRaw10(options.sensor));
         } else {
             normalizeBayer(options.sensor, frame.pixels, frame.format);
             frame.format = SampleFormat::NormalizedF16;
         }
     }
-    checkMergeLimits(state.context, geometry, options.tunables.mergeType == MergeType::cfaCoverage);
+    checkMergeLimits(state.context, geometry, options.tunables.mergeType != MergeType::current);
     state.result.geometry = geometry;
 }
 

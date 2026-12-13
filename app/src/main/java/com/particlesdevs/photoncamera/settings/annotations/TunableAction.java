@@ -15,6 +15,8 @@ import java.lang.annotation.Target;
 public @interface TunableAction {
     String title();
     String description() default "";
+    /** Optional public static String method on the same class. Keep its name for reflection. */
+    String summaryMethod() default "";
     String category() default "General";
     String confirmation() default "";
     String successMessage() default "Action completed";

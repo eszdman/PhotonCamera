@@ -23,9 +23,13 @@ struct BurstFrame {
     std::optional<std::array<float, 9>> homography;
     // Owned until the first consumer needs a normalized Bayer plane.
     std::vector<std::uint8_t> packedRaw10;
+    std::int64_t exposureNs = 0; // Actual shutter time, not the relative merge weight.
     float exposure() const { return 1.f / layerMultiplier; }
-    void decodeRaw10(const Sensor& sensor) {
-        pixels = unpackNormalizedRaw10(sensor, packedRaw10.data(), packedRaw10.size());
+    std::vector<std::uint16_t> unpackRaw10(const Sensor& sensor) const {
+        return unpackNormalizedRaw10(sensor, packedRaw10.data(), packedRaw10.size());
+    }
+    void useDecodedRaw10(std::vector<std::uint16_t> decoded) {
+        pixels = std::move(decoded);
         format = SampleFormat::NormalizedF16;
         std::vector<std::uint8_t>().swap(packedRaw10);
     }
@@ -41,7 +45,8 @@ struct NoiseCalibration {
 using MotionProvider = std::function<Warp(std::size_t, const BurstFrame&, const BurstFrame&)>;
 struct HotPixelStats {
     std::size_t candidates = 0;
-    bool rejectedOverfull = false;
+    std::size_t verifiedCandidates = 0;
+    bool rejectedOverfull = false; // Confirmed defects exceeded the sensor safety limit.
     std::vector<int> correctedPerFrame;
 };
 struct BurstOptions {
@@ -58,6 +63,9 @@ struct BurstOptions {
     std::function<void(size_t, Warp&)> inspectMotion;
     std::function<void(size_t, float, float, float, const uint32_t*, const uint32_t*, const uint32_t*)> inspectMerge;
     HotPixelStats* hotPixelStats = nullptr;
+    // Caller scopes this directory to the physical camera and source resolution.
+    // Empty for anonymous captures; never mix their history with a real sensor.
+    std::filesystem::path hotPixelDirectory;
     float alignmentNoiseScale = 1;
     std::filesystem::path pipelineCacheDirectory;
     CaptureTimings* timings = nullptr;

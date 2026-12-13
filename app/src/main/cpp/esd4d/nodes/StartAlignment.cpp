@@ -22,10 +22,14 @@ std::vector<std::size_t> mergeOrder(const std::vector<BurstFrame>& frames) {
 
 class StartAlignment final : public BurstNode {
     void run(BurstState& state) override {
-        state.alignment.emplace(state, mergeOrder(state.frames));
+        if (!state.alignment) startAlignment(state);
     }
 };
 } // namespace
+
+void startAlignment(BurstState& state, AlignmentPreview preview) {
+    state.alignment.emplace(state, mergeOrder(state.frames), std::move(preview));
+}
 
 PHOTON_NODE(StartAlignment, ());
 } // namespace photon::esd4d

@@ -18,6 +18,8 @@ struct BurstState {
     bool useHalide;
     BurstResult result{};
     PackedReference reference;
+    // The Halide worker repairs alternates after decode and before matching.
+    FrameRepair repairFrame;
     std::optional<BurstAlignment> alignment;
 
     void mark(const char* name) const {

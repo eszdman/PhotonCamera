@@ -3,6 +3,7 @@
 //
 
 #include "esd4d/Alignment.hpp"
+#include "esd4d/HotPixelMap.hpp"
 #include "noise/NoiseNetwork.hpp"
 #include "KernelSupportOwner.hpp"
 #include "esd4d/Tunables.hpp"
@@ -44,7 +45,32 @@ void* buffer(JNIEnv* env, jobject object, std::size_t bytes) {
     }
     throw std::invalid_argument("Invalid direct camera buffer");
 }
+std::filesystem::path directory(JNIEnv* env, jstring value) {
+    if (!value) throw std::invalid_argument("Missing directory");
+    auto path = env->GetStringUTFChars(value, nullptr);
+    checkJava(env);
+    try {
+        std::filesystem::path result(path);
+        env->ReleaseStringUTFChars(value, path);
+        return result;
+    } catch (...) {
+        env->ReleaseStringUTFChars(value, path);
+        throw;
+    }
+}
 } // namespace
+
+extern "C" JNIEXPORT jlong JNICALL Java_com_particlesdevs_photoncamera_settings_HotPixelStore_savedHotPixels(
+    JNIEnv* env, jclass, jstring root, jboolean reset) {
+    try {
+        auto path = directory(env, root);
+        if (!reset) return static_cast<jlong>(countSavedHotPixels(path));
+        resetHotPixelMaps(path);
+    } catch (const std::exception& e) {
+        report(env, e);
+    }
+    return 0;
+}
 
 #ifdef PHOTON_BURST_REPLAY
 #include "replayDiagnostics.hpp"
@@ -52,7 +78,7 @@ void* buffer(JNIEnv* env, jobject object, std::size_t bytes) {
 
 extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_processor_KomputeBurst_add(
     JNIEnv* env, jclass, jlong handle, jobject raw, jint bits, jboolean fp16, jfloat exposure, jint iso,
-    jint x, jint y, jboolean binned, jfloatArray matrix) {
+    jlong exposureNs, jint x, jint y, jboolean binned, jfloatArray matrix) {
     try {
         auto& shot = capture(handle);
         auto& sensor = shot.options.sensor;
@@ -60,6 +86,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         BurstFrame frame;
         frame.layerMultiplier = exposure;
         frame.iso = iso;
+        frame.exposureNs = exposureNs;
         frame.cropOrigin = {x, y};
         frame.binned = binned;
         if (matrix) {
@@ -118,16 +145,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
         env->GetDoubleArrayRegion(tunables, 0, values.size(), values.data());
         checkJava(env);
         photon::tuning::inject(opt.tunables, values);
-        auto path = env->GetStringUTFChars(cache, nullptr);
-        if (!path)
-            return nullptr;
-        try {
-            opt.pipelineCacheDirectory = path;
-        } catch (...) {
-            env->ReleaseStringUTFChars(cache, path);
-            throw;
-        }
-        env->ReleaseStringUTFChars(cache, path);
+        opt.pipelineCacheDirectory = directory(env, cache);
 #if ESD4D_FLOWNET
         if (opt.tunables.alignerSelect == AlignerSelect::flownet && !opt.tunables.gyroOnly)
             opt.motion = makeFlowNetMotion(opt.sensor, AAssetManager_fromJava(env, assets));
@@ -140,17 +158,20 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
             checkJava(env);
             return id;
         };
+        if (opt.tunables.enableHotPixelCorrection && !replay) {
+            auto dir = static_cast<jstring>(env->CallObjectMethod(self, method("hotPixelDirectory", "()Ljava/lang/String;")));
+            checkJava(env);
+            if (dir) opt.hotPixelDirectory = directory(env, dir);
+        }
         auto collect = method("collect", "(JZ)V");
         auto calibration = method("calibration", "(ZDDF)[D");
         auto bayer = method("allocateBayer", "(I)Ljava/nio/ByteBuffer;");
         auto kernels = method("allocateKernels", "(IIF)Ljava/nio/ByteBuffer;");
         auto noise = method("appliedNoise", "(DD)V");
-#ifdef PHOTON_BURST_REPLAY
         HotPixelStats hotPixelStats;
-        if (replay) {
-            configureReplay(env, replay, opt);
-            opt.hotPixelStats = &hotPixelStats;
-        }
+        if (opt.tunables.enableHotPixelCorrection) opt.hotPixelStats = &hotPixelStats;
+#ifdef PHOTON_BURST_REPLAY
+        if (replay) configureReplay(env, replay, opt);
 #else
         if (replay) throw std::invalid_argument("Replay diagnostics require a debug build");
 #endif
@@ -209,6 +230,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
         }
         timing.mark("releaseNativeOutput");
         auto summary = timing.summary();
+        if (opt.hotPixelStats) {
+            const auto& counts = hotPixelStats.correctedPerFrame;
+            summary += "\n HotPixels: detection=" + std::to_string(opt.tunables.enableHotPixelDetection) +
+                       " candidates=" + std::to_string(hotPixelStats.candidates) +
+                       " checked=" + std::to_string(hotPixelStats.verifiedCandidates) +
+                       " overfull=" + std::to_string(hotPixelStats.rejectedOverfull) +
+                       " correctedRef=" + std::to_string(counts.empty() ? 0 : counts.front()) +
+                       " sensorS=" + std::to_string(opt.sensorNoise.s) + " sensorO=" + std::to_string(opt.sensorNoise.o);
+        }
         const auto gpuStages = gpu.summary();
         if (!gpuStages.empty()) summary += "\n VulkanMergeGpuMs=" + gpuStages;
         const auto worker = alignmentWorker.summary();

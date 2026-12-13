@@ -156,6 +156,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
                 if (std::isfinite(v[4]) && v[4]>0) c.profile.focalLength=v[4];
             }
             c.append(std::move(f.pixels),SampleFormat::SensorU16,int(v[0]),float(v[1]));
+            // Match shutter times for temporal voting, but never train the local sensor from an archive.
+            const double exposureNs = v[2] * 1e9;
+            if (exposureNs > 0 && exposureNs < double(INT64_MAX)) c.frames.back().exposureNs = std::llround(exposureNs);
         },[&](const photon::crawstill::FrameTiming& timing){
             c.recordCrawTiming(timing);
         }, availableBytes);
