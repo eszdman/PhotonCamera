@@ -125,7 +125,14 @@
     <string name="reset">Reset All</string>
     <string name="reset_preferences_warning">This will reset all settings to their default values. Continue?</string>
     <string name="backup">Backup</string>
-    <string name="backup_summary_json">Export all settings to JSON (includes per-lens settings)</string>
+    <string name="backup_summary_json">Choose what to export to JSON</string>
+    <string name="export_filename">File name</string>
+    <string name="export_tunable">Tunable settings</string>
+    <string name="export_general_settings">General settings</string>
+    <string name="export_per_lens">Per-lens settings</string>
+    <string name="export_noise_model">Calibrated adaptive noise model</string>
+    <string name="export_none">Select at least one category to export</string>
+    <string name="export_no_calibration">No calibrated noise model available</string>
     <string name="app_will_restart">App Will Restart</string>
     <string name="restore">Restore</string>
     <string name="restore_summary_json">Import settings from JSON or XML file</string>

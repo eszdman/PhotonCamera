@@ -49,6 +49,7 @@ import com.particlesdevs.photoncamera.settings.BackupRestoreUtil;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.settings.SettingsManager;
 import com.particlesdevs.photoncamera.settings.TunablePreferenceGenerator;
+import com.particlesdevs.photoncamera.ui.settings.custompreferences.BackupPreferences;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.ResetPreferences;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
@@ -738,8 +739,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
             if (restorePref != null) {
                 restorePref.setSummary(mContext.getString(R.string.restore_summary_json));
                 restorePref.setOnPreferenceChangeListener((preference, newValue) -> {
-                    String restoreResult = BackupRestoreUtil.restorePreferences(mContext, newValue.toString());
-                    Snackbar.make(mRootView, restoreResult, Snackbar.LENGTH_LONG).show();
+                    Context context = mContext.getApplicationContext();
+                    runBackupTask(() -> BackupRestoreUtil.restorePreferences(context, newValue.toString()));
                     return true;
                 });
             }
@@ -748,17 +749,30 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
 
         private void setBackupPref() {
             activity.runOnUiThread(()-> {
-                Preference backupPref = findPreference(mContext.getString(R.string.pref_backup_preferences_key));
+                BackupPreferences backupPref = findPreference(mContext.getString(R.string.pref_backup_preferences_key));
                 if (backupPref != null) {
                     backupPref.setSummary(mContext.getString(R.string.backup_summary_json));
                     backupPref.setOnPreferenceChangeListener((preference, newValue) -> {
-                        String backupResult = BackupRestoreUtil.backupSettings(mContext, newValue.toString());
-                        Snackbar.make(mRootView, backupResult, Snackbar.LENGTH_LONG).show();
+                        java.util.EnumSet<BackupRestoreUtil.Section> sections = backupPref.selectedSections();
+                        Context context = mContext.getApplicationContext();
+                        runBackupTask(() -> BackupRestoreUtil.backupSettings(context, newValue.toString(), sections));
                         return true;
                     });
                 }
            });
         }
+
+        private void runBackupTask(java.util.function.Supplier<String> task) {
+            View root = mRootView;
+            Activity owner = activity;
+            new Thread(() -> {
+                String result = task.get();
+                owner.runOnUiThread(() -> {
+                    if (root.isAttachedToWindow()) Snackbar.make(root, result, Snackbar.LENGTH_LONG).show();
+                });
+            }, "SettingsBackup").start();
+        }
+
         private void setSupportedDevices() {
             activity.runOnUiThread(()-> {
                 Preference preference = findPreference(PreferenceKeys.Key.ALL_DEVICES_NAMES_KEY.mValue);

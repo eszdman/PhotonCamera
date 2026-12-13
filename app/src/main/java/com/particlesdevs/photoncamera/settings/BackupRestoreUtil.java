@@ -27,92 +27,67 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
+import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class BackupRestoreUtil {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     
-    /**
-     * Export all settings to JSON format, including per-lens settings
-     */
-    public static String backupSettings(Context context, String fileName) {
+    public enum Section { TUNABLE, SETTINGS, PER_LENS, NOISE_MODEL }
+
+    public static String backupSettings(Context context, String fileName, EnumSet<Section> sections) {
         try {
+            if (sections.isEmpty()) return context.getString(R.string.export_none);
             if (fileName.equals("")) {
                 throw new IOException(context.getString(R.string.empty_file_name_error));
             }
             
-            // Ensure tunable classes are registered before export
-            // This is necessary even if the tunable settings screen was never opened
-            TunableSettingsManager.ensureTunableClassesRegistered();
-            
-            // Create the export data structure
-            Map<String, Object> exportData = new HashMap<>();
-            
-            // Get all SharedPreferences files
-            String packageName = context.getPackageName();
-            
-            // Export main preferences (excluding per-lens keys and tunable settings)
-            SharedPreferences mainPrefs = PreferenceManager.getDefaultSharedPreferences(context);
-            Map<String, ?> mainPrefsMap = mainPrefs.getAll();
-            // Filter out tunable settings - they are exported separately in tunable_settings section
-            Map<String, Object> filteredMainPrefs = new HashMap<>();
-            for (Map.Entry<String, ?> entry : mainPrefsMap.entrySet()) {
-                String key = entry.getKey();
-                if (key != null && !key.startsWith("pref_tunable_")) {
-                    filteredMainPrefs.put(key, entry.getValue());
-                }
+            Map<String, Object> exportData = new LinkedHashMap<>();
+            if (sections.contains(Section.SETTINGS)) {
+                Map<String, ?> prefs = new HashMap<>(PreferenceManager.getDefaultSharedPreferences(context).getAll());
+                prefs.keySet().removeIf(key -> key == null || key.startsWith("pref_tunable_")
+                        || key.startsWith("settings_for_camera_"));
+                exportData.put("main_preferences", prefs);
             }
-            exportData.put("main_preferences", filteredMainPrefs);
-            
-            // Export per-lens settings as an array (more human-readable)
-            String perLensFileName = context.getString(R.string._per_lens);
-            SharedPreferences perLensPrefs = context.getSharedPreferences(packageName + perLensFileName, Context.MODE_PRIVATE);
-            Map<String, ?> perLensPrefsMap = perLensPrefs.getAll();
-            
-            if (!perLensPrefsMap.isEmpty()) {
-                java.util.List<Map<String, Object>> perLensArray = new java.util.ArrayList<>();
-                
-                for (Map.Entry<String, ?> entry : perLensPrefsMap.entrySet()) {
-                    String key = entry.getKey();
-                    // Keys are like "settings_for_camera_0", extract the camera ID
-                    if (key.startsWith("settings_for_camera_")) {
-                        String cameraId = key.substring("settings_for_camera_".length());
-                        
-                        Map<String, Object> cameraSettings = new HashMap<>();
-                        cameraSettings.put("id", cameraId);
-                        
-                        // Parse the JSON string to a map for better readability
-                        String jsonString = entry.getValue().toString();
-                        try {
-                            Map<String, ?> settingsMap = GSON.fromJson(jsonString, HashMap.class);
-                            cameraSettings.put("settings", settingsMap);
-                        } catch (Exception e) {
-                            // If parsing fails, store as string
-                            cameraSettings.put("settings", jsonString);
-                        }
-                        
-                        perLensArray.add(cameraSettings);
-                    }
+            if (sections.contains(Section.PER_LENS)) {
+                SharedPreferences prefs = context.getSharedPreferences(
+                        context.getPackageName() + context.getString(R.string._per_lens), Context.MODE_PRIVATE);
+                com.google.gson.JsonArray lenses = new com.google.gson.JsonArray();
+                for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+                    if (!entry.getKey().startsWith("settings_for_camera_")) continue;
+                    JsonObject lens = new JsonObject();
+                    lens.addProperty("id", entry.getKey().substring("settings_for_camera_".length()));
+                    JsonObject settings = JsonParser.parseString(entry.getValue().toString()).getAsJsonObject();
+                    settings.keySet().removeIf(key -> key.startsWith("pref_tunable_"));
+                    lens.add("settings", settings);
+                    lenses.add(lens);
                 }
-                
-                if (!perLensArray.isEmpty()) {
-                    exportData.put("per_lens_settings", perLensArray);
+                if (lenses.size() > 0) exportData.put("per_lens_settings", lenses);
+            }
+            if (sections.contains(Section.NOISE_MODEL)) {
+                com.google.gson.JsonArray models = DynamicNoiseStore.dynamicNoiseStore.exportProfiles();
+                if (models.size() == 0 && sections.size() == 1) {
+                    return context.getString(R.string.export_no_calibration);
                 }
+                exportData.put("adaptive_noise_model", models);
             }
-            
-            // Export tunable settings (only non-default values)
-            Map<String, Object> tunableSettings = TunableSettingsManager.exportTunableSettings(context);
-            if (!tunableSettings.isEmpty()) {
-                exportData.put("tunable_settings", tunableSettings);
-            }
-            
+
             // Add metadata
             Map<String, String> metadata = new HashMap<>();
-            metadata.put("version", "2.1"); // Increment version to include tunable settings
+            metadata.put("version", "2.3");
             metadata.put("format", "json");
             metadata.put("timestamp", String.valueOf(System.currentTimeMillis()));
             exportData.put("metadata", metadata);
+
+            // Keep the embedded LUT at the end, after all human-readable settings.
+            if (sections.contains(Section.TUNABLE)) {
+                TunableSettingsManager.ensureTunableClassesRegistered();
+                Map<String, Object> tunables = new LinkedHashMap<>(TunableSettingsManager.exportTunableSettings(context));
+                LutBackup.embed(context, tunables);
+                exportData.put("tunable_settings", tunables);
+            }
             
             String nameWithExt = fileName.endsWith(".json") ? fileName : fileName.concat(".json");
             if (SimpleStorageHelper.hasStorageAccess(context)) {
@@ -204,12 +179,21 @@ public class BackupRestoreUtil {
         }
     }
     
-    private static void applyRestoredJson(Context context, JsonObject root) {
+    private static void applyRestoredJson(Context context, JsonObject root) throws IOException {
+        if (root.has("tunable_settings")) {
+            LutBackup.restore(context, root.getAsJsonObject("tunable_settings"));
+        }
+        if (root.has("adaptive_noise_model")) {
+            DynamicNoiseStore.dynamicNoiseStore.importProfiles(root.getAsJsonArray("adaptive_noise_model"));
+        }
         String packageName = context.getPackageName();
         if (root.has("main_preferences")) {
             SharedPreferences mainPrefs = PreferenceManager.getDefaultSharedPreferences(context);
             SharedPreferences.Editor editor = mainPrefs.edit();
-            editor.clear();
+            // General settings and tunables share the same preference file.
+            for (String key : mainPrefs.getAll().keySet()) {
+                if (root.has("tunable_settings") || !key.startsWith("pref_tunable_")) editor.remove(key);
+            }
             JsonObject mainPrefsObj = root.getAsJsonObject("main_preferences");
             for (String key : mainPrefsObj.keySet()) {
                 putJsonValueToEditor(editor, key, mainPrefsObj.get(key));
