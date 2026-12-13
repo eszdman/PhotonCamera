@@ -104,6 +104,30 @@ int main() try {
     }
     if (alignedCoverage.result() != sourceCoverage.result())
         throw std::runtime_error("Aligned replay lost CFA coverage weights");
+    // The desktop robust shader and the Android pooled shader (also used for
+    // coverage on desktop) must both follow the reference ellipse. A residual
+    // stripe aligned with its long axis should be rejected more strongly.
+    for (bool coverage : {false, true}) {
+        auto center = [&](int slope, uint32_t scales, uint32_t rho) {
+            PackedQuads kernels(map.size());
+            for (size_t i = 0; i < kernels.size(); i += 2) {
+                kernels[i] = scales;
+                kernels[i + 1] = 0x3c000000u | rho;
+            }
+            auto stripe = base;
+            for (int dy = -5; dy <= 5; ++dy) {
+                int index = 2 * ((7 + dy) * 20 + 10 + slope * dy);
+                stripe[index] = stripe[index + 1] = 0x36003600; // 0.375, two residual sigmas above base
+            }
+            RobustMerge merge(context, g, base, kernels, true, false, coverage);
+            merge.addAligned(stripe, 0, 1.f / 512.f, 1);
+            return merge.result()[2 * (7 * 20 + 10)] & 0xffffu; // positive binary16, ordered by value
+        };
+        if (center(0, 0x38004000, 0) >= center(0, 0x40003800, 0)) // (sy,sx) = (2,0.5) vs (0.5,2)
+            throw std::runtime_error("Merge ignored KernelNet axes");
+        if (center(1, 0x40004000, 0x3b00) >= center(1, 0x40004000, 0xbb00)) // rho = +/-0.875
+            throw std::runtime_error("Merge ignored KernelNet correlation");
+    }
     // A caller can abandon a burst with both slots in flight.
     queued.submitFrame(base, warp, 0, 16, 1);
     queued.submitFrame(base, warp, 0, 16, 1);

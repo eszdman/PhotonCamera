@@ -66,20 +66,26 @@ vec4 frameFraction(ivec2 p, float accept, vec4 baseValue, vec4 frame) {
 }
 #endif
 
+// Same precision matrix as desktop: KernelNet stores (sigmaY, sigmaX, rho).
+vec3 kernelPrecision(ivec2 xy) {
+    vec4 kernel = texture(kernelsMap, vec2(xy) / (2.0 * vec2(textureSize(kernelsMap, 0))));
+    float s1 = max(kernel.x, EPS), s2 = max(kernel.y, EPS);
+    float rho = clamp(kernel.z, -1.0 + EPS, 1.0 - EPS);
+    float det = max(1.0 - rho * rho, EPS);
+    return vec3(1.0 / (s2 * s2 * det), -rho / (s1 * s2 * det), 1.0 / (s1 * s1 * det));
+}
+
+float tapWeight(vec3 p, float i, float j) {
+    return exp(-(p.x * i * i + 2.0 * p.y * i * j + p.z * j * j));
+}
+
 // The edge path counts only valid sites and shares one tap weight between the two greens.
 void combine(bool masked) {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(outTexture);
     if (any(greaterThanEqual(xy, size)))
         return;
-    vec4 kernelParams = texture(kernelsMap, vec2(xy) / vec2(2.0 * vec2(textureSize(kernelsMap, 0)))).rgba;
-    float s1 = max(kernelParams.x, EPS);
-    float s2 = max(kernelParams.y, EPS);
-    float rho = clamp(kernelParams.z, -1.0 + EPS, 1.0 - EPS);
-    float det = max(1.0 - rho * rho, EPS);
-    float a = 1.0 / (s1 * s1 * det);  // dy² (j) coefficient
-    float b = -rho / (s1 * s2 * det); // dy*dx (i*j) coefficient
-    float c = 1.0 / (s2 * s2 * det);  // dx² (i) coefficient
+    vec3 p = kernelPrecision(xy);
     vec4 base = imageLoad(inTexture, xy);
     ivec2 flow = ivec2(0);
     vec4 diff = imageLoad(diffTexture, xy + flow);
@@ -92,7 +98,6 @@ void combine(bool masked) {
     vec4 exposure2 = vec4(0.0);
     vec4 exposureZ = vec4(0.0);
     for (float i = -5.0; i <= 5.0; i += 1.0) {
-        float qi = c * i * i;
         for (float j = -5.0; j <= 5.0; j += 1.0) {
             ivec2 offset = ivec2(i, j);
             vec4 valid = vec4(1.0);
@@ -106,8 +111,7 @@ void combine(bool masked) {
             vec4 neighborBayer = imageLoad(inTexture, xy + offset);
             exposure2 += neighborBayer * valid;
             exposureZ += valid;
-            float q = qi + 2.0 * b * i * j + a * j * j;
-            float w = exp(-1.0 * q);
+            float w = tapWeight(p, i, j);
             vec4 r = neighborDiff - neighborBayer;
             r *= valid;
             vec4 rAbs = abs(r);
@@ -167,39 +171,25 @@ void loadTile() {
 
 void combineInterior() {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
-    vec4 kernel = texture(kernelsMap, vec2(xy) / (2.0 * vec2(textureSize(kernelsMap, 0))));
-    float s1 = max(kernel.x, EPS), s2 = max(kernel.y, EPS);
-    float rho = clamp(kernel.z, -1.0 + EPS, 1.0 - EPS);
-    float det = max(1.0 - rho * rho, EPS);
-    // Preserve the area of the predicted ellipse with a circular, separable Gaussian.
-    float k = 1.0 / (s1 * s2 * sqrt(det));
-    float axis[6] = float[6](1.0, exp(-k), exp(-4.0 * k), exp(-9.0 * k), exp(-16.0 * k), exp(-25.0 * k));
+    vec3 p = kernelPrecision(xy);
+    ivec2 local = ivec2(gl_LocalInvocationID.xy) + ivec2(5);
+    int center = local.y * int(tileWidth) + local.x;
+    vec4 sums = guideTile[center];
     float z = 1.0, z2 = 1.0;
-    for (int d = 1; d <= 5; ++d) {
-        z += 2.0 * axis[d];
-        z2 += 2.0 * axis[d] * axis[d];
-    }
-    z *= z;
-    z2 *= z2;
-    float absSum = float(0.0), signedSum = float(0.0), energySum = float(0.0);
-    float exposureSum = float(0.0);
-    for (int ix = -5; ix <= 5; ++ix) {
-        float i = float(ix);
-        float row = axis[abs(ix)];
-        for (int jy = -5; jy <= 5; ++jy) {
-            float j = float(jy);
-            float w = row * axis[abs(jy)];
-            ivec2 localTap = ivec2(gl_LocalInvocationID.xy) + ivec2(ix + 5, jy + 5);
-            int k = localTap.y * int(tileWidth) + localTap.x;
-
-            float baseGuide = guideTile[k].x;
-            float guide = guideTile[k].y;
-            exposureSum += baseGuide;
-            signedSum += guide * w;
-            absSum += guideTile[k].z * w;
-            energySum += guideTile[k].w * w;
+    // Even a tilted ellipse has w(i,j) == w(-i,-j). Visit all 121 taps
+    // with 60 exponentials plus the unit center, retaining the signed cross term.
+    for (int dy = 0; dy <= 5; ++dy) {
+        for (int dx = (dy == 0 ? 1 : -5); dx <= 5; ++dx) {
+            int offset = dy * int(tileWidth) + dx;
+            vec4 pairSum = guideTile[center + offset] + guideTile[center - offset];
+            float w = tapWeight(p, float(dx), float(dy));
+            sums.x += pairSum.x; // Unweighted brightness for the noise model.
+            sums.yzw += pairSum.yzw * w;
+            z += 2.0 * w;
+            z2 += 2.0 * w * w;
         }
     }
+    float exposureSum = sums.x, signedSum = sums.y, absSum = sums.z, energySum = sums.w;
     float accepted = supportInitialized ? max(imageLoad(supportTexture, xy).r, 1.0) : 1.0;
     float normalization = z + 0.001;
     float invEff = sqrt(z2 + 0.001) / normalization;
