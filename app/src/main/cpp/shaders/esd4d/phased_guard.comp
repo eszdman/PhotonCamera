@@ -10,46 +10,74 @@ layout(push_constant) uniform Parameters {
     uint frameIndex;
 };
 #include "rapid_stencil.glsl"
-layout(rgba16f,binding=0) uniform readonly image2D Base;
-layout(rgba16f,binding=1) uniform readonly image2D Aligned;
-layout(rgba32f,binding=2) uniform readonly image2D Stencil;
+layout(binding=0) uniform sampler2D Base;
+layout(binding=1) uniform sampler2D Aligned;
+layout(binding=2) uniform sampler2D Stencil;
 layout(r32f,binding=3) uniform image2D Support;
 layout(r32f,binding=4) uniform image2D SquaredSupport;
 layout(rgba16f,binding=5) uniform writeonly image2D Output;
 
+void accumSide(ivec2 q, float w, inout vec4 signedSum, inout vec4 baseSum,
+               inout vec4 magnitude, inout vec4 energy, inout float mass, inout float squares) {
+    vec4 tap = texelFetch(Base, q, 0);
+    vec4 r = texelFetch(Aligned, q, 0) - tap;
+    signedSum += w*r;
+    baseSum += w*tap;
+    magnitude += w*abs(r);
+    energy += w*r*r;
+    mass += w;
+    squares += w*w;
+}
+
+void accumPair(ivec2 p, ivec2 d, int code, inout vec4 signedSum, inout vec4 baseSum,
+               inout vec4 magnitude, inout vec4 energy, inout float mass, inout float squares) {
+    int c0 = code & 15;
+    if (c0 != 0) accumSide(p + d, float(c0) / 15., signedSum, baseSum, magnitude, energy, mass, squares);
+    int c1 = (code >> 4) & 15;
+    if (c1 != 0) accumSide(p - d, float(c1) / 15., signedSum, baseSum, magnitude, energy, mass, squares);
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
-    vec4 base = imageLoad(Base,p), frame = imageLoad(Aligned,p);
+    vec4 base = texelFetch(Base,p,0), frame = texelFetch(Aligned,p,0);
     vec4 residual = frame-base, signedSum = residual, baseSum = base;
     vec4 magnitude = abs(residual), energy = residual*residual;
-    ivec4 stencil = ivec4(imageLoad(Stencil,p));
-    vec2 axis = decodeAxis(stencil.x);
+    ivec4 stencil = ivec4(texelFetch(Stencil,p,0));
     float mass = 1., squares = 1.;
     // The neighborhood is frozen, but residuals and the noise floor follow
     // this branch's running estimate. Stencil area never scales frame weight.
-    for (int k=0; k<pairCount; ++k) {
-        ivec2 d = offsetAt(axis,k);
-        int code = pairCode(stencil,k);
-        for (int side=0; side<2; ++side) {
-            float w = tapWeight(code,side);
-            if (w==0.) continue;
-            ivec2 q = p + (side==0 ? d : -d);
-            vec4 tap = imageLoad(Base,q), r = imageLoad(Aligned,q)-tap;
-            signedSum += w*r;
-            baseSum += w*tap;
-            magnitude += w*abs(r);
-            energy += w*r*r;
-            mass += w;
-            squares += w*w;
+    int w0 = stencil.y;
+    if (w0 != 0) {
+        int c0 = w0 & 255;         if (c0 != 0) accumPair(p, ivec2(1, 0), c0, signedSum, baseSum, magnitude, energy, mass, squares);
+        int c1 = (w0 >> 8) & 255;  if (c1 != 0) accumPair(p, ivec2(0, 1), c1, signedSum, baseSum, magnitude, energy, mass, squares);
+        int c2 = (w0 >> 16) & 255; if (c2 != 0) accumPair(p, ivec2(1, 1), c2, signedSum, baseSum, magnitude, energy, mass, squares);
+    }
+    int w1 = stencil.z;
+    int c3 = w1 & 255;
+    if (c3 != 0) accumPair(p, ivec2(-1, 1), c3, signedSum, baseSum, magnitude, energy, mass, squares);
+
+    int zHi = w1 >> 8;
+    int w2 = stencil.w;
+    if (zHi != 0 || w2 != 0) {
+        vec2 axis = decodeAxis(stencil.x);
+        if (zHi != 0) {
+            int c4 = zHi & 255;        if (c4 != 0) accumPair(p, ivec2(roundEven(axis * 2.)), c4, signedSum, baseSum, magnitude, energy, mass, squares);
+            int c5 = (zHi >> 8) & 255; if (c5 != 0) accumPair(p, ivec2(roundEven(axis * 3.)), c5, signedSum, baseSum, magnitude, energy, mass, squares);
+        }
+        if (w2 != 0) {
+            int c6 = w2 & 255;         if (c6 != 0) accumPair(p, ivec2(roundEven(axis * 4.)), c6, signedSum, baseSum, magnitude, energy, mass, squares);
+            int c7 = (w2 >> 8) & 255;  if (c7 != 0) accumPair(p, ivec2(roundEven(axis * 5.)), c7, signedSum, baseSum, magnitude, energy, mass, squares);
+            int c8 = (w2 >> 16) & 255; if (c8 != 0) accumPair(p, ivec2(roundEven(axis * 6.)), c8, signedSum, baseSum, magnitude, energy, mass, squares);
         }
     }
     float prior = frameIndex>1u ? max(imageLoad(Support,p).x,1.) : 1.;
     float root = sqrt(squares);
     vec4 variance = max(baseSum/mass*noiseS+noiseO,vec4(1.e-10));
     vec4 sigma2 = variance*(1.+1./prior);
-    vec4 signedZ = signedSum*inversesqrt(sigma2)/root;
-    vec4 absZ = (magnitude*inversesqrt(sigma2)-.79788456*mass)/root;
+    vec4 invSigma = inversesqrt(sigma2);
+    vec4 signedZ = signedSum*invSigma/root;
+    vec4 absZ = (magnitude*invSigma-.79788456*mass)/root;
     vec4 energyZ = (energy/sigma2-mass)/root;
     vec4 t = max(max((abs(signedZ)-.79788456)/.602798,absZ/.602798),energyZ/1.41421356);
     vec4 valid = validSites(p);
@@ -57,7 +85,7 @@ void main() {
     vec2 confidence = decodeConfidence(stencil.x);
     float detail = max(confidence.x,confidence.y);
     if (detail>0. && all(equal(valid,vec4(1)))) {
-        float center = abs(dot(residual*inversesqrt(sigma2),vec4(.5)));
+        float center = abs(dot(residual*invSigma,vec4(.5)));
         t = max(t,vec4(detail*(center-.79788456)/.602798));
     }
     // Allow scatter in flats. Guard coherent contours more tightly against

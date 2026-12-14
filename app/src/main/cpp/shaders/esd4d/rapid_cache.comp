@@ -7,16 +7,16 @@ layout(push_constant) uniform Parameters {
     float noiseS;
     float noiseO;
 };
-layout(rgba16f, binding=0) uniform readonly image2D Base;
+layout(binding=0) uniform sampler2D Base;
 layout(rgba16f, binding=1) uniform writeonly image2D Reference;
 layout(rgba32f, binding=2) uniform writeonly image2D Stencil;
-layout(rgba32f, binding=3) uniform readonly image2D Moments;
+layout(binding=3) uniform sampler2D Moments;
 #include "rapid_stencil.glsl"
 
 // Tangent Detail's double-angle pooling in packed CFA coordinates. Average
 // signed evidence, not lengths: random directions cancel before steering.
 int tangentGuide(ivec2 p) {
-    vec4 local = imageLoad(Moments,p);
+    vec4 local = texelFetch(Moments,p,0);
     float strong = smoothstep(.65,1.75,local.z);
     vec4 tensor = local;
     if (strong<1.) {
@@ -24,7 +24,7 @@ int tangentGuide(ivec2 p) {
         float mass = 0.;
         for (int y=-2; y<=2; ++y) for (int x=-2; x<=2; ++x) {
             ivec2 d = ivec2(3*x-y,3*y+x);
-            vec4 tap = imageLoad(Moments,clamp(p+d,cfaShift,rawHalf-1));
+            vec4 tap = texelFetch(Moments,clamp(p+d,cfaShift,rawHalf-1),0);
             float diff = (tap.z-local.z)/(.95+.3*local.z);
             float weight = exp2(-.11*float(x*x+y*y))/(1.+diff*diff);
             sum += weight*tap;
@@ -48,7 +48,7 @@ int tangentGuide(ivec2 p) {
 float similarity(ivec2 q, vec4 center, float rangeK, out vec4 value) {
     value = vec4(0);
     if (any(lessThan(q,cfaShift)) || any(greaterThanEqual(q,rawHalf))) return 0.;
-    value = imageLoad(Base,q);
+    value = texelFetch(Base,q,0);
     vec4 d = value-center;
     vec4 var = max(.5*(value+center)*noiseS+noiseO,vec4(1.e-10));
     return exp2(-dot(d*d/var,vec4(.25*rangeK)));
@@ -57,7 +57,7 @@ float similarity(ivec2 q, vec4 center, float rangeK, out vec4 value) {
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
-    vec4 center = imageLoad(Base,p);
+    vec4 center = texelFetch(Base,p,0);
     if (any(lessThan(p,cfaShift)) || any(greaterThanEqual(p,rawHalf))) {
         imageStore(Reference,p,center);
         imageStore(Stencil,p,vec4(encodeGuide(vec2(0),vec2(0)),0,0,0));

@@ -32,7 +32,7 @@ class MergeQueue {
     void packBayer(const Sensor&, const std::vector<std::uint16_t>&, SampleFormat, float referenceExposure,
                    CaptureTimings*);
     void stagePacked(const PackedQuads&);
-    struct RapidCache { MergeImage reference, stencil; };
+    struct RapidCache { MergeImage reference, stencil, proxy; };
     struct Recording {
         kp::Manager& gpu;
         const Geometry& geometry;
@@ -41,6 +41,7 @@ class MergeQueue {
         TensorPass& warpPass;
         TensorPass& combinePass;
         TensorPass& guardPass;
+        TensorPass& rapidProxyPass;
         MergeImage source, previous, next, aligned, kernelMap, motion, support;
         MergeImage alignedCoverage, laneSupport, squaredSupport;
         MergeImage guardPrevious, guardNext, guardSupport, guardSquares;
@@ -56,6 +57,7 @@ class MergeQueue {
         }
         void mark(const char* stage) { if (timestamps) timestamps->begin(stage); }
         void publishWarp();
+        void publishRapidProxy(const MergeImage& proxy);
     };
 
     Recording beginFrame(const Warp*, float noiseS, float noiseO, float exposure, CaptureTimings* gpuTimings);
@@ -69,7 +71,7 @@ class MergeQueue {
 
   private:
     struct Slot {
-        TensorPass warpPass, combinePass, guardPass;
+        TensorPass warpPass, combinePass, guardPass, rapidProxyPass;
         PackedStaging upload;
         MergeImage motion;
         std::shared_ptr<kp::TensorT<float>> motionUpload;

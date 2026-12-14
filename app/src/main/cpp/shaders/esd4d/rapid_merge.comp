@@ -1,0 +1,118 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "workgroup.glsl"
+layout(push_constant) uniform Parameters {
+    ivec2 rawHalf;
+    ivec2 cfaShift;
+    ivec2 alignmentSize;
+    int tileSize;
+    float exposure;
+    float cfaNoiseS;
+    float cfaNoiseO;
+    float noiseS;
+    float noiseO;
+    mat3 gyroHomography;
+    uint frameIndex;
+    uint squaredSupportEnabled;
+};
+layout(binding=0) uniform sampler2D Base;
+layout(binding=1) uniform sampler2D Source;
+layout(binding=2) uniform sampler2D Motion;
+layout(binding=3) uniform sampler2D Proxy;
+layout(binding=4) uniform sampler2D Reference;
+layout(binding=5) uniform sampler2D Stencil;
+layout(rgba32f, binding=6) uniform image2D Support;
+layout(rgba32f, binding=7) uniform image2D SquaredSupport;
+layout(rgba16f, binding=8) uniform writeonly image2D Output;
+#include "rapid_stencil.glsl"
+#define RAPID_SAMPLED 1
+#include "reconstruct_cfa.glsl"
+
+void accumSide(ivec2 q, float w, inout vec4 filtered, inout vec4 magnitude,
+               inout vec4 energy, inout float mass, inout float squares) {
+    vec4 alt = texelFetch(Proxy, q, 0);
+    vec4 r = alt - texelFetch(Base, q, 0);
+    filtered += w*alt;
+    magnitude += w*abs(r);
+    energy += w*r*r;
+    mass += w;
+    squares += w*w;
+}
+
+void accumPair(ivec2 p, ivec2 d, int code, inout vec4 filtered, inout vec4 magnitude,
+               inout vec4 energy, inout float mass, inout float squares) {
+    int c0 = code & 15;
+    if (c0 != 0) accumSide(p + d, float(c0) / 15., filtered, magnitude, energy, mass, squares);
+    int c1 = (code >> 4) & 15;
+    if (c1 != 0) accumSide(p - d, float(c1) / 15., filtered, magnitude, energy, mass, squares);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, rawHalf+cfaShift))) return;
+    vec4 base = texelFetch(Base, p, 0);
+    vec4 frame = texelFetch(Proxy, p, 0);
+    vec4 ref = texelFetch(Reference, p, 0);
+    ivec4 stencil = ivec4(texelFetch(Stencil, p, 0));
+    vec4 filtered = frame, residual = frame-base;
+    vec4 magnitude = abs(residual), energy = residual*residual;
+    float mass = 1., squares = 1.;
+
+    int w0 = stencil.y;
+    if (w0 != 0) {
+        int c0 = w0 & 255;         if (c0 != 0) accumPair(p, ivec2(1, 0), c0, filtered, magnitude, energy, mass, squares);
+        int c1 = (w0 >> 8) & 255;  if (c1 != 0) accumPair(p, ivec2(0, 1), c1, filtered, magnitude, energy, mass, squares);
+        int c2 = (w0 >> 16) & 255; if (c2 != 0) accumPair(p, ivec2(1, 1), c2, filtered, magnitude, energy, mass, squares);
+    }
+    int w1 = stencil.z;
+    int c3 = w1 & 255;
+    if (c3 != 0) accumPair(p, ivec2(-1, 1), c3, filtered, magnitude, energy, mass, squares);
+
+    int zHi = w1 >> 8;
+    int w2 = stencil.w;
+    if (zHi != 0 || w2 != 0) {
+        vec2 axis = decodeAxis(stencil.x);
+        if (zHi != 0) {
+            int c4 = zHi & 255;        if (c4 != 0) accumPair(p, ivec2(roundEven(axis * 2.)), c4, filtered, magnitude, energy, mass, squares);
+            int c5 = (zHi >> 8) & 255; if (c5 != 0) accumPair(p, ivec2(roundEven(axis * 3.)), c5, filtered, magnitude, energy, mass, squares);
+        }
+        if (w2 != 0) {
+            int c6 = w2 & 255;         if (c6 != 0) accumPair(p, ivec2(roundEven(axis * 4.)), c6, filtered, magnitude, energy, mass, squares);
+            int c7 = (w2 >> 8) & 255;  if (c7 != 0) accumPair(p, ivec2(roundEven(axis * 5.)), c7, filtered, magnitude, energy, mass, squares);
+            int c8 = (w2 >> 16) & 255; if (c8 != 0) accumPair(p, ivec2(roundEven(axis * 6.)), c8, filtered, magnitude, energy, mass, squares);
+        }
+    }
+
+    vec4 prior = frameIndex>1u ? max(imageLoad(Support, p), vec4(1.)) : vec4(1.);
+    float root = sqrt(squares);
+    vec4 variance = max(ref*noiseS+noiseO, vec4(1.e-10));
+    vec4 sigma2 = variance*(1.+1./prior);
+    vec4 invSigma = inversesqrt(sigma2);
+    vec4 change = filtered-mass*ref;
+    vec4 delta = max(abs(change)-mass*ref/1024., vec4(0.));
+    vec4 signedZ = delta/(sqrt(2.*variance)*root);
+    vec4 absZ = (magnitude*invSigma-.79788456*mass)/root;
+    vec4 energyZ = (energy/sigma2-mass)/root;
+    vec4 t = max(max((signedZ-.79788456)/.602798, absZ/.602798), energyZ/1.41421356);
+    vec4 valid = validSites(p);
+    vec4 centerZ = abs(residual)*invSigma;
+    t = max(max(t-.8, 2.*(centerZ-3.)), vec4(0))*valid;
+    float worst = max(max(t.x, t.y), max(t.z, t.w));
+    float commonZ = abs(dot(sign(change)*signedZ, valid*.5));
+    worst = max(worst, 2.*(commonZ-4.5));
+    float accept = 6.25/(6.25+worst*worst);
+    if (exposure<.95 && any(greaterThan(frame*valid, vec4(exposure*.80)))) accept = 0.;
+
+    vec4 coverage = vec4(0), weightedDelta = vec4(0);
+    if (accept > 0.)
+        gatherReconstruction(p, base, decodeAxis(stencil.x), decodeConfidence(stencil.x),
+                             coverage, weightedDelta);
+    vec4 added = accept*coverage;
+    if (squaredSupportEnabled!=0u) {
+        vec4 previous = frameIndex>1u ? imageLoad(SquaredSupport, p) : vec4(1.);
+        imageStore(SquaredSupport, p, previous+added*added);
+    }
+    imageStore(Support, p, prior+added);
+    vec4 update = accept*weightedDelta/(prior+added);
+    imageStore(Output, p, clamp(base+update, vec4(0), vec4(1)));
+}

@@ -94,8 +94,10 @@ MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQua
         writable.insert(writable.end(), {guarded[0], guarded[1], guardSupport, guardSquares, alignedCoverage});
     }
     if (fused) {
-        rapid = {gpu.halfImage(w, h, 4), gpu.postImage(w, h, 4, Type::eFloat)};
+        rapid = {gpu.halfImage(w, h, 4), gpu.postImage(w, h, 4, Type::eFloat),
+                 aligned ? MergeImage{} : gpu.halfImage(w, h, 4)};
         writable.insert(writable.end(), {rapid.reference, rapid.stencil});
+        if (rapid.proxy) writable.push_back(rapid.proxy);
     } else {
         kernelMap = gpu.halfImage(g.kernelWidth, g.kernelHeight, 4);
         // Unused shader ports still get valid, format-matched descriptors.
@@ -115,7 +117,7 @@ MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQua
     TensorPass tensorPass, cachePass;
     if (fused) {
         if (wall) wall->mark("stageReference");
-        stamps.begin("rapidCache");
+        stamps.begin("rapidTensor");
         // The first alternate initializes support from unit mass, so its RGBA32F
         // storage is available for the reference tensor until the cache is frozen.
         using Tensor = shaders::rapid_tensor;
@@ -127,6 +129,7 @@ MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQua
         tensor.bindInputs(Tensor::Base(accumulator[0])).writeTo(Tensor::Moments(support));
         betweenDispatches(*sequence, {support});
         // Freeze the guide before the ping-pong accumulator overwrites the reference.
+        stamps.begin("rapidCache");
         using Cache = shaders::rapid_cache;
         auto cache = cachePass.useWorkgroups(gpu, *sequence, assets::rapid_cache, {(w+15)/16, (h+7)/8, 1});
         cache.setVar(Cache::rawHalf, {g.rawHalfWidth, g.rawHalfHeight});
@@ -216,6 +219,7 @@ MergeImage MergeQueue::recordInputUpload(kp::Sequence& sequence, Slot& slot, con
         if (aligned) written.push_back(aligned);
         if (laneSupport) written.insert(written.end(), {alignedCoverage, laneSupport});
         if (guardSupport) written.insert(written.end(), {guarded[0], guarded[1], guardSupport, guardSquares});
+        if (rapid.proxy) written.push_back(rapid.proxy);
         betweenDispatches(sequence, written);
     }
     return input;
@@ -223,6 +227,10 @@ MergeImage MergeQueue::recordInputUpload(kp::Sequence& sequence, Slot& slot, con
 
 void MergeQueue::Recording::publishWarp() {
     betweenDispatches(*sequence, {aligned, alignedCoverage});
+}
+
+void MergeQueue::Recording::publishRapidProxy(const MergeImage& proxy) {
+    betweenDispatches(*sequence, {proxy});
 }
 
 MergeQueue::Recording MergeQueue::beginFrame(const Warp* warp, float noiseS, float noiseO, float exposure,
@@ -240,7 +248,8 @@ MergeQueue::Recording MergeQueue::beginFrame(const Warp* warp, float noiseS, flo
     }
     auto input = recordInputUpload(*sequence, slot, warp);
     auto& count = exposure >= 0.95f ? longCount : shortCount;
-    return {gpu, geometry, std::move(sequence), std::move(stamps), slot.warpPass, slot.combinePass, slot.guardPass,
+    return {gpu, geometry, std::move(sequence), std::move(stamps),
+            slot.warpPass, slot.combinePass, slot.guardPass, slot.rapidProxyPass,
             input, accumulator[current], accumulator[1 - current], aligned, kernelMap, slot.motion, support,
             alignedCoverage, laneSupport, squaredSupport,
             frames ? guarded[current] : accumulator[0], guarded[1 - current], guardSupport, guardSquares,
