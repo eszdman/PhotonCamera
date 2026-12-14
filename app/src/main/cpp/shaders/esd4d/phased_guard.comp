@@ -10,9 +10,9 @@ layout(push_constant) uniform Parameters {
     uint frameIndex;
 };
 #include "rapid_stencil.glsl"
-layout(rgba16f,binding=0) uniform readonly image2D Base;
-layout(rgba16f,binding=1) uniform readonly image2D Aligned;
-layout(rgba32f,binding=2) uniform readonly image2D Stencil;
+layout(binding=0) uniform sampler2D Base;
+layout(binding=1) uniform sampler2D Aligned;
+layout(binding=2) uniform sampler2D Stencil;
 layout(r32f,binding=3) uniform image2D Support;
 layout(r32f,binding=4) uniform image2D SquaredSupport;
 layout(rgba16f,binding=5) uniform writeonly image2D Output;
@@ -20,10 +20,10 @@ layout(rgba16f,binding=5) uniform writeonly image2D Output;
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
-    vec4 base = imageLoad(Base,p), frame = imageLoad(Aligned,p);
+    vec4 base = texelFetch(Base,p,0), frame = texelFetch(Aligned,p,0);
     vec4 residual = frame-base, signedSum = residual, baseSum = base;
     vec4 magnitude = abs(residual), energy = residual*residual;
-    ivec4 stencil = ivec4(imageLoad(Stencil,p));
+    ivec4 stencil = ivec4(texelFetch(Stencil,p,0));
     vec2 axis = decodeAxis(stencil.x);
     float mass = 1., squares = 1.;
     // The neighborhood is frozen, but residuals and the noise floor follow
@@ -35,7 +35,7 @@ void main() {
             float w = tapWeight(code,side);
             if (w==0.) continue;
             ivec2 q = p + (side==0 ? d : -d);
-            vec4 tap = imageLoad(Base,q), r = imageLoad(Aligned,q)-tap;
+            vec4 tap = texelFetch(Base,q,0), r = texelFetch(Aligned,q,0)-tap;
             signedSum += w*r;
             baseSum += w*tap;
             magnitude += w*abs(r);

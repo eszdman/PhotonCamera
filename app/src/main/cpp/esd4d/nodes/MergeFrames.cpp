@@ -152,6 +152,17 @@ void setCombineParameters(Program& combine, const MergeQueue::Recording& frame, 
 }
 void recordRapid(MergeQueue::Recording& gpu, const Warp& field, float noiseS, float noiseO, float exposure) {
     gpu.mark("rapid");
+    using ProxyPass = shaders::rapid_proxy;
+    const auto proxyAsset = field.motionModel == MotionModel::flowNet ? assets::rapid_proxy_flow :
+                            field.motionModel == MotionModel::gyro ? assets::rapid_proxy_gyro : assets::rapid_proxy;
+    ProxyPass::Parameters params{};
+    setMotion(params, gpu.geometry, field, exposure);
+    auto proxy = gpu.useProgram(gpu.proxyPass, proxyAsset);
+    proxy.setVars(params);
+    proxy.bindInputs(ProxyPass::Base(gpu.previous), ProxyPass::Source(gpu.source), ProxyPass::Motion(gpu.motion))
+         .writeTo(ProxyPass::Proxy(gpu.aligned));
+    gpu.syncProxy();
+
     using T = shaders::rapid;
     const auto asset = field.motionModel == MotionModel::flowNet ? assets::rapid_flow :
                        field.motionModel == MotionModel::gyro ? assets::rapid_gyro : assets::rapid;
@@ -161,20 +172,13 @@ void recordRapid(MergeQueue::Recording& gpu, const Warp& field, float noiseS, fl
     p.noiseO = noiseO;
     p.frameIndex = gpu.frameIndex;
     p.squaredSupportEnabled = gpu.trackSupport;
-    const auto w = gpu.previous->getX(), h = gpu.previous->getY();
-    auto dispatch = [&](TensorPass& pass, const MergeImage& output) {
-        auto program = pass.useWorkgroups(gpu.gpu, *gpu.sequence, asset, {(w+15)/16, (h+7)/8, 1});
-        program.setVars(p);
-        program.bindInputs(T::Base(gpu.previous), T::Source(gpu.source), T::Motion(gpu.motion),
-                           T::Reference(gpu.rapid.reference), T::Stencil(gpu.rapid.stencil),
-                           T::Support(gpu.support), T::SquaredSupport(gpu.squaredSupport))
-               .writeTo(T::Output(output));
-    };
-    dispatch(gpu.combinePass, gpu.next);
-    if (gpu.aligned && !gpu.guardNext) { // Phased inspects the actual guarded warp instead.
-        p.inspectProxy = 1;
-        dispatch(gpu.warpPass, gpu.aligned);
-    }
+    auto merge = gpu.useProgram(gpu.combinePass, asset);
+    merge.setVars(p);
+    merge.bindInputs(T::Base(gpu.previous), T::Source(gpu.source), T::Motion(gpu.motion),
+                     T::Reference(gpu.rapid.reference), T::Stencil(gpu.rapid.stencil), T::Proxy(gpu.aligned),
+                     T::Support(gpu.support), T::SquaredSupport(gpu.squaredSupport))
+         .writeTo(T::Output(gpu.next));
+    if (gpu.guardNext) gpu.syncProxy(); // Finish all stencil reads before warp overwrites aligned.
 }
 
 void recordWarpAndCombine(MergeQueue::Recording& gpu, CombineMode mode, const Warp* field,
@@ -244,7 +248,7 @@ void MergeFrames::run(BurstState& state) {
             return f.layerMultiplier == state.frames.front().layerMultiplier;
         });
     MergeQueue queue(state.context, geometry, std::exchange(state.reference.quads, {}),
-                     state.result.kernelMap, mode, track, float(noise.s), float(noise.o), bool(options.inspectMerge),
+                     state.result.kernelMap, mode, track, float(noise.s), float(noise.o),
                      options.timings, options.mergeGpuTimings);
     state.mark(useRapid ? "submitAndWaitRapidCache" : "referenceUpload");
     alignment.releaseReferenceForMerge();

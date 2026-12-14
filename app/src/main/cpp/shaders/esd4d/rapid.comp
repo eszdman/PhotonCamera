@@ -1,7 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// 128 invocations and less than 5 KiB of shared memory, within Vulkan minima.
-layout(local_size_x=16, local_size_y=8) in;
+#include "workgroup.glsl"
 layout(push_constant) uniform Parameters {
     ivec2 rawHalf;
     ivec2 cfaShift;
@@ -15,68 +14,30 @@ layout(push_constant) uniform Parameters {
     mat3 gyroHomography;
     uint frameIndex;
     uint squaredSupportEnabled;
-    uint inspectProxy;
 };
-layout(rgba16f, binding=0) uniform readonly image2D Base;
-layout(rgba16f, binding=1) uniform readonly image2D Source;
-layout(rgba32f, binding=2) uniform readonly image2D Motion;
-layout(rgba16f, binding=3) uniform readonly image2D Reference;
-layout(rgba32f, binding=4) uniform readonly image2D Stencil;
+layout(binding=0) uniform sampler2D Base;
+layout(binding=1) uniform sampler2D Source;
+layout(binding=2) uniform sampler2D Motion;
+layout(binding=3) uniform sampler2D Reference;
+layout(binding=4) uniform sampler2D Stencil;
 layout(rgba32f, binding=5) uniform image2D Support;
 layout(rgba32f, binding=6) uniform image2D SquaredSupport;
 layout(rgba16f, binding=7) uniform writeonly image2D Output;
+layout(binding=8) uniform sampler2D Proxy;
 #include "rapid_stencil.glsl"
 #include "reconstruct_cfa.glsl"
 
-const ivec2 block = ivec2(gl_WorkGroupSize.xy);
-const int radius = 6;
-const ivec2 extent = block + 2*radius;
-shared uint needed[extent.y];
-shared uvec2 proxies[extent.y][extent.x];
-uvec2 packQuad(vec4 v) { return uvec2(packHalf2x16(v.xy),packHalf2x16(v.zw)); }
-vec4 unpackQuad(uvec2 v) { return vec4(unpackHalf2x16(v.x),unpackHalf2x16(v.y)); }
-
-void requestHalo(ivec2 q) {
-    if (any(lessThan(q,ivec2(radius))) || any(greaterThanEqual(q,block+radius)))
-        atomicOr(needed[q.y],1u << q.x);
-}
-
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 local = ivec2(gl_LocalInvocationID.xy) + radius;
-    bool inside = all(lessThan(p,rawHalf+cfaShift));
-    vec4 base = inside ? imageLoad(Base,p) : vec4(0);
-    vec4 coverage, weightedDelta;
-    // Only the diagnostic callback asks for a full-frame copy of the proxy.
-    if (inspectProxy != 0u) {
-        if (inside) imageStore(Output,p,gatherCfa(p,base,vec2(0),vec2(0),false,coverage,weightedDelta));
-        return;
-    }
-    ivec4 stencil = inside ? ivec4(imageLoad(Stencil,p)) : ivec4(0);
+    if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
+    vec4 base = texelFetch(Base,p,0);
+    ivec4 stencil = ivec4(texelFetch(Stencil,p,0));
     vec2 axis = decodeAxis(stencil.x);
-    if (gl_LocalInvocationIndex < extent.y) needed[gl_LocalInvocationIndex] = 0u;
-    barrier();
-    // Only nonzero taps can reach outside the block. The frozen cache has
-    // already excluded padded and off-sensor neighbors, including at corners.
-    for (int k=0; k<pairCount; ++k) {
-        ivec2 d = offsetAt(axis,k);
-        int code = pairCode(stencil,k);
-        if ((code & 15)!=0) requestHalo(local+d);
-        if ((code >> 4)!=0) requestHalo(local-d);
-    }
-    barrier();
-    for (int i=int(gl_LocalInvocationIndex); i<extent.x*extent.y; i+=block.x*block.y) {
-        ivec2 q = ivec2(i%extent.x,i/extent.x);
-        if ((needed[q.y] & (1u << q.x)) == 0u) continue;
-        ivec2 site = p-local+q;
-        proxies[q.y][q.x] = packQuad(gatherCfa(site,imageLoad(Base,site),vec2(0),vec2(0),false,coverage,weightedDelta));
-    }
-    if (inside) proxies[local.y][local.x] = packQuad(gatherCfa(p,base,axis,decodeConfidence(stencil.x),true,coverage,weightedDelta));
-    barrier();
-    if (!inside) return;
+    vec4 coverage, weightedDelta;
+    gatherCfa(p,base,axis,decodeConfidence(stencil.x),true,coverage,weightedDelta);
 
-    vec4 frame = unpackQuad(proxies[local.y][local.x]);
-    vec4 ref = imageLoad(Reference,p);
+    vec4 frame = texelFetch(Proxy,p,0);
+    vec4 ref = texelFetch(Reference,p,0);
     vec4 filtered = frame, residual = frame-base;
     vec4 magnitude = abs(residual), energy = residual*residual;
     float mass = 1., squares = 1.;
@@ -87,9 +48,8 @@ void main() {
             float w = tapWeight(code,side);
             if (w==0.) continue; // Includes every off-sensor site.
             ivec2 q = p + (side==0 ? d : -d);
-            ivec2 at = local+(q-p);
-            vec4 alt = unpackQuad(proxies[at.y][at.x]);
-            vec4 r = alt-imageLoad(Base,q);
+            vec4 alt = texelFetch(Proxy,q,0);
+            vec4 r = alt-texelFetch(Base,q,0);
             filtered += w*alt;
             magnitude += w*abs(r);
             energy += w*r*r;

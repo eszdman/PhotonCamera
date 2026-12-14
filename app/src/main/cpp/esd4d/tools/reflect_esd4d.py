@@ -39,10 +39,18 @@ def reflect(disassembler, path):
         block = types[ptr][-1]
         if storage == 'UniformConstant':
             image = types[block]
+            if image[0] == 'SampledImage':
+                sampled = types[image[1]]
+                if (len(sampled) != 8 or sampled[0] != 'Image' or sampled[2:] != ['2D', '0', '0', '0', '1', 'Unknown'] or
+                        types[sampled[1]] != ['Float', '32']):
+                    raise ValueError(f'{path}: unsupported sampler {var}')
+                # sampler2D has no fixed view format. Only pipeline warm-up needs a dummy float image.
+                ports.append((int(slots[var]), names[var], 'eR16G16B16A16Sfloat', False, 'eCombinedImageSampler'))
+                continue
             if (len(image) != 8 or image[0] != 'Image' or image[2:7] != ['2D', '0', '0', '0', '2'] or
                     image[7] not in STORAGE_FORMATS or types[image[1]] != ['Float', '32']):
                 raise ValueError(f'{path}: unsupported image descriptor {var}')
-            ports.append((int(slots[var]), names[var], STORAGE_FORMATS[image[7]], var not in non_writable, True))
+            ports.append((int(slots[var]), names[var], STORAGE_FORMATS[image[7]], var not in non_writable, 'eStorageImage'))
             continue
         if storage == 'StorageBuffer' or (storage == 'Uniform' and f'OpDecorate {block} BufferBlock' in asm):
             words = set()
@@ -52,7 +60,7 @@ def reflect(disassembler, path):
                 words.add(scalar(member))
             if len(words) != 1:
                 raise ValueError(f'{path}: heterogeneous buffer {block}')
-            ports.append((int(slots[var]), names[block], words.pop(), var not in non_writable, False))
+            ports.append((int(slots[var]), names[block], words.pop(), var not in non_writable, None))
             continue
         if storage == 'Uniform':
             uniform = int(slots[var])
@@ -77,7 +85,7 @@ def main():
     for name, family, row in re.findall(r'ESD_VARIANT\("(\w+)", (\w+), (true|false)\)', catalog.read_text()):
         layout = reflect(dis, catalog.parent / (name + '.spv'))
         if family in ('warp', 'combine') and not all(port[4] for port in layout[0]):
-            raise ValueError(f'{name}: warp/combine must use storage images only')
+            raise ValueError(f'{name}: warp/combine must use images only')
         if families.setdefault(family, layout) != layout:
             raise ValueError(f'{name}: interface differs from other {family} variants')
         if row == "false":  # The runtime picks the matching workgroup for the physical device.
@@ -102,7 +110,7 @@ def main():
         lines.append('    static std::vector<kp::Algorithm::ImageBinding> imageBindings() { return {')
         for slot, _, fmt, _, image in ports:
             if image:
-                lines.append(f'        {{{slot}, vk::Format::{fmt}, vk::DescriptorType::eStorageImage}},')
+                lines.append(f'        {{{slot}, vk::Format::{fmt}, vk::DescriptorType::{image}}},')
         lines.append('    }; }')
         for slot, name, typ, writable, image in ports:
             access = str(writable).lower()

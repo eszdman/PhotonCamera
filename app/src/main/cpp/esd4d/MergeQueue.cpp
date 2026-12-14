@@ -66,7 +66,7 @@ void betweenDispatches(kp::Sequence& sequence, const Objects& images) {
 
 MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQuads& base,
                        const PackedQuads& kernels, CombineMode mode, bool trackDenoiseSupport,
-                       float sensorS, float sensorO, bool inspectProxy, CaptureTimings* wall, CaptureTimings* device)
+                       float sensorS, float sensorO, CaptureTimings* wall, CaptureTimings* device)
     : gpu(context.device()), geometry(g), packedWords(base.size()),
       trackSupport(mode == CombineMode::phased || (supportsCounts(mode) && trackDenoiseSupport)) {
     const bool phased = mode == CombineMode::phased;
@@ -81,11 +81,9 @@ MergeQueue::MergeQueue(gpu::ComputeContext& context, Geometry g, const PackedQua
     const bool robust = mode != CombineMode::scheduled;
     support = gpu.postImage(robust ? w : 1, robust ? h : 1, fused ? 4 : 1, Type::eFloat);
     squaredSupport = gpu.postImage(trackSupport ? w : 1, trackSupport ? h : 1, fused ? 4 : 1, Type::eFloat);
-    Objects writable{accumulator[1], support, squaredSupport};
-    if (!fused || phased || inspectProxy) {
-        aligned = gpu.halfImage(w, h, 4);
-        writable.push_back(aligned);
-    }
+    // Rapid writes its comparison proxy here. Phased reuses it for the guarded warp.
+    aligned = gpu.halfImage(w, h, 4);
+    Objects writable{accumulator[1], support, squaredSupport, aligned};
     if (phased) {
         for (auto& acc : guarded) acc = gpu.halfImage(w, h, 4);
         guardSupport = gpu.postImage(w, h, 1, Type::eFloat);
@@ -212,13 +210,16 @@ MergeImage MergeQueue::recordInputUpload(kp::Sequence& sequence, Slot& slot, con
     auto input = warp ? sourceFrame : aligned;
     sequence.record(std::make_shared<StagedImageCopy>(input, slot.upload, StagedImageCopy::upload));
     if (frames) {
-        Objects written{accumulator[0], accumulator[1], support, squaredSupport};
-        if (aligned) written.push_back(aligned);
+        Objects written{accumulator[0], accumulator[1], support, squaredSupport, aligned};
         if (laneSupport) written.insert(written.end(), {alignedCoverage, laneSupport});
         if (guardSupport) written.insert(written.end(), {guarded[0], guarded[1], guardSupport, guardSquares});
         betweenDispatches(sequence, written);
     }
     return input;
+}
+
+void MergeQueue::Recording::syncProxy() {
+    betweenDispatches(*sequence, {aligned});
 }
 
 void MergeQueue::Recording::publishWarp() {
@@ -240,7 +241,8 @@ MergeQueue::Recording MergeQueue::beginFrame(const Warp* warp, float noiseS, flo
     }
     auto input = recordInputUpload(*sequence, slot, warp);
     auto& count = exposure >= 0.95f ? longCount : shortCount;
-    return {gpu, geometry, std::move(sequence), std::move(stamps), slot.warpPass, slot.combinePass, slot.guardPass,
+    return {gpu, geometry, std::move(sequence), std::move(stamps),
+            slot.proxyPass, slot.warpPass, slot.combinePass, slot.guardPass,
             input, accumulator[current], accumulator[1 - current], aligned, kernelMap, slot.motion, support,
             alignedCoverage, laneSupport, squaredSupport,
             frames ? guarded[current] : accumulator[0], guarded[1 - current], guardSupport, guardSquares,

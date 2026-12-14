@@ -21,7 +21,9 @@ void checkMergeLimits(const gpu::ComputeContext& context, const Geometry& g, boo
     if ((width + 7) / 8 > limits.maxComputeWorkGroupCount[0] ||
         (height + 7) / 8 > limits.maxComputeWorkGroupCount[1] ||
         limits.maxPerStageDescriptorStorageImages < 8 || limits.maxDescriptorSetStorageImages < 8 ||
-        limits.maxPerStageResources < 8)
+        limits.maxPerStageDescriptorSampledImages < 6 || limits.maxDescriptorSetSampledImages < 6 ||
+        limits.maxPerStageDescriptorSamplers < 6 || limits.maxDescriptorSetSamplers < 6 ||
+        limits.maxPerStageResources < 9)
         throw std::runtime_error("Merge dispatch exceeds Vulkan device limits");
 }
 

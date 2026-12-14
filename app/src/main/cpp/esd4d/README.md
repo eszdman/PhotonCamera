@@ -58,11 +58,12 @@ same guide and its noise sigma. Optional hot-pixel repair uses the resolved
 coefficients and refreshes the packed Bayer reference for merging. It matches each
 alternate to the reference, warps the CFA samples and accumulates on Vulkan.
 The warp, robust/scheduled merge and block-matcher scoring share GLSL with the
-GLES implementation. The Vulkan warp and combine passes use `imageLoad` and
-`imageStore` on RGBA16F Bayer quads (eight bytes per quad); interpolation is
-still explicit. Motion vectors, kernel parameters, coverage, and support weights
-also use storage images. The merge requires the frame to fit a 2D image and the
-device to support the combine layout's eight storage-image descriptors.
+GLES implementation. Vulkan warp, Rapid and Phased guard use `texelFetch` for
+read-only inputs; interpolation is still explicit. Outputs and read/write support
+planes remain storage images. Rapid computes one RGBA16F comparison proxy per
+quad instead of recomputing workgroup halos. Phased reuses that plane for warp
+after the stencil reads finish. The frame must fit a 2D image. Combine uses eight
+storage images; Rapid merge uses six combined samplers and three storage images.
 
 Workgroup shape depends on the shader and the Vulkan device ID. The profiled
 Radeon RX 9070 XT uses 64 × 1 for KernelNet, robust combine, and the Lanczos2

@@ -3,11 +3,11 @@
 #define ESD4D_VULKAN 1
 #define ESD4D_MOTION_ONLY 1
 #define alignmentTexture Motion
-#define texelFetch(resource,p,lod) imageLoad(resource,p)
 #if FLOW
 #define baseTexture Base
-#define textureSize(resource,lod) imageSize(resource)
+#define imageLoad(resource,p) texelFetch(resource,p,0)
 #include "merge/mergeAlignFlow.glsl"
+#undef imageLoad
 #else
 #define TILE_AL tileSize
 #define M_PI 3.14159265358979323846
@@ -28,7 +28,7 @@ float siteWeight(vec2 r, bool green, vec2 axis, vec2 precisionK) {
 #if !CFA_PROJECT_GYRO
 // Away from boundaries, the red and blue sites share a displacement and
 // weights. The greens share a second lattice, swapping phases on odd steps.
-// Evaluate the four lanes together, including for the proxy-only halo.
+// Evaluate the four lanes together, in both passes.
 vec4 gatherInterior(ivec2 p, vec2 motion, vec4 running, vec2 axis, vec2 precisionK,
                     bool reconstruct, out vec4 mass, out vec4 delta) {
     vec2 green = vec2(motion.x+motion.y,motion.x-motion.y);
@@ -41,9 +41,9 @@ vec4 gatherInterior(ivec2 p, vec2 motion, vec4 running, vec2 axis, vec2 precisio
         ivec2 stepRaw = ivec2(q.x+q.y,q.x-q.y);
         ivec2 at = p+(stepRaw >> 1);
         vec4 source;
-        source.xw = imageLoad(Source,rb+corner).xw;
-        if ((stepRaw.x&1)==0) source.yz = imageLoad(Source,at).yz;
-        else source.yz = vec2(imageLoad(Source,at+ivec2(1,0)).z, imageLoad(Source,at+ivec2(0,1)).y);
+        source.xw = texelFetch(Source,rb+corner,0).xw;
+        if ((stepRaw.x&1)==0) source.yz = texelFetch(Source,at,0).yz;
+        else source.yz = vec2(texelFetch(Source,at+ivec2(1,0),0).z, texelFetch(Source,at+ivec2(0,1),0).y);
         vec2 r = vec2(corner)-fract(motion), s = vec2(corner)-fract(green);
         vec2 b = 1.-abs(r), c = 1.-abs(s);
         vec4 bilinear = vec2(b.x*b.y,c.x*c.y).xyyx;
@@ -61,7 +61,7 @@ vec4 gatherInterior(ivec2 p, vec2 motion, vec4 running, vec2 axis, vec2 precisio
 #endif
 
 // The return value is only a motion proxy. Never normalize the sufficient
-// statistics within an alternate. Halo invocations skip the kernel entirely.
+// statistics within an alternate. The proxy pass skips the kernel entirely.
 vec4 gatherCfa(ivec2 p, vec4 running, vec2 axis, vec2 confidence, bool reconstruct,
                out vec4 mass, out vec4 delta) {
 #if FLOW
@@ -110,7 +110,7 @@ vec4 gatherCfa(ivec2 p, vec4 running, vec2 axis, vec2 confidence, bool reconstru
             ivec2 site = target + (green ? ivec2(q.x+q.y,q.x-q.y) : 2*q);
             if (any(lessThan(site,cfaShift)) || any(greaterThanEqual(site,cfaShift+2*rawHalf))) continue;
             int phase = (site.x&1)+2*(site.y&1);
-            float source = imageLoad(Source,site/2)[phase];
+            float source = texelFetch(Source,site/2,0)[phase];
             vec2 r = vec2(corner)-f;
             vec2 b = 1.-abs(r);
             agreement += b.x*b.y*source;

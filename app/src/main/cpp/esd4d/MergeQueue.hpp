@@ -24,7 +24,7 @@ class MergeQueue {
   public:
     MergeQueue(gpu::ComputeContext&, Geometry, const PackedQuads& reference, const PackedQuads& kernelMap,
                CombineMode, bool trackDenoiseSupport = false, float sensorS = 0, float sensorO = 0,
-               bool inspectProxy = false, CaptureTimings* wall = nullptr, CaptureTimings* device = nullptr);
+               CaptureTimings* wall = nullptr, CaptureTimings* device = nullptr);
     ~MergeQueue();
     MergeQueue(const MergeQueue&) = delete;
     MergeQueue& operator=(const MergeQueue&) = delete;
@@ -38,6 +38,7 @@ class MergeQueue {
         const Geometry& geometry;
         std::shared_ptr<kp::Sequence> sequence;
         std::unique_ptr<GpuTimings> timestamps;
+        TensorPass& proxyPass;
         TensorPass& warpPass;
         TensorPass& combinePass;
         TensorPass& guardPass;
@@ -55,6 +56,7 @@ class MergeQueue {
                                    geometry.rawHalfHeight + geometry.shiftY);
         }
         void mark(const char* stage) { if (timestamps) timestamps->begin(stage); }
+        void syncProxy();
         void publishWarp();
     };
 
@@ -69,7 +71,7 @@ class MergeQueue {
 
   private:
     struct Slot {
-        TensorPass warpPass, combinePass, guardPass;
+        TensorPass proxyPass, warpPass, combinePass, guardPass;
         PackedStaging upload;
         MergeImage motion;
         std::shared_ptr<kp::TensorT<float>> motionUpload;
