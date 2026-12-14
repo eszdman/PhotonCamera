@@ -14,7 +14,6 @@ import androidx.annotation.Nullable;
 import androidx.lifecycle.AndroidViewModel;
 
 import com.particlesdevs.photoncamera.api.ParseExif;
-import com.particlesdevs.photoncamera.gallery.files.ImageFile;
 import com.particlesdevs.photoncamera.gallery.files.MediaFile;
 import com.particlesdevs.photoncamera.gallery.model.ExifDialogModel;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
@@ -67,7 +66,10 @@ public class ExifDialogViewModel extends AndroidViewModel {
     public void showSelection(MediaFile file) {
         cancelPendingMetadata();
         applyExifData(file, null);
-        if (file.isBurstArchive()) exifDialogModel.setHistogramModel(null);
+        if (file.isBurstArchive()) {
+            invalidatePendingHistogram();
+            exifDialogModel.setHistogramModel(null);
+        }
     }
 
     public void cancelPendingMetadata() {
@@ -155,10 +157,10 @@ public class ExifDialogViewModel extends AndroidViewModel {
      * Updates the {@link Histogram.HistogramModel} view which is associated with ExifDialogModel
      * check for more detail {@link com.particlesdevs.photoncamera.gallery.binding.CustomBinding#updateHistogram(Histogram, Histogram.HistogramModel)}
      */
-    public void updateHistogramView(ImageFile imageFile) {
+    public void updateHistogramView(MediaFile imageFile) {
         // Keep the displayed bars until the selected image finishes analysis.
         final int generation = ++histogramGeneration;
-        histogram().analyzeAsync(getApplication().getContentResolver(), imageFile.getFileUri(), model -> {
+        histogram().analyzeAsync(imageFile, model -> {
             if (generation != histogramGeneration) {
                 return;
             }

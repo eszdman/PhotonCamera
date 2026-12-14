@@ -118,6 +118,46 @@ public class BurstArchiveGalleryTest {
     }
 
     @Test
+    public void repeatedStemKeepsEarlierArchives() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Existing DCIM folder grant required", SimpleStorageHelper.hasStorageAccess(context));
+        String stem = "ZIP_TEST_" + UUID.randomUUID();
+        DocumentFile[] archives = new DocumentFile[3];
+        try {
+            for (int i = 0; i < archives.length; i++) {
+                archives[i] = BurstArchiveStore.save(context, stem, 1, (index, output) -> output.write(42));
+                assertEquals(stem + "_burst" + (i == 0 ? "" : "_" + i) + ".zip", archives[i].getName());
+            }
+            for (DocumentFile archive : archives) assertTrue(archive.exists());
+        } finally {
+            for (DocumentFile archive : archives) if (archive != null) archive.delete();
+        }
+    }
+
+    @Test
+    public void archiveOutsideRecentHistoryIsNotOverwritten() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Existing DCIM folder grant required", SimpleStorageHelper.hasStorageAccess(context));
+        DocumentFile folder = BurstArchiveStore.getRawFolder(context, true);
+        String stem = "ZIP_TEST_" + UUID.randomUUID();
+        String name = stem + "_burst.zip";
+        DocumentFile earlier = folder.createFile("application/zip", name);
+        assertNotNull(earlier);
+        DocumentFile saved = null;
+        try {
+            assertEquals(name, earlier.getName());
+            saved = BurstArchiveStore.save(context, stem, 1, (index, output) -> output.write(42));
+            assertNotEquals(name, saved.getName());
+            assertTrue(earlier.exists());
+            assertEquals(0L, earlier.length());
+            assertTrue(saved.length() > 0);
+        } finally {
+            if (saved != null) saved.delete();
+            earlier.delete();
+        }
+    }
+
+    @Test
     public void failedExportLeavesNoArchiveOrPendingFile() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         assumeTrue("Existing DCIM folder grant required", SimpleStorageHelper.hasStorageAccess(context));

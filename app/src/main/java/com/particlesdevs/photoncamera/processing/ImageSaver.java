@@ -7,6 +7,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.SystemClock;
 import com.particlesdevs.photoncamera.util.Log;
 
 import androidx.exifinterface.media.ExifInterface;
@@ -19,6 +20,7 @@ import com.particlesdevs.photoncamera.util.Allocator;
 import com.particlesdevs.photoncamera.util.BurstArchiveStore;
 
 import com.particlesdevs.photoncamera.util.CrawImuRecorder;
+import com.particlesdevs.photoncamera.util.CrawMetadata;
 import org.json.JSONObject;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -168,29 +170,43 @@ public class ImageSaver {
             }
         }
 
-        private interface RawConsumer { void write(ByteBuffer raw) throws IOException; }
+        /** Borrow unpacked merge buffers and reuse one scratch plane for packed frames. */
+        private static final class Raw16Planes implements AutoCloseable {
+            private ByteBuffer scratch;
 
-        /** Export borrows the merge buffer; unpack at most one frame at a time. */
-        private static void withRaw16(BurstFrame frame, RawConsumer consumer) throws IOException {
-            if (frame.packedBits == 0) {
-                consumer.write(frame.buffer);
-                return;
+            ByteBuffer get(BurstFrame frame) throws IOException {
+                if (frame.packedBits == 0) return frame.buffer;
+                int pixels = Math.multiplyExact(frame.width, frame.height);
+                int bytes = Math.multiplyExact(pixels, 2);
+                if (frame.packedBits < 1 || frame.packedBits > 16 || !frame.buffer.isDirect()
+                        || frame.buffer.capacity() * 8L < (long) pixels * frame.packedBits)
+                    throw new IOException("Invalid packed burst frame");
+                if (scratch == null || scratch.capacity() != bytes) {
+                    close();
+                    scratch = Allocator.allocate(bytes);
+                    if (scratch == null) throw new IOException("Burst frame unpack allocation failed");
+                }
+                scratch.clear();
+                Allocator.unpack16(scratch, frame.buffer, pixels, frame.packedBits);
+                return scratch;
             }
-            int pixels = Math.multiplyExact(frame.width, frame.height);
-            ByteBuffer raw = Allocator.allocate(Math.multiplyExact(pixels, 2));
-            if (raw == null) throw new IOException("Burst frame unpack allocation failed");
-            try {
-                Allocator.unpack16(raw, frame.buffer, pixels, frame.packedBits);
-                consumer.write(raw);
-            } finally {
-                Allocator.free(raw);
+
+            @Override public void close() {
+                if (scratch != null) Allocator.free(scratch);
+                scratch = null;
             }
         }
 
-        public static boolean saveBurstCraw(String stem, ArrayList<BurstFrame> frames,
+        public static void saveBurstCraw(String stem, ArrayList<BurstFrame> frames,
                 Parameters p, CameraCharacteristics characteristics, CaptureResult result,
-                double[] noise, ArrayList<GyroBurst> motion) {
-            try {
+                double[] noise, ArrayList<GyroBurst> motion) throws IOException {
+            try (Raw16Planes planes = new Raw16Planes()) {
+                // Successful packing proves the sample range, enabling Live's narrow
+                // SIMD path. Never infer a limit for unpacked RAW16 from white level.
+                int bitDepth = 0;
+                for (BurstFrame frame : frames)
+                    bitDepth = Math.max(bitDepth, frame.packedBits == 0 ? 16 : frame.packedBits);
+                final int burstBits = bitDepth;
                 HashMap<Long, CaptureResult> results = new HashMap<>();
                 CrawImuRecorder.Snapshot imu = null;
                 if (result != null) results.put(result.get(CaptureResult.SENSOR_TIMESTAMP), result);
@@ -208,11 +224,12 @@ public class ImageSaver {
                 CaptureResult anchor = results.get(reference.timestamp);
                 JSONObject metadata = BurstCrawMetadata.build(characteristics, anchor,
                         PhotonCamera.getSettings().mCameraID, p, noise, firstTs,
-                        samples == null ? 0 : samples.offset, ImagePath.captureDateTime(stem), frames.size());
+                        samples == null ? 0 : samples.offset, ImagePath.captureDateTime(stem), frames.size(), burstBits);
                 metadata.put("photon_anchor", BurstCrawMetadata.exposure(reference, anchor));
                 BurstCrawMetadata encoder = new BurstCrawMetadata(characteristics, metadata.getJSONObject("capture_geometry"));
                 BurstArchiveStore.saveCraw(PhotonCamera.getAppContext(), stem, metadata.toString(), writer -> {
                     long end = firstTs;
+                    long unpackMs = 0, encodeWriteMs = 0;
                     for (BurstFrame frame : chronological) {
                         long ts = frame.timestamp - firstTs;
                         String frameMetadata;
@@ -224,15 +241,22 @@ public class ImageSaver {
                             end = Math.max(end, frame.timestamp + info.getLong("exposure_ns")
                                     + info.optLong("rolling_shutter_skew_ns", 0));
                         } catch (org.json.JSONException e) { throw new IOException("Invalid burst metadata", e); }
-                        withRaw16(frame, raw -> writer.writeRaw16Frame(raw, frame.width, frame.height,
-                                p.cfaPattern, ts, frameMetadata));
+                        long start = SystemClock.elapsedRealtime();
+                        ByteBuffer raw = planes.get(frame);
+                        long unpacked = SystemClock.elapsedRealtime();
+                        writer.writeRaw16Frame(raw, frame.width, frame.height, p.cfaPattern, ts, frameMetadata,
+                                ts == 0 ? CrawMetadata.stillPreview(characteristics, p) : null, burstBits);
+                        unpackMs += unpacked - start;
+                        encodeWriteMs += SystemClock.elapsedRealtime() - unpacked;
                     }
                     if (samples != null) samples.writeTo(writer::writeImu, firstTs, end);
+                    Log.d(TAG, "CRAW " + frames.size() + " frames at " + burstBits + " bits, ms: unpack="
+                            + unpackMs + " encode+write=" + encodeWriteMs);
                 });
-                return true;
+            } catch (IOException e) {
+                throw e;
             } catch (Exception e) {
-                Log.e(TAG, "Burst CRAW save failed: " + Log.getStackTraceString(e));
-                return false;
+                throw new IOException("Burst CRAW export failed", e);
             }
         }
 
@@ -240,14 +264,14 @@ public class ImageSaver {
         public static boolean saveBurstZip(String stem, ArrayList<BurstFrame> frames,
                                             Parameters parameters, short[] sensorBlackLevel,
                                             int sensorWhiteLevel, double[] singleFrameNoise) {
-            try {
+            try (Raw16Planes planes = new Raw16Planes()) {
                 String description = parameters.burstInputDescription(frames.size());
                 String xmp = ProcessingXmp.burstInputPacket("ZIP", frames.size());
                 String captureDate = ImagePath.captureDateTime(stem);
                 BurstArchiveStore.save(PhotonCamera.getAppContext(), stem, frames.size(), (index, output) -> {
                     BurstFrame frame = frames.get(index);
-                    withRaw16(frame, raw -> writeBurstFrameDng(output, raw, parameters, frame,
-                            sensorBlackLevel, sensorWhiteLevel, singleFrameNoise, description, xmp, captureDate));
+                    writeBurstFrameDng(output, planes.get(frame), parameters, frame,
+                            sensorBlackLevel, sensorWhiteLevel, singleFrameNoise, description, xmp, captureDate);
                 });
                 return true;
             } catch (Exception e) {

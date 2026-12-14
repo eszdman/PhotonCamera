@@ -22,6 +22,11 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.RequestManager;
+import com.bumptech.glide.request.FutureTarget;
+import com.particlesdevs.photoncamera.gallery.files.MediaFile;
+import com.particlesdevs.photoncamera.gallery.helper.CrawGlideModule;
 import com.particlesdevs.photoncamera.processing.postpipeline.GalleryHistogram;
 
 import java.io.InputStream;
@@ -59,11 +64,10 @@ public class Histogram extends View {
     }
 
     /**
-     * Decodes a small source for {@code uri} and computes its histogram on the
+     * Computes the histogram of a sampled image or cached CRAW preview on the
      * dedicated worker, then delivers the model on the main thread in request order.
      */
-    public synchronized void analyzeAsync(@NonNull ContentResolver resolver, @NonNull Uri uri,
-                                          @NonNull HistogramResultListener listener) {
+    public synchronized void analyzeAsync(@NonNull MediaFile file, @NonNull HistogramResultListener listener) {
         if (closed) return;
         if (histogramExecutor == null) {
             histogramExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -76,8 +80,12 @@ public class Histogram extends View {
             HistogramModel model = null;
             Bitmap source = null;
             try {
-                source = decodeSource(resolver, uri, SOURCE_SIZE);
-                if (source != null) model = buildModel(GalleryHistogram.compute(source, HISTOGRAM_SIZE));
+                if (file.isBurstArchive()) {
+                    if (!file.isZip()) model = analyzeCrawPreview(file);
+                } else {
+                    source = decodeSource(getContext().getContentResolver(), file.getFileUri(), SOURCE_SIZE);
+                    if (source != null) model = buildModel(GalleryHistogram.compute(source, HISTOGRAM_SIZE));
+                }
             } catch (Throwable t) {
                 Log.d(TAG, "Histogram computation failed " + Log.getStackTraceString(t));
             } finally {
@@ -93,6 +101,17 @@ public class Histogram extends View {
                 if (!closed) listener.onHistogramReady(result);
             });
         });
+    }
+
+    private HistogramModel analyzeCrawPreview(MediaFile file) throws Exception {
+        // Hold our own Glide reference: the pager can recycle its view during analysis.
+        RequestManager requests = Glide.with(getContext().getApplicationContext());
+        FutureTarget<Bitmap> preview = CrawGlideModule.request(requests, file).submit();
+        try {
+            return buildModel(GalleryHistogram.compute(preview.get(), HISTOGRAM_SIZE));
+        } finally {
+            requests.clear(preview);
+        }
     }
 
     public synchronized void close() {

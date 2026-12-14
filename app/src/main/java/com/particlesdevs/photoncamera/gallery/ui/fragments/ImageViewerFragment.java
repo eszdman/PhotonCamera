@@ -188,8 +188,8 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private final Runnable histogramUpdate = () -> {
         if (!isAdded() || !fragmentGalleryImageViewerBinding.getExifDialogVisible()) return;
         int position = viewPager.getCurrentItem();
-        if (galleryItems != null && position < galleryItems.size() && !isCurrentArchive()) {
-            exifDialogViewModel.updateHistogramView((ImageFile) galleryItems.get(position).getFile());
+        if (galleryItems != null && position < galleryItems.size()) {
+            exifDialogViewModel.updateHistogramView(galleryItems.get(position).getFile());
         }
     };
 
@@ -368,6 +368,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                         }
                     }
                     updateScaleText();
+                    if (isCurrentArchive()) updateMiniExifVisibility();
                     if (isCompareMode() && ssivListener != null) ssivListener.onImageReady();
                     // The image just became ready: (re)anchor the backdrop tracking
                     // if it was set up before the SSIV could map coordinates.
@@ -485,7 +486,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     @Override public void onResume() {
         super.onResume();
         if (fragmentGalleryImageViewerBinding != null)
-            fragmentGalleryImageViewerBinding.setMiniExifVisible(!isCurrentArchive() && !fragmentGalleryImageViewerBinding.getButtonsVisible());
+            updateMiniExifVisibility();
         if (adapter != null && viewPager != null) {
             int position = viewPager.getCurrentItem();
             seek_position = position;
@@ -646,11 +647,16 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (fragmentGalleryImageViewerBinding == null) return;
         boolean archive = isCurrentArchive();
         fragmentGalleryImageViewerBinding.bottomControlsContainer.edit.setVisibility(archive ? View.INVISIBLE : View.VISIBLE);
-        fragmentGalleryImageViewerBinding.exifLayout.histogramContainer.setVisibility(archive ? View.GONE : View.VISIBLE);
         fragmentGalleryImageViewerBinding.topControlsContainer.galleryQuickCompareButton
                 .setVisibility(comparisonPosition() < 0 ? View.INVISIBLE : View.VISIBLE);
-        fragmentGalleryImageViewerBinding.setMiniExifVisible(!archive && !fragmentGalleryImageViewerBinding.getButtonsVisible());
-        if (archive) resetScaleText();
+        updateMiniExifVisibility();
+    }
+
+    private void updateMiniExifVisibility() {
+        if (fragmentGalleryImageViewerBinding == null) return;
+        boolean hasImage = !isCurrentArchive() || getCurrentSSIV() != null;
+        fragmentGalleryImageViewerBinding.setMiniExifVisible(hasImage && !fragmentGalleryImageViewerBinding.getButtonsVisible());
+        if (!hasImage) resetScaleText();
     }
 
     private void rememberTransitionImage(int position) {
@@ -812,7 +818,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             }
             fragmentGalleryImageViewerBinding.setButtonsVisible(!fragmentGalleryImageViewerBinding.getButtonsVisible());
             updateHdrToggleUi(adapter != null && adapter.isHdrAvailable(position), adapter != null && adapter.isHdrActive(position));
-            fragmentGalleryImageViewerBinding.setMiniExifVisible(!isCurrentArchive() && !fragmentGalleryImageViewerBinding.getButtonsVisible());
+            updateMiniExifVisibility();
             if (isExifVisible) {
                 fragmentGalleryImageViewerBinding.setExifDialogVisible(fragmentGalleryImageViewerBinding.getButtonsVisible());
                 updateExif();
@@ -829,9 +835,8 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         SubsamplingScaleImageView view = getCurrentSSIV();
         if (view != null && fragmentGalleryImageViewerBinding != null) {
             float minScale = view.getMinScale();
-            // Compare mode zoom is relative to the fit scale, so panes with different
-            // image resolutions show the same percentage at the same content magnification.
-            float zoom = isCompareMode() && view.isReady() && minScale > 0f
+            // Compare panes and small embedded previews use fit-to-screen as 100%.
+            float zoom = (isCompareMode() || isCurrentArchive()) && view.isReady() && minScale > 0f
                     ? view.getScale() / minScale : view.getScale();
             fragmentGalleryImageViewerBinding.setScale(String.format(Locale.ROOT, "%.0f%%", (zoom * 100)));
         }
@@ -869,10 +874,10 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 if (!archive) {
                     exifDialogViewModel.preloadNeighbors(position > 0 ? galleryItems.get(position - 1) : null,
                             position + 1 < galleryItems.size() ? galleryItems.get(position + 1) : null);
-                    if (detailsVisible) {
-                        if (pageChanged) viewPager.postDelayed(histogramUpdate, 120);
-                        else histogramUpdate.run();
-                    }
+                }
+                if (detailsVisible && !galleryItem.getFile().isZip()) {
+                    if (pageChanged) viewPager.postDelayed(histogramUpdate, 120);
+                    else histogramUpdate.run();
                 }
             }
         }

@@ -13,7 +13,7 @@ struct Frame {
 struct FrameTiming {
     uint64_t readNs, checksumNs, decodeNs;
 };
-// Reads only the still writer's CRAW v0.2, codec 1 subset. Callbacks are synchronous.
+// Still CRAW v0.2: Live (3) and older Balanced (1) bursts. Callbacks are synchronous.
 // I/O and the chunk checksum are measured separately from pixel decoding.
 void read(const std::string& path, const std::function<void(const std::string&)>& metadata,
           const std::function<void(const std::string&, Frame&&)>& frame,

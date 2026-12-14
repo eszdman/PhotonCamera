@@ -503,10 +503,19 @@ public class RawVideoProcessor extends ProcessorBase {
     private void submitCrawFrame(Image image, int slot) {
         pendingWrites.incrementAndGet();
         final long frameTs = image.getTimestamp();
-        // Result: {encoded length, encode duration ns}.
-        final java.util.concurrent.Future<long[]> encoded = crawEncodeExecutor.submit(() -> {
+        // The first worker samples its already cropped/binned pixels. Future.get()
+        // publishes the encoded preview to the writer without retaining the Image.
+        record EncodedFrame(int length, long durationNs, CrawWriter.Preview preview) {}
+        final java.util.concurrent.Future<EncodedFrame> encoded = crawEncodeExecutor.submit(() -> {
             long encodeStart = System.nanoTime();
             try {
+                CrawWriter.Preview preview = null;
+                if (frameTs == crawFirstFrameCameraTs) {
+                    // Don't hold the Image waiting for a late result or consume the writer's metadata.
+                    CaptureResult first;
+                    synchronized (crawResults) { first = crawResults.getOrDefault(frameTs, captureResult); }
+                    preview = CrawMetadata.videoPreview(characteristics, first, crawRaw10, cameraRotation);
+                }
                 ByteBuffer buffer = crawSlots[slot];
                 if (buffer == null) {
                     buffer = ByteBuffer.allocateDirect(crawSlotCapacity);
@@ -514,8 +523,8 @@ public class RawVideoProcessor extends ProcessorBase {
                 }
                 ByteBuffer plane = image.getPlanes()[0].getBuffer();
                 int length = CrawWriter.encode(plane, crawWidth, crawHeight, crawStride,
-                        crawRaw10, crawCropTop, crawCropHeight, crawBin, crawCfa, crawCodec(), buffer);
-                return new long[]{length, System.nanoTime() - encodeStart};
+                        crawRaw10, crawCropTop, crawCropHeight, crawBin, crawCfa, crawCodec(), buffer, preview);
+                return new EncodedFrame(length, System.nanoTime() - encodeStart, preview);
             } finally {
                 // Release the camera buffer right after encoding; disk IO
                 // proceeds independently on the writer thread.
@@ -526,8 +535,8 @@ public class RawVideoProcessor extends ProcessorBase {
         try {
             writeExecutor.execute(() -> {
                 try {
-                    final long[] result = encoded.get();
-                    final int length = (int) result[0];
+                    final EncodedFrame result = encoded.get();
+                    final int length = result.length();
                     // All container timestamps are relative to the first
                     // frame: long-uptime devices produce sensor timestamps
                     // whose millisecond value overflows 32-bit math in some
@@ -547,6 +556,7 @@ public class RawVideoProcessor extends ProcessorBase {
                                 crawAudioActive ? rawAudioRecorder.getChannels() : 0,
                                 rawAudioRecorder.getSampleRate(), crawFirstFrameCameraTs, crawSensorTimeOffsetNs),
                                 rawAudioRecorder.getChannels(), rawAudioRecorder.getSampleRate());
+                        if (result.preview() != null) crawWriter.writePreview(result.preview(), ts);
                     }
                     String frameMetadata = crawMetadata.frame(takeExactResult(frameTs), frameTs,
                             crawFirstFrameCameraTs, cameraRotation, crawWriter);
@@ -557,10 +567,10 @@ public class RawVideoProcessor extends ProcessorBase {
                     long writeNs = System.nanoTime() - writeStart;
                     crawTotalEncodedBytes += length;
                     crawEncodedFrames++;
-                    crawEncodeNsTotal += result[1];
+                    crawEncodeNsTotal += result.durationNs();
                     crawWriteNsTotal += writeNs;
                     Log.d(TAG, "craw frame ts=" + ts + " encoded=" + length
-                            + "B encode=" + result[1] / 1_000_000.0 + "ms"
+                            + "B encode=" + result.durationNs() / 1_000_000.0 + "ms"
                             + " write=" + writeNs / 1_000_000.0 + "ms"
                             + " avgEncode=" + crawEncodeNsTotal / 1_000_000.0 / Math.max(1, crawEncodedFrames) + "ms"
                             + " avgWrite=" + crawWriteNsTotal / 1_000_000.0 / Math.max(1, crawEncodedFrames) + "ms"

@@ -78,6 +78,8 @@ public class BurstArchiveDetailsTest {
         assertNull(data.xmp);
         assertNull(BurstArchiveMetadata.captureDate("2026:02:30 12:00:00", "IMG_20260230_130405_burst.zip"));
         assertNull(BurstArchiveMetadata.captureDate(null, "different.zip"));
+        assertEquals(data.date, BurstArchiveMetadata.captureDate(null, "IMG_20260402_130405_burst (1).craw"));
+        assertEquals(data.date, BurstArchiveMetadata.captureDate(null, "IMG_20260402_130405_burst_2 (3).zip"));
     }
 
     @Test public void malformedCrawBoundsAndChecksumAreRejected() throws Exception {

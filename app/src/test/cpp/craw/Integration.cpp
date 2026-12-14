@@ -1,7 +1,9 @@
 #include "CrawRawInput.hpp"
+#include "CrawOutput.hpp"
 #include <craw/Writer.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/socket.h>
 #include <fstream>
 #include <iostream>
 #include <filesystem>
@@ -57,7 +59,8 @@ int main(int argc, char** argv) {
         expected.close();
         int fd = open((stem + ".craw").c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
         check(fd >= 0, "open failed");
-        craw::Writer writer(fd, "{\"generator\":\"PhotonCamera integration test\"}");
+        auto output = photon::openCrawWriter(fd, "{\"generator\":\"PhotonCamera integration test\"}");
+        auto& writer = *output;
         close(fd); // writer must own a duplicate
         std::vector<uint8_t> encoded(pixels.size() * 3 + 4096);
         auto length = craw::encodeFrame(pixels.data(), d.width, d, encoded.data(), encoded.size());
@@ -65,7 +68,8 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 16; ++i) gains[i] = 1.f + i / 16.f;
         writer.addShading(0, 7, 2, 2, gains);
         writer.addEncodedFrame(encoded.data(), length, 0, "{\"lshd_ref\":7,\"exposure_ns\":1000000}");
-        writer.addEncodedFrame(encoded.data(), length, 33333333, "{\"lshd_ref\":7}");
+        // Exercise the still writer as well as the pre-encoded video path.
+        writer.addFrame(pixels.data(), d.width, d, 33333333, "{\"lshd_ref\":7}");
         rejected = false;
         try { writer.addEncodedFrame(encoded.data(), length, 33333333); }
         catch (const std::logic_error&) { rejected = true; }
@@ -78,11 +82,36 @@ int main(int argc, char** argv) {
         writer.addImu(craw::ImuSensor::Accelerometer, accel, 1);
         writer.close(); writer.close();
     }
-    // Constructor failure must throw, without leaking a duplicate descriptor.
+    // A non-seekable provider can return a pipe rather than a regular file.
+    int ends[2];
+    check(pipe(ends) == 0, "pipe failed");
+    bool readOnlyRejected = false;
+    try { photon::openCrawWriter(ends[0], "{}"); }
+    catch (const std::invalid_argument&) { readOnlyRejected = true; }
+    check(readOnlyRejected, "read-only descriptor accepted");
+    auto stream = photon::openCrawWriter(ends[1], "{}");
+    close(ends[1]);
+    stream->close();
+    char magic[4];
+    check(read(ends[0], magic, 4) == 4 && std::string(magic, 4) == "CRAW", "pipe output failed");
+    close(ends[0]);
+    // Like a restricted SAF grant, a socket is writable but cannot be reopened
+    // via /proc/self/fd. Verify the original grant survives the writer's close.
+    check(socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0, "socketpair failed");
+    auto provider = photon::openCrawWriter(ends[1], "{}");
+    provider->close();
+    check(fcntl(ends[1], F_GETFD) >= 0, "writer closed provider descriptor");
+    close(ends[1]);
+    char data[512];
+    ssize_t count = recv(ends[0], data, sizeof(data), MSG_WAITALL);
+    check(count >= 16 && std::string(data, 4) == "CRAW" && std::string(data + count - 8, 7) == "CRAWEND",
+          "non-reopenable provider did not receive a complete archive");
+    close(ends[0]);
+    // Report a failure even if stdio buffers the write until close.
     int fd = open("/dev/full", O_WRONLY);
     if (fd >= 0) {
         bool rejected = false;
-        try { craw::Writer writer(fd, "{}"); writer.close(); }
+        try { photon::openCrawWriter(fd, "{}")->close(); }
         catch (const std::runtime_error&) { rejected = true; }
         close(fd);
         check(rejected, "write failure not reported");

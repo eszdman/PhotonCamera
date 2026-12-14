@@ -21,7 +21,9 @@ import androidx.appcompat.content.res.AppCompatResources;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestManager;
+import com.particlesdevs.photoncamera.gallery.helper.CrawGlideModule;
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.request.target.CustomViewTarget;
 import com.bumptech.glide.load.resource.bitmap.BitmapTransformation;
@@ -196,32 +198,53 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     public void onBindViewHolder(@NonNull Holder holder, int position) {
         GalleryItem item = galleryItemList.get(position);
         holder.bindClicks(imageViewClickListener);
-        if (item.getFile().isBurstArchive()) {
-            TextView archive = holder.itemView.findViewById(R.id.archive_description);
-            archive.setText(archive.getContext().getString(R.string.burst_archive_placeholder,
-                    item.getFile().getDisplayName(), android.text.format.Formatter.formatFileSize(archive.getContext(), item.getFile().getSize())));
-            return;
-        }
         CustomSSIV ssiv = holder.ssiv;
         clearRawTarget(holder);
-        ssiv.recycleIfNeeded();
+        TextView archive = holder.archive;
+        RequestBuilder<Bitmap> preview;
+        if (archive != null) {
+            RequestManager loader = requests != null ? requests : Glide.with(ssiv);
+            loader.clear(ssiv);
+            archive.setText(archive.getContext().getString(R.string.burst_archive_placeholder,
+                    item.getFile().getDisplayName(), android.text.format.Formatter.formatFileSize(archive.getContext(), item.getFile().getSize())));
+            if (item.getFile().isZip()) return;
+            preview = CrawGlideModule.request(loader, item.getFile());
+        } else {
+            ssiv.recycleIfNeeded();
+            preview = previewRequest(item);
+        }
         ssiv.setTag(position);
         if (ssivListener != null) {
             ssiv.setOnStateChangedListener(ssivListener);
             ssiv.setTouchCallBack(ssivListener);
         }
         ssiv.setOnImageEventListener(imageEventListener);
-        previewRequest(item).into(new CustomViewTarget<CustomSSIV, Bitmap>(ssiv) {
+        preview.into(new CustomViewTarget<CustomSSIV, Bitmap>(ssiv) {
             @Override public void onResourceReady(@NonNull Bitmap bitmap, Transition<? super Bitmap> transition) {
                 ssiv.setLoadingPreview(bitmap);
+                if (archive == null) return;
+                archive.setVisibility(View.GONE);
+                ssiv.setVisibility(View.VISIBLE);
+                ssiv.setContentDescription(item.getDisplayName());
+                if (holder.attached) activeViews.put(position, ssiv);
+                holder.updatePreviewZoom();
+                // The embedded preview is already upright. Glide retains ownership until clear.
+                ssiv.setImage(ImageSource.cachedBitmap(bitmap));
             }
             @Override protected void onResourceCleared(@Nullable Drawable placeholder) {
                 ssiv.setLoadingPreview(null);
+                if (archive == null) return;
+                activeViews.remove(position, ssiv);
+                ssiv.recycleIfNeeded();
+                ssiv.setVisibility(View.INVISIBLE);
+                ssiv.setContentDescription(null);
+                archive.setVisibility(View.VISIBLE);
             }
             @Override public void onLoadFailed(@Nullable Drawable error) {
-                ssiv.setLoadingPreview(null);
+                onResourceCleared(error);
             }
         });
+        if (archive != null) return;
         if ("RAW".equals(item.getMediaTypeTag())) {
             ssiv.setOrientation(SubsamplingScaleImageView.ORIENTATION_0);
             holder.rawTarget = new CustomTarget<Bitmap>() {
@@ -246,12 +269,12 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     @Override
     public void onViewAttachedToWindow(@NonNull Holder holder) {
         super.onViewAttachedToWindow(holder);
-        // Archive pages have no image view to register or prepare for HDR.
-        if (holder.ssiv == null) return;
+        holder.attached = true;
+        if (holder.getSsiv() == null) return;
         int pos = holder.getBindingAdapterPosition();
         if (pos != RecyclerView.NO_POSITION) {
             activeViews.put(pos, holder.ssiv);
-            prefetchHdrHeaders(holder.itemView.getContext(), pos);
+            if (holder.archive == null) prefetchHdrHeaders(holder.itemView.getContext(), pos);
         }
         Object tag = holder.ssiv.getTag();
         if (tag instanceof Integer) activeViews.put((Integer) tag, holder.ssiv);
@@ -260,11 +283,11 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
     @Override
     public void onViewDetachedFromWindow(@NonNull Holder holder) {
         super.onViewDetachedFromWindow(holder);
-        if (holder.ssiv == null) return;
+        holder.attached = false;
         Object tag = holder.ssiv.getTag();
-        if (tag instanceof Integer) activeViews.remove((Integer) tag);
+        if (tag instanceof Integer) activeViews.remove(tag, holder.ssiv);
         int pos = holder.getBindingAdapterPosition();
-        if (pos != RecyclerView.NO_POSITION) activeViews.remove(pos);
+        if (pos != RecyclerView.NO_POSITION) activeViews.remove(pos, holder.ssiv);
     }
 
     @Nullable
@@ -290,7 +313,10 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         prefetchHdrHeaders(appContext, centerPos);
         for (int i = Math.max(0, centerPos - 2); i <= Math.min(galleryItemList.size() - 1, centerPos + 2); i++) {
             GalleryItem item = galleryItemList.get(i);
-            if (item.getFile().isBurstArchive()) continue;
+            if (item.getFile().isBurstArchive()) {
+                if (!item.getFile().isZip()) CrawGlideModule.request(requests, item.getFile()).preload();
+                continue;
+            }
             if (activeViews.containsKey(i)) continue;
             previewRequest(item).preload(PREVIEW_SIDE, PREVIEW_SIDE);
             if ("RAW".equals(item.getMediaTypeTag()) && Math.abs(centerPos - i) <= 1) {
@@ -349,11 +375,11 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
         super.onViewRecycled(holder);
         CustomSSIV ssiv = holder.ssiv;
         holder.bindClicks(null);
-        if (ssiv == null) return;
+        holder.attached = false;
         clearRawTarget(holder);
-        requests.clear(ssiv);
+        (requests != null ? requests : Glide.with(ssiv)).clear(ssiv);
         Object tag = ssiv.getTag();
-        if (tag instanceof Integer) {
+        if (holder.archive == null && tag instanceof Integer) {
             int pos = (Integer) tag;
             Future<?> f = pendingHdrTasks.remove(pos);
             if (f != null) f.cancel(true);
@@ -475,18 +501,42 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
 
     public static class Holder extends RecyclerView.ViewHolder {
         public final CustomSSIV ssiv;
+        private final TextView archive;
+        private boolean attached;
         private Target<Bitmap> rawTarget;
-        Holder(CustomSSIV ssiv) { super(ssiv); this.ssiv = ssiv; }
-        Holder(View archive) { super(archive); this.ssiv = null; }
-        public CustomSSIV getSsiv() { return ssiv; }
+        Holder(CustomSSIV ssiv) { super(ssiv); this.ssiv = ssiv; archive = null; }
+        Holder(View page) {
+            super(page);
+            archive = page.findViewById(R.id.archive_description);
+            ssiv = page.findViewById(R.id.archive_preview);
+            ssiv.setOrientation(SubsamplingScaleImageView.ORIENTATION_0);
+            ssiv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updatePreviewZoom());
+        }
+
+        // A small preview can already exceed SSIV's default maximum at fit-to-screen.
+        private void updatePreviewZoom() {
+            Bitmap bitmap = ssiv.getLoadingPreview();
+            if (bitmap == null || ssiv.getWidth() == 0 || ssiv.getHeight() == 0) return;
+            float fit = Math.min((float) ssiv.getWidth() / bitmap.getWidth(),
+                    (float) ssiv.getHeight() / bitmap.getHeight());
+            ssiv.setMaxScale(8f * fit);
+            ssiv.setDoubleTapZoomScale(2f * fit);
+        }
+
+        @Nullable public CustomSSIV getSsiv() { return ssiv.getVisibility() == View.VISIBLE ? ssiv : null; }
 
         private float tapFraction;
         private long tapTime;
 
         private void bindClicks(@Nullable ImageViewClickListener listener) {
             tapFraction = Float.NaN;
+            bindClicks(ssiv, listener);
+            if (archive != null) bindClicks(itemView, listener);
+        }
+
+        private void bindClicks(View target, @Nullable ImageViewClickListener listener) {
             // Observe only: SSIV decides when a single tap is confirmed, after double-tap zoom is ruled out.
-            itemView.setOnTouchListener(listener == null ? null : (view, event) -> {
+            target.setOnTouchListener(listener == null ? null : (view, event) -> {
                 if (event.getActionMasked() == MotionEvent.ACTION_UP && view.getWidth() > 0) {
                     tapFraction = event.getX() / view.getWidth();
                     tapTime = event.getEventTime();
@@ -495,7 +545,7 @@ public class ImageAdapter extends RecyclerView.Adapter<ImageAdapter.Holder> {
                 }
                 return false;
             });
-            itemView.setOnClickListener(listener == null ? null : view -> {
+            target.setOnClickListener(listener == null ? null : view -> {
                 // Keyboard and accessibility clicks have no tap location.
                 int timeout = ViewConfiguration.getDoubleTapTimeout() + ViewConfiguration.getTapTimeout();
                 float x = SystemClock.uptimeMillis() - tapTime <= timeout ? tapFraction : Float.NaN;

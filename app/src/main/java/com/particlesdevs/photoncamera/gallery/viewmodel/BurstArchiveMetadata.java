@@ -95,12 +95,14 @@ final class BurstArchiveMetadata {
         JsonObject frame = object(root.get("photon_anchor"));
         if (frame == null) try {
             int tag = in.readInt();
-            // The anchor can reference both source and cropped LSHD maps.
-            for (int maps = 0; maps < 2 && tag == 0x4c534844; maps++) {
-                if (in.readInt() != 0) throw new IOException("Invalid LSHD flags");
+            // The preview and up to two source/cropped shading maps may precede FRAM.
+            final int lshd = 0x4c534844, thmb = 0x54484d42;
+            for (int i = 0; i < 3 && (tag == lshd || tag == thmb); i++) {
+                if (in.readInt() != 0) throw new IOException("Invalid CRAW chunk flags");
                 long bytes = Long.reverseBytes(in.readLong());
-                if (bytes < 16 || bytes > MAX_CRAW_JSON_BYTES || in.skipBytes((int) bytes + 4) != bytes + 4)
-                    throw new IOException("Invalid LSHD chunk");
+                if (bytes < (tag == thmb ? 12 : 16) || bytes > MAX_CRAW_JSON_BYTES
+                        || in.skipBytes((int) bytes + 4) != bytes + 4)
+                    throw new IOException("Invalid CRAW prefix chunk");
                 tag = in.readInt();
             }
             if (tag == FRAM && in.readInt() == 0) {

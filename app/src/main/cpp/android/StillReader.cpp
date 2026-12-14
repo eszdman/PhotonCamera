@@ -20,7 +20,7 @@ Frame decodeStill(const uint8_t* pixels, size_t size, uint64_t frameBudgetBytes)
     const auto info = craw::probeFrame(pixels, size);
     const uint64_t samples = uint64_t(info.width) * info.height;
     // Limit allocations before handing this archive's payload to the generic codec.
-    require(info.codec == 1 && static_cast<unsigned>(info.cfa) < 4 && pixels[3] <= 1,
+    require((info.codec == 1 || info.codec == 3) && static_cast<unsigned>(info.cfa) < 4 && pixels[3] <= 1,
             "Unsupported PhotonCamera still CRAW codec");
     require(info.width >= 16 && info.height >= 16 && info.tile <= 1024 &&
             samples <= 100000000, "Invalid or oversized CRAW frame");
@@ -67,7 +67,8 @@ void read(const std::string& path,const std::function<void(const std::string&)>&
         const auto e=entry(i);
         require(!le32(e+4),"Invalid CRAW index flags");
         if (!std::memcmp(e,"FRAM",4)) ++expectedFrames;
-        else require(!std::memcmp(e,"IMU_",4) || !std::memcmp(e,"LSHD",4),"Not a PhotonCamera still burst");
+        else require(!std::memcmp(e,"IMU_",4) || !std::memcmp(e,"LSHD",4) || !std::memcmp(e,"THMB",4),
+                     "Not a PhotonCamera still burst");
     }
     require(expectedFrames>=1 && expectedFrames<=maxFrames,"Invalid CRAW frame count");
 
@@ -87,6 +88,12 @@ void read(const std::string& path,const std::function<void(const std::string&)>&
         const uint64_t n=le64(header.data()+8);
         require(end<=indexPos && end>=pos+20 && !le32(header.data()+4) &&
                 n==end-pos-20 && n<=(f ? 256u<<20 : 4u<<20),"Invalid CRAW chunk length");
+        // THMB is optional: validate its indexed span, but even a bad preview CRC
+        // must not prevent replay of the independently checksummed RAW frames.
+        if (!std::memcmp(header.data(),"THMB",4)) {
+            in.seekg(end);
+            continue;
+        }
         if (n > payload.capacity()) {
             // Keep one compressed-frame buffer; don't double its capacity while decoded frames are retained.
             constexpr size_t quantum = 1u << 20;

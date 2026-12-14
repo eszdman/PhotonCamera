@@ -1,4 +1,7 @@
 #include "StillReader.hpp"
+#include "CrawPreview.hpp"
+#include <chrono>
+#include <iostream>
 #include <craw/Writer.h>
 #include <fstream>
 #include <iterator>
@@ -88,6 +91,80 @@ void mixedIndexTest(const char* path) {
     corrupt(original.size()-20);  // index CRC
 }
 
+void previewColorTest() {
+    craw::FrameDesc d;
+    d.width=64; d.height=32; d.bitDepth=12;
+    // 18% gray, a mixed color and a shadow in the linear toe of the sRGB curve.
+    const uint16_t sites[][4]={{360,720,720,180},{400,400,400,40},{4,8,8,2}};
+    const int expected[][3]={{118,118,118},{130,89,25},{7,7,7}};
+    // The still matrix includes WB; the video matrix follows separate R=2, B=4 gains.
+    const photon::PreviewCalibration still{0,4064,64,64,64,64,1,1,1, 2.5,-.25,0, 0,1,0, 0,-.5,6, 1};
+    const photon::PreviewCalibration video{0,4064,64,64,64,64,.5,1,.25, 1.25,-.25,0, 0,1,0, 0,-.5,1.5, 1};
+    std::vector<uint16_t> raw(d.width*d.height);
+    for (unsigned phase=0;phase<4;++phase) {
+        d.cfa=static_cast<craw::Cfa>(phase);
+        for (unsigned y=0;y<d.height;++y) for (unsigned x=0;x<d.width;++x)
+            raw[y*d.width+x]=64+sites[(x/2)%3][((y%2)*2+x%2)^phase];
+        for (const auto& cal : {still,video}) {
+            auto bytes=photon::encodePreview(raw.data(),d,cal);
+            bytes.insert(bytes.begin(),8,0); // THMB timestamp
+            auto image=photon::decodePreview(bytes.data(),bytes.size(),photon::crawstill::checksum(bytes.data(),bytes.size()));
+            for (int x=0;x<3;++x) for (int c=0;c<3;++c) {
+                int value=(uint32_t(image.argb.at(x))>>(16-8*c))&255;
+                if (std::abs(value-expected[x][c])>1) throw std::runtime_error("Incorrect preview WB, matrix or sRGB transfer");
+            }
+        }
+    }
+}
+
+void previewTest(const char* path) {
+    previewColorTest();
+    craw::FrameDesc d;
+    d.width=4000; d.height=3000; d.bitDepth=12; d.cfa=craw::Cfa::RGGB;
+    std::vector<uint16_t> raw(d.width*d.height);
+    std::mt19937 rng(4);
+    for (auto& value: raw) value=64+(rng() % 4032);
+    // Bright red across the top must move to the right after a clockwise turn.
+    for (size_t y=0;y<100;++y) for (size_t x=0;x<d.width;++x)
+        raw[y*d.width+x]=(x%2 || y%2) ? 64 : 4095;
+    const photon::PreviewCalibration cal{90,4095,64,64,64,64,1,1,1};
+    const auto start=std::chrono::steady_clock::now();
+    const auto encoded=photon::encodePreview(raw.data(),d,cal);
+    const auto elapsed=std::chrono::steady_clock::now()-start;
+    std::cout << "12 MP to CRAW preview: " << std::chrono::duration<double,std::milli>(elapsed).count()
+              << " ms, " << encoded.size() << " bytes\n";
+    if (encoded.at(0)!=5) throw std::runtime_error("Expected Dense thumbnail");
+    craw::Writer writer(path,"meta",1);
+    writer.addThumbnail(0,encoded.data(),encoded.size());
+    d.width=32; d.height=32; d.codec=3; d.frameCrc=false;
+    writer.addFrame(raw.data(),d.width,d,0,"frame");
+    writer.close();
+    std::ifstream in(path,std::ios::binary);
+    Bytes bytes((std::istreambuf_iterator<char>(in)), {});
+    in.close();
+    const size_t thumb=36+le32(bytes,24), payload=thumb+16, n=le32(bytes,thumb+8);
+    if (std::memcmp(bytes.data()+thumb,"THMB",4) || n!=encoded.size()+8)
+        throw std::runtime_error("Missing preview before FRAM");
+    const auto crc=le32(bytes,payload+n);
+    const auto image=photon::decodePreview(bytes.data()+payload,n,crc);
+    if (image.width!=240 || image.height!=320 || uint32_t(image.argb.at(239))!=0xffff0000u)
+        throw std::runtime_error("Invalid preview orientation or colour");
+    bytes[payload+12]^=1;
+    try {
+        photon::decodePreview(bytes.data()+payload,n,crc);
+        throw std::runtime_error("Preview corruption undetected");
+    } catch (const craw::DecodeError&) {}
+    std::ofstream out(path,std::ios::binary|std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    out.close();
+    int frames=0;
+    photon::crawstill::read(path,[](const auto&){},[&](const auto&,auto frame) {
+        if (!std::equal(frame.pixels.begin(),frame.pixels.end(),raw.begin())) throw std::runtime_error("RAW changed");
+        ++frames;
+    });
+    if (frames!=1) throw std::runtime_error("Preview affected replay");
+}
+
 void parallelCorruptionTest(const char* path) {
     craw::FrameDesc d;
     d.width=1024; d.height=768; d.tile=64; d.bitDepth=12; d.frameCrc=true;
@@ -135,12 +212,13 @@ void parallelCorruptionTest(const char* path) {
 int main(int argc,char** argv) {
     if(argc!=2) return 2;
     std::mt19937 rng(17);
-    for(int phase=0;phase<4;++phase) {
-        craw::FrameDesc d; d.width=102; d.height=74; d.tile=32; d.bitDepth=16; d.cfa=craw::Cfa(phase);
+    for(int codec : {1,3}) for(int bits : {10,12,16}) for(int phase=0;phase<4;++phase) {
+        craw::FrameDesc d; d.width=102; d.height=74; d.tile=32; d.bitDepth=bits; d.cfa=craw::Cfa(phase);
+        d.codec=codec; d.frameCrc=false;
         std::vector<std::vector<uint16_t>> raw(2,std::vector<uint16_t>(d.width*d.height));
-        craw::Writer out(argv[1],"container",1);
+        craw::Writer out(argv[1],"container",4);
         for(int i=0;i<2;++i) {
-            for(size_t j=0;j<raw[i].size();++j) raw[i][j]=i ? uint16_t(rng()) : uint16_t(50000+j/3);
+            for(size_t j=0;j<raw[i].size();++j) raw[i][j]=(i ? rng() : 50000+j/3) & ((1u<<bits)-1);
             out.addFrame(raw[i].data(),d.width,d,i+1,"frame");
         }
         out.close(); size_t i=0;
@@ -163,6 +241,7 @@ int main(int argc,char** argv) {
     }
     std::fstream corrupt(argv[1],std::ios::in|std::ios::out|std::ios::binary); corrupt.seekp(32); corrupt.put('!'); corrupt.close();
     expectRejected(argv[1]);
+    previewTest(argv[1]);
     mixedIndexTest(argv[1]);
     parallelCorruptionTest(argv[1]);
     return 0;

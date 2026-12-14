@@ -14,6 +14,8 @@ import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
 import android.util.SizeF;
+import com.particlesdevs.photoncamera.processing.render.Converter;
+import com.particlesdevs.photoncamera.processing.render.Parameters;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -78,6 +80,71 @@ public final class CrawMetadata {
             }
         }
         return output;
+    }
+
+    public static CrawWriter.Preview stillPreview(CameraCharacteristics c, Parameters p) {
+        if (p.CCT != null) {
+            // Match NativePost: the sensor transform already includes white balance.
+            float[] matrix = new float[9];
+            Converter.multiply(p.CCT.matrixFor(p.whitePoint), p.sensorToProPhoto, matrix);
+            if (validMatrix(matrix)) return CrawWriter.Preview.linearSrgb(p.cameraRotation,
+                    p.whiteLevel, p.blackLevel, new float[]{1, 1, 1}, matrix);
+        }
+        return sensorPreview(c, p.cameraRotation, p.whiteLevel, p.blackLevel, p.whitePoint);
+    }
+
+    private static boolean validMatrix(float[] matrix) {
+        for (float value : matrix) if (!Float.isFinite(value)) return false;
+        return Converter.invert(matrix, new float[9]);
+    }
+
+    public static CrawWriter.Preview videoPreview(CameraCharacteristics c, CaptureResult result,
+                                                   boolean raw10, int rotation) {
+        Integer white = result == null ? null : result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
+        if (white == null || white <= 0) white = c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+        int level = white == null || white <= 0 ? (raw10 ? 1023 : 65535) : white;
+        float scale = raw10 && level > 1023 ? 1023f / level : 1f;
+        int outputWhite = Math.round(level * scale);
+        float[] dynamic = result == null ? null : result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+        BlackLevelPattern pattern = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+        float[] black = new float[4];
+        for (int i = 0; i < 4; i++) {
+            if (dynamic != null && dynamic.length == 4) black[i] = dynamic[i] * scale;
+            else if (pattern != null) black[i] = pattern.getOffsetForIndex(i % 2, i / 2) * scale;
+        }
+        float[] neutral = new float[3];
+        if (result != null) {
+            // Camera2's CCM acts on white-balanced RGB. Use the matching gains,
+            // including manual WB, rather than applying a second daylight transform.
+            RggbChannelVector gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS);
+            if (gains != null && gains.getRed() > 0 && gains.getBlue() > 0
+                    && gains.getGreenEven() > 0 && gains.getGreenOdd() > 0) {
+                neutral[0] = 1f / gains.getRed();
+                neutral[1] = 2f / (gains.getGreenEven() + gains.getGreenOdd());
+                neutral[2] = 1f / gains.getBlue();
+            } else {
+                Rational[] point = result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT);
+                if (point != null && point.length == 3)
+                    for (int i = 0; i < 3; i++) neutral[i] = point[i].floatValue();
+            }
+            ColorSpaceTransform ccm = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+            if (ccm != null) {
+                float[] matrix = new float[9];
+                Converter.convertColorspaceTransform(ccm, matrix);
+                if (validMatrix(matrix)) return CrawWriter.Preview.linearSrgb(rotation, outputWhite,
+                        black, neutral, matrix);
+            }
+        }
+        return sensorPreview(c, rotation, outputWhite, black, neutral);
+    }
+
+    private static CrawWriter.Preview sensorPreview(CameraCharacteristics c, int rotation, int white,
+                                                   float[] black, float[] neutral) {
+        ColorSpaceTransform transform = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2);
+        if (transform == null) transform = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1);
+        float[] matrix = new float[9];
+        if (transform != null) Converter.convertColorspaceTransform(transform, matrix);
+        return new CrawWriter.Preview(rotation, white, black, neutral, matrix);
     }
 
     public static int cfa(CameraCharacteristics c) {

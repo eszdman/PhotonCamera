@@ -1,19 +1,44 @@
 # PhotonCamera CRAW integration
 
 Android and host tests fetch [CinematicRAWStudio-Encoder](https://github.com/matthew777777/CinematicRAWStudio-Encoder)
-at commit `07ed3df29e33f22979178986691540dc3cf1bbbc` and
+at commit `6eebac686eef53f002a9f415b5e44d4579b5f157` and
 [CinematicRAWStudio-Decoder](https://github.com/matthew777777/CinematicRAWStudio-Decoder)
-at commit `a902ec922c1ab2f36195c80438d03611e9718569` through
-[CMake FetchContent](../app/src/main/cpp/cmake/Craw.cmake). The first configure needs Git
-and network access; subsequent configurations can reuse the fetched source in the build directory.
+at commit `552a6910d7fd4d4fac8580b5ebc0e2a6811bbd0a` through
+[CMake FetchContent](../app/src/main/cpp/cmake/Craw.cmake). The first configure downloads
+and checks the SHA-256 of each source archive. Both libraries build without patches.
 The upstream tools and tests are not built. The Apache-2.0 [license](../app/src/main/assets/licenses/craw/LICENSE),
 [encoder notice](../app/src/main/assets/licenses/craw/NOTICE), and
 [decoder notice](../app/src/main/assets/licenses/craw/NOTICE-decoder) are included as Android assets.
 
-A small [build-time patch](../app/src/main/cpp/cmake/craw-writer-fd.patch) makes the writer
-accept a POSIX file descriptor (duplicates it for SAF without reopening `/proc` or
-truncating again) and closes the stream if header/META construction fails. The codec is unmodified.
-The app labels codec 1 Fast and codec 3 Live (the pinned upstream calls codec 1 Balanced).
+The [Android output adapter](../app/src/main/cpp/android/CrawOutput.cpp) duplicates the
+provider's writable descriptor and opens a buffered stream with `fdopen`. Reopening a
+SAF document by path can fail even with a valid grant. Until upstream accepts streams,
+`--wrap=fopen` supplies this stream only for the writer's synchronous open with the
+adapter's private token. This link option is local to the CRAW JNI library and its host
+integration test. The caller opens a fresh destination and retains its own descriptor.
+The app labels codec 1 Fast and codec 3 Live (upstream calls codec 1 Balanced — Legacy).
+
+Still bursts use lossless Live with up to eight tile workers per frame. The writer
+reuses a single unpack plane. If every input was losslessly bit-packed, the widest
+verified packing depth is used for all frames; any unpacked input keeps the whole
+burst at 16 bits. Gallery replays both Live and older codec 1 stills.
+
+Burst archives are written directly into `DCIM/PhotonCamera/Raw` and renamed from
+`.pending` only after close. On primary Android storage the app remembers the last
+eight burst name/extension combinations and adds `_1`, `_2`, etc. without listing
+Raw. Android resolves older collisions at rename with ` (1)`, ` (2)`, etc. Local
+files use exact existence checks; other SAF providers retain a defensive name query.
+`BurstArchiveStore` logs creation, writing (including open and close) and publication
+times. `ImageSaver` reports unpack and frame encode/write times
+within the write stage; the latter includes the first frame's preview.
+
+New captures include an upright CRAW Dense `THMB` before the first frame. The
+[preview renderer](../app/src/main/cpp/android/CrawPreview.hpp) samples Bayer cells at
+up to 320 pixels on the long edge. It uses the still pipeline's combined color transform
+or video white balance and Camera2 correction matrix, then applies sRGB encoding once
+without an automatic exposure lift. Gallery caches this preview for browsing, zoom and
+histograms; missing or damaged previews don't prevent RAW replay.
+
 PhotonCamera's [still-burst adapter](../app/src/main/cpp/android/StillReader.cpp) streams bounded
 chunks, checks that the archive matches the app's still-burst layout, and passes
 compressed frame payloads to the official `CRAW::Decoder` library. Before decoding the

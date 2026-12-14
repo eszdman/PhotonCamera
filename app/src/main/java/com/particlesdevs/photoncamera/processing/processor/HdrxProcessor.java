@@ -30,6 +30,7 @@ import com.particlesdevs.photoncamera.settings.BurstSaveMode;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.util.Allocator;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -505,8 +506,16 @@ public class HdrxProcessor extends ProcessorBase {
         if (burstFrames.size() == images.size()) {
             double[] noise = singleFrameNoiseModel(processingParameters);
             if (burstMode != BurstSaveMode.ZIP) {
-                archiveSaved = ImageSaver.Util.saveBurstCraw(stem, burstFrames, processingParameters,
-                        characteristics, captureResult, noise, BurstShakiness);
+                try {
+                    ImageSaver.Util.saveBurstCraw(stem, burstFrames, processingParameters,
+                            characteristics, captureResult, noise, BurstShakiness);
+                    archiveSaved = true;
+                } catch (IOException e) {
+                    if (burstMode == BurstSaveMode.CRAW_ONLY)
+                        throw new IllegalStateException("Could not save burst CRAW", e);
+                    // A failed optional archive must not abort the regular image merge.
+                    Log.e(TAG, "Burst CRAW save failed: " + Log.getStackTraceString(e));
+                }
             } else {
                 short[] sensorBlackLevel = new short[4];
                 for (int i = 0; i < 4; i++) sensorBlackLevel[i] = (short) processingParameters.blackLevel[i];

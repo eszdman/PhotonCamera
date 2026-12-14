@@ -143,7 +143,8 @@ final class BurstCrawMetadata {
 
     /** A still burst uses the processed sensor geometry and calibration actually passed to merge. */
     static JSONObject build(CameraCharacteristics c, CaptureResult result, String cameraId,
-            Parameters p, double[] noise, long origin, long offset, String captureDateTime, int frameCount)
+            Parameters p, double[] noise, long origin, long offset, String captureDateTime, int frameCount,
+            int bitDepth)
             throws JSONException {
         int width = p.rawSize.x, height = p.rawSize.y, bin = p.binned ? 2 : 1;
         int sourceWidth = p.fullRawSize == null ? width * bin : p.fullRawSize.x;
@@ -151,7 +152,8 @@ final class BurstCrawMetadata {
         int left = p.cropOrigin == null ? 0 : p.cropOrigin.x;
         int top = p.cropOrigin == null ? 0 : p.cropOrigin.y;
         JSONObject meta = new JSONObject(CrawMetadata.container(c, result, cameraId, width, height, sourceWidth,
-                sourceHeight, top, height * bin, false, p.binned, 1, p.cameraRotation, 0, 0, 0, origin, offset));
+                sourceHeight, top, height * bin, false, p.binned, CrawWriter.STILL_CODEC,
+                p.cameraRotation, 0, 0, 0, origin, offset));
         android.util.Rational step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
         if (step != null && Double.isFinite(step.doubleValue()))
             meta.put("exposureCompensationStep", step.doubleValue());
@@ -178,6 +180,7 @@ final class BurstCrawMetadata {
         meta.getJSONObject("capture_geometry").put("crop", new JSONArray(new int[]{left, top, width * bin, height * bin}));
         JSONObject sensor = meta.getJSONObject("sensor");
         sensor.put("cfa", CFA[p.cfaPattern]);
+        sensor.put("bit_depth", bitDepth);
         putArray(sensor, "black_level", p.blackLevel);
         sensor.put("white_level", p.whiteLevel);
         if (p.sensorPix != null) sensor.put("active_array", new JSONArray(new int[]{p.sensorPix.left, p.sensorPix.top,

@@ -11,6 +11,8 @@ import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.signature.ObjectKey;
+import com.bumptech.glide.request.target.BitmapImageViewTarget;
+import com.particlesdevs.photoncamera.gallery.helper.CrawGlideModule;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.views.Histogram;
@@ -60,8 +62,19 @@ public class CustomBinding {
             if (galleryItem.getFile().isBurstArchive()) {
                 Glide.with(imageView).clear(imageView);
                 imageView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-                imageView.setImageResource(R.drawable.ic_photo_library);
                 imageView.setContentDescription(galleryItem.getDisplayName());
+                if (galleryItem.getFile().isZip()) {
+                    imageView.setImageResource(R.drawable.ic_photo_library);
+                } else {
+                    CrawGlideModule.request(Glide.with(imageView), galleryItem.getFile())
+                            .placeholder(R.drawable.ic_photo_library).error(R.drawable.ic_photo_library)
+                            .into(new BitmapImageViewTarget(imageView) {
+                                @Override protected void setResource(Bitmap bitmap) {
+                                    if (bitmap != null) imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                                    super.setResource(bitmap);
+                                }
+                            });
+                }
                 return;
             }
             imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);

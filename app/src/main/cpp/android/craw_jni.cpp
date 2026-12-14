@@ -1,6 +1,8 @@
 #include <jni.h>
 #include <craw/Writer.h>
 #include "CrawRawInput.hpp"
+#include "CrawOutput.hpp"
+#include "CrawPreview.hpp"
 #include <memory>
 #include <string>
 
@@ -24,16 +26,45 @@ template<class T> void checkArray(JNIEnv* env, T array, size_t count) {
     if (!array || size_t(env->GetArrayLength(array)) != count)
         throw std::invalid_argument("Invalid CRAW array length");
 }
+std::vector<uint8_t> previewBytes(JNIEnv* env, jdoubleArray values, const uint16_t* pixels,
+                                  const craw::FrameDesc& desc) {
+    photon::PreviewCalibration calibration;
+    checkArray(env, values, calibration.size());
+    env->GetDoubleArrayRegion(values, 0, calibration.size(), calibration.data());
+    if (env->ExceptionCheck()) throw std::runtime_error("Cannot read preview calibration");
+    return photon::encodePreview(pixels, desc, calibration);
+}
+std::vector<uint8_t> pictureBytes(JNIEnv* env, jbyteArray picture) {
+    if (!picture || env->GetArrayLength(picture) > (4 << 20))
+        throw std::invalid_argument("Invalid CRAW preview size");
+    std::vector<uint8_t> bytes(env->GetArrayLength(picture));
+    env->GetByteArrayRegion(picture, 0, bytes.size(), reinterpret_cast<jbyte*>(bytes.data()));
+    if (env->ExceptionCheck()) throw std::runtime_error("Cannot read preview");
+    return bytes;
+}
 }
 #define JNI(name) Java_com_particlesdevs_photoncamera_util_CrawWriter_##name
 extern "C" {
+JNIEXPORT jintArray JNICALL Java_com_particlesdevs_photoncamera_gallery_helper_CrawPreview_nativeDecode(
+        JNIEnv* env, jclass, jbyteArray payload, jint crc, jintArray dimensions) {
+    try {
+        checkArray(env, dimensions, 2);
+        auto bytes = pictureBytes(env, payload);
+        auto image = photon::decodePreview(bytes.data(), bytes.size(), crc);
+        const jint size[] = {image.width, image.height};
+        env->SetIntArrayRegion(dimensions, 0, 2, size);
+        auto pixels = env->NewIntArray(image.argb.size());
+        if (pixels) env->SetIntArrayRegion(pixels, 0, image.argb.size(), image.argb.data());
+        return pixels;
+    } catch (const std::exception& e) { fail(env, e); return nullptr; }
+}
 JNIEXPORT jlong JNICALL JNI(nativeCreate)(JNIEnv* env, jclass, jint fd, jstring meta) {
-    try { return reinterpret_cast<jlong>(new craw::Writer(fd, string(env, meta))); }
+    try { return reinterpret_cast<jlong>(photon::openCrawWriter(fd, string(env, meta)).release()); }
     catch (const std::exception& e) { fail(env, e); return 0; }
 }
 JNIEXPORT jint JNICALL JNI(nativeEncode)(JNIEnv* env, jclass, jobject plane,
         jint width, jint height, jint stride, jboolean raw10, jint top, jint rows,
-        jboolean bin, jint cfa, jint codec, jobject output) {
+        jboolean bin, jint cfa, jint codec, jobject output, jdoubleArray calibration, jobjectArray preview) {
     try {
         auto raw = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
         auto dst = static_cast<uint8_t*>(env->GetDirectBufferAddress(output));
@@ -43,25 +74,45 @@ JNIEXPORT jint JNICALL JNI(nativeEncode)(JNIEnv* env, jclass, jobject plane,
         thread_local std::vector<uint16_t> pixels;
         auto desc = photon::prepareRaw(raw, size, width, height, stride, raw10,
                 top, rows, bin, cfa, codec, pixels);
+        if (preview) {
+            checkArray(env, preview, 1);
+            auto bytes = previewBytes(env, calibration, pixels.data(), desc);
+            auto picture = env->NewByteArray(bytes.size());
+            if (!picture) return 0;
+            env->SetByteArrayRegion(picture, 0, bytes.size(), reinterpret_cast<const jbyte*>(bytes.data()));
+            env->SetObjectArrayElement(preview, 0, picture);
+        }
         return craw::encodeFrame(pixels.data(), desc.width, desc, dst, capacity);
     } catch (const std::exception& e) { fail(env, e); return 0; }
 }
 JNIEXPORT void JNICALL JNI(nativeWriteRaw16Frame)(JNIEnv* env, jclass, jlong handle,
-        jobject plane, jint width, jint height, jint cfa, jlong ts, jstring meta) {
+        jobject plane, jint width, jint height, jint cfa, jint codec, jint bitDepth,
+        jlong ts, jstring meta, jdoubleArray calibration) {
     try {
         auto pixels = static_cast<const uint16_t*>(env->GetDirectBufferAddress(plane));
         if (!pixels || reinterpret_cast<uintptr_t>(pixels) % alignof(uint16_t) || width <= 0
                 || height <= 0 || width > 65536 || height > 65536 || ((width | height) & 1)
-                || cfa < 0 || cfa > 3 || env->GetDirectBufferCapacity(plane) < 2LL * width * height)
+                || cfa < 0 || cfa > 3 || bitDepth < 1 || bitDepth > 16 || codec != 3
+                || env->GetDirectBufferCapacity(plane) < 2LL * width * height)
             throw std::invalid_argument("Invalid CRAW burst plane");
         craw::FrameDesc desc;
         desc.width = width;
         desc.height = height;
-        desc.bitDepth = 16;
+        desc.bitDepth = bitDepth;
         desc.cfa = static_cast<craw::Cfa>(cfa);
-        desc.codec = 1;
+        desc.codec = codec;
         desc.frameCrc = false;
+        if (calibration) {
+            auto bytes = previewBytes(env, calibration, pixels, desc);
+            writer(handle).addThumbnail(ts, bytes.data(), bytes.size());
+        }
         writer(handle).addFrame(pixels, width, desc, ts, string(env, meta));
+    } catch (const std::exception& e) { fail(env, e); }
+}
+JNIEXPORT void JNICALL JNI(nativeWritePreview)(JNIEnv* env, jclass, jlong handle, jbyteArray picture, jlong ts) {
+    try {
+        auto bytes = pictureBytes(env, picture);
+        writer(handle).addThumbnail(ts, bytes.data(), bytes.size());
     } catch (const std::exception& e) { fail(env, e); }
 }
 JNIEXPORT void JNICALL JNI(nativeWriteFrame)(JNIEnv* env, jclass, jlong handle,

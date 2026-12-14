@@ -1,14 +1,21 @@
 package com.particlesdevs.photoncamera.util;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
-import android.os.ParcelFileDescriptor;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.provider.DocumentsContract;
 
 import androidx.documentfile.provider.DocumentFile;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Set;
 import java.util.UUID;
 
 /** Saves burst archives through the same DCIM folder grant used for RAW video. */
@@ -56,8 +63,54 @@ public final class BurstArchiveStore {
 
     private interface DocumentWriter { void write(Uri uri) throws IOException; }
 
+    // Only the final rename is serialized. Keep a suffix counter per recent burst
+    // rather than asking ExternalStorageProvider to enumerate every file in Raw.
+    private static final LinkedHashMap<String, Integer> RECENT = new LinkedHashMap<>(8, 0.75f, true);
+
+    private static String name(String base, String extension, int suffix) {
+        return base + (suffix == 0 ? "" : "_" + suffix) + extension;
+    }
+
+    static void renameArchive(Context context, Uri folder, DocumentFile temporary, String base,
+                              String extension) throws IOException {
+        synchronized (RECENT) {
+            String key = folder + "/" + base + extension;
+            int suffix = RECENT.getOrDefault(key, 0);
+            if ("file".equals(folder.getScheme())) {
+                // Unlike SAF, File.renameTo can replace the target. Probe only exact candidates.
+                while (new File(folder.getPath(), name(base, extension, suffix)).exists()) suffix++;
+            } else if (!"com.android.externalstorage.documents".equals(folder.getAuthority())) {
+                // Unknown providers need not disambiguate older files on rename.
+                Set<String> matches = matchingNames(context, folder, base);
+                while (matches.contains(name(base, extension, suffix))) suffix++;
+            }
+            // Android's primary storage provider uses buildUniqueFile on rename,
+            // including for collisions after process restart or cache eviction.
+            if (!temporary.renameTo(name(base, extension, suffix)))
+                throw new IOException("Cannot publish burst archive");
+            RECENT.put(key, suffix + 1);
+            if (RECENT.size() > 8) RECENT.remove(RECENT.keySet().iterator().next());
+        }
+    }
+
+    private static Set<String> matchingNames(Context context, Uri folder, String base) throws IOException {
+        Set<String> matches = new HashSet<>();
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder,
+                DocumentsContract.getDocumentId(folder));
+        String[] columns = {DocumentsContract.Document.COLUMN_DISPLAY_NAME};
+        try (Cursor names = context.getContentResolver().query(children, columns, null, null, null)) {
+            if (names == null) throw new IOException("Cannot list burst archive names");
+            while (names.moveToNext()) {
+                String name = names.getString(0);
+                if (name != null && name.startsWith(base)) matches.add(name);
+            }
+        }
+        return matches;
+    }
+
     private static DocumentFile publish(Context context, String stem, String extension,
                                         DocumentWriter writer) throws IOException {
+        long start = SystemClock.elapsedRealtime();
         DocumentFile folder = getRawFolder(context, true);
         if (folder == null || !folder.isDirectory()) {
             throw new IOException("No folder access to DCIM/PhotonCamera/Raw");
@@ -69,13 +122,13 @@ public final class BurstArchiveStore {
         if (temporary == null) throw new IOException("Cannot create burst archive");
         boolean published = false;
         try {
+            long created = SystemClock.elapsedRealtime();
             writer.write(temporary.getUri());
-            String name = stem + "_burst" + extension;
-            for (int suffix = 1; folder.findFile(name) != null; suffix++) {
-                name = stem + "_burst_" + suffix + extension;
-            }
-            if (!temporary.renameTo(name)) throw new IOException("Cannot publish burst archive");
+            long written = SystemClock.elapsedRealtime();
+            renameArchive(context, folder.getUri(), temporary, stem + "_burst", extension);
             published = true;
+            Log.d("BurstArchiveStore", extension + " ms: create=" + (created - start)
+                    + " write=" + (written - created) + " publish=" + (SystemClock.elapsedRealtime() - written));
             return temporary;
         } finally {
             if (!published) temporary.delete();

@@ -17,7 +17,8 @@ import java.util.regex.Pattern;
 
 public class ImagePath {
     private static final Pattern BURST_NAME = Pattern.compile(
-            "(IMG_[0-9]{8}_[0-9]{6})_burst(?:_[0-9]+)?\\.(?:dng|craw|zip)", Pattern.CASE_INSENSITIVE);
+            "(IMG_[0-9]{8}_[0-9]{6})_burst(?:_[0-9]+)?(?: \\([0-9]+\\))?\\.(?:dng|craw|zip)",
+            Pattern.CASE_INSENSITIVE);
     private static final DateTimeFormatter CAPTURE_STEM = DateTimeFormatter
             .ofPattern("'IMG_'uuuuMMdd_HHmmss", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
     private static final DateTimeFormatter EXIF_DATE = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss", Locale.ROOT);
