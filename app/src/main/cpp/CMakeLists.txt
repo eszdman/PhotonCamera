@@ -8,6 +8,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_link_options("-Wl,-z,max-page-size=16384")
+if(ANDROID AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    # The NDK hashes path-dependent debug data before stripping the shared libraries.
+    add_link_options("-Wl,--build-id=none")
+endif()
 
 # Bitmap JNI and PostPipeline both use the same CPU histogram library.
 add_subdirectory(halide/histogram)
@@ -324,6 +328,4 @@ if(ANDROID AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
             target_compile_options(${target} PRIVATE -g0)
         endif()
     endforeach()
-    # Omit the NDK's link-time build ID from the packaged ML library.
-    target_link_options(ncnnMl PRIVATE -Wl,--build-id=none)
 endif()

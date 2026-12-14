@@ -70,12 +70,13 @@ jobs:
               if any(name.startswith('assets/models/flownet') for name in archive.namelist()):
                   raise SystemExit('Lite APK contains a FlowNet model')
               for name in archive.namelist():
-                  if not name.endswith(('.dex', '/libncnnMl.so')):
+                  # libarchive-jni ships prebuilt in the libarchive AAR with a fixed build ID.
+                  if not name.endswith(('.dex', '.so')) or name.endswith('/libarchive-jni.so'):
                       continue
                   data = archive.read(name)
                   if b'FlowNetNcnnProcessor' in data:
                       raise SystemExit(f'Lite APK contains the FlowNet processor in {name}')
-                  if name.endswith('/libncnnMl.so'):
+                  if name.endswith('.so'):
                       if b'.note.gnu.build-id\0' in data:
                           raise SystemExit(f'Unexpected ELF build ID in {name}')
                       if re.search(rb'\x00[0-2]\d:[0-5]\d:[0-5]\d\x00', data):
