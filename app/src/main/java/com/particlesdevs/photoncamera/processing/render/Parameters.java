@@ -45,7 +45,7 @@ public class Parameters {
     public Point rawSize;
     /** Buffer's capture-time software-binning mode; independent of the current setting. */
     public boolean binned;
-    private int sourceWidth, sourceHeight;
+    private int sourceWidth, sourceHeight, sensorMinIso;
 
     public void setRawSource(ImageFrame frame) {
         binned = frame.binned;
@@ -54,8 +54,7 @@ public class Parameters {
     }
 
     public ProfileKey noiseProfile() {
-        return new ProfileKey(
-                physicalID, sourceWidth, sourceHeight, binned);
+        return new ProfileKey(physicalID, sourceWidth, sourceHeight, binned, sensorMinIso);
     }
     public boolean usedDynamic = false;
     public float[] blackLevel = new float[4];
@@ -182,6 +181,8 @@ public class Parameters {
         gyroCalibration = new com.particlesdevs.photoncamera.processing.GyroAlignment.Calibration(characteristics);
         alignmentSize = new Point((size.x / (tile)) + 1, (size.y / (tile)) + 1);
         tilesX = (rawSize.x / 800) + 1;
+        var sensitivity = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        sensorMinIso = sensitivity == null ? 0 : sensitivity.getLower();
         Integer analogue = characteristics.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY);
         if (analogue != null) {
             analogIso = analogue;
@@ -719,6 +720,7 @@ public class Parameters {
         params.binned = binned;
         params.sourceWidth = sourceWidth;
         params.sourceHeight = sourceHeight;
+        params.sensorMinIso = sensorMinIso;
         params.physicalID = physicalID;
         params.usedDynamic = usedDynamic;
         params.blackLevel = blackLevel.clone();

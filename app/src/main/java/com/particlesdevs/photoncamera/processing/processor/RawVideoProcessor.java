@@ -14,7 +14,9 @@ import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.DngCreator;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
 import com.particlesdevs.photoncamera.processing.ProcessingEventsListener;
+import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.util.CrawNoiseModel;
 import com.particlesdevs.photoncamera.util.FlacAudioRecorder;
 import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.util.CrawWriter;
@@ -549,12 +551,16 @@ public class RawVideoProcessor extends ProcessorBase {
                     crawLastTimestamp = ts;
                     if (crawFailed) return;
                     if (crawWriter == null) {
-                        crawWriter = CrawWriter.open(crawPath, CrawMetadata.container(characteristics,
-                                captureResult, PhotonCamera.getSettings().mCameraID, frameWidth, frameHeight,
-                                crawWidth, crawHeight, crawCropTop, crawCropHeight, crawRaw10, crawBin,
-                                crawCodec(), cameraRotation, (int) resolveFrameRate(),
+                        String cameraId = PhotonCamera.getSettings().mCameraID;
+                        var meta = CrawMetadata.container(characteristics, captureResult, cameraId,
+                                frameWidth, frameHeight, crawWidth, crawHeight, crawCropTop, crawCropHeight,
+                                crawRaw10, crawBin, crawCodec(), cameraRotation, (int) resolveFrameRate(),
                                 crawAudioActive ? rawAudioRecorder.getChannels() : 0,
-                                rawAudioRecorder.getSampleRate(), crawFirstFrameCameraTs, crawSensorTimeOffsetNs),
+                                rawAudioRecorder.getSampleRate(), crawFirstFrameCameraTs, crawSensorTimeOffsetNs);
+                        var sensitivity = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+                        CrawNoiseModel.writeVideo(meta.getJSONObject("sensor"), DynamicNoiseStore.dynamicNoiseStore,
+                                cameraId, crawWidth, crawHeight, crawBin, sensitivity == null ? 0 : sensitivity.getLower());
+                        crawWriter = CrawWriter.open(crawPath, meta.toString(),
                                 rawAudioRecorder.getChannels(), rawAudioRecorder.getSampleRate());
                         if (result.preview() != null) crawWriter.writePreview(result.preview(), ts);
                     }

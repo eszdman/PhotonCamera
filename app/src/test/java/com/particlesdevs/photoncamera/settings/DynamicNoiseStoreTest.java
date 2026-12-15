@@ -107,8 +107,9 @@ public class DynamicNoiseStoreTest {
         addReferences(store, true);
         assertNotNull(store.getEstimate(profile(2, true), 800));
         assertNull(store.getEstimate(profile(2, false), 800));
-        assertNull(store.getEstimate(profile(2, true), 50));
-        assertNull(store.getEstimate(profile(2, false), 50));
+        // Exactly one stop away: each mode must fall back to its own closest sample.
+        assertEquals(1.25e-5, store.getEstimate(profile(2, true), 50).s, 1e-15);
+        assertEquals(5e-5, store.getEstimate(profile(2, false), 50).s, 1e-15);
     }
 
     @Test public void invalidMeasurementsDoNotPoisonHistory() throws Exception {

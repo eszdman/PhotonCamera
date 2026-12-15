@@ -46,6 +46,22 @@ first frame, Gallery checks that the decoded burst and compressed chunk buffer f
 Android's currently available RAM above its low-memory threshold. This is a load-time
 estimate, not a reservation for the subsequent merge.
 
+[Adaptive noise (§2.1)](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/HEAD/SPEC.md#21-noise-model)
+uses `META.sensor.noise_model` when the physical sensor and original RAW dimensions
+have a learned profile. The `iso_table` stores the live estimate at each distinct
+retained ISO, with normalized `gain` (S) and `read_var` (O) shared by all cells.
+Each profile retains up to 64 distinct ISO/exposure pairs at confidence ≥0.8.
+On overflow, the oldest measurement in the fullest one-stop range is evicted
+(oldest first on ties). Ranges start at the sensor's minimum ISO and only affect
+retention. Lookup uses the seven nearest measurements within ±0.75 stop, newest
+first on ties, scaling S by the ISO ratio and O by its square before taking
+separate log medians. If none qualify, only the nearest within one stop is used;
+otherwise the live store returns no estimate. This does not infer gain switches.
+Still bursts snapshot their capture-time binning profile before merge. Video uses
+the unbinned profile and divides both coefficients by four when averaging four
+same-phase samples. Readers evaluate the table at each frame's ISO. Without a
+matching profile the table is omitted; Camera2 noise profiles remain available.
+
 RAW video defaults to CRAW Fast. The old MediaCinemaRAW recording selection migrates
 to CRAW Fast; existing recordings are not touched. CRAW Live, ZIP, and DNG folders
 remain available.

@@ -15,11 +15,13 @@ import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
@@ -27,14 +29,9 @@ import java.util.concurrent.Future;
 
 /**
  * Multisample persistent store for the dynamic noise model.
- * Keyed by sensor, original RAW dimensions and software-binning mode, then ISO bin (log2 stops).
- * Each active exposure/ISO pair contributes its highest-confidence measurement.
- *
- * Binning is relative to the minimum ISO observed for each profile
- * (any value the device reports, e.g. 50/100/125/200...). The bin index is
- * {@code round(log2(iso / minIso))}. Whenever a new (smaller) minimum ISO is
- * found, the whole binned map for that profile is rebuilt (re-binned)
- * against the new reference so prior samples land in the correct stops.
+ * Each sensor, original RAW size and software-binning mode shares one bounded
+ * chronological history across one-stop ranges. Ranges control eviction only;
+ * estimates use nearby measurements without assuming a sensor gain curve.
  *
  * The store persists to JSON in the app's private storage
  * (files/noise_model/&lt;physicalID&gt;_WIDTHxHEIGHT[_binned].json) so learned models survive
@@ -45,6 +42,9 @@ public class DynamicNoiseStore {
     private static final int LEGACY_VERSION = 8; // Confidence present, but no RAW dimensions.
     private static final int CURRENT_VERSION = 9;
     private static final String PROFILE_FILE = "-?\\d+(?:_\\d+x\\d+)?(?:_binned)?\\.json";
+    private static final int CAPACITY = 64;
+    private static final int NEIGHBORS = 7;
+    private static final double LOCAL_RATIO = Math.pow(2, .75);
     private static final float MIN_CONFIDENCE = .80f;
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     // Single low-priority daemon thread for async disk persistence.
@@ -55,15 +55,8 @@ public class DynamicNoiseStore {
         return t;
     });
 
-    // profile -> (isoBin -> IsoBin)
-    private final Map<ProfileKey, Map<Integer, IsoBin>> store = new ConcurrentHashMap<>();
-    // profile -> ordered raw samples (iso, s, o); source of truth for rebinning
-    private final Map<ProfileKey, ArrayList<RawSample>> rawSamples = new ConcurrentHashMap<>();
-    // profile -> minimum ISO observed so far (dynamic bin reference)
-    private final Map<ProfileKey, Integer> minIso = new ConcurrentHashMap<>();
-    // profile -> loaded flag (avoids re-reading disk on every commit)
-    private final Set<ProfileKey> loaded = ConcurrentHashMap.newKeySet();
-
+    // Accessed under the store lock. An empty history also caches a missing file.
+    private final Map<ProfileKey, History> histories = new HashMap<>();
     private final File storageDirectory;
 
     public DynamicNoiseStore() {
@@ -105,10 +98,7 @@ public class DynamicNoiseStore {
     }
 
     private void clearCache() {
-        store.clear();
-        rawSamples.clear();
-        minIso.clear();
-        loaded.clear();
+        histories.clear();
     }
 
     // Serialize snapshots, restores and resets with pending writes while commits are locked.
@@ -141,7 +131,8 @@ public class DynamicNoiseStore {
                     StoreDto dto = GSON.fromJson(reader, StoreDto.class);
                     if (dto != null && dto.supported() && dto.samples != null
                             && !dto.samples.isEmpty() && file.equals(fileFor(dto))) {
-                        profiles.add(GSON.toJsonTree(dto));
+                        dto.compact(0);
+                        if (!dto.samples.isEmpty()) profiles.add(GSON.toJsonTree(dto));
                     }
                 }
             }
@@ -163,6 +154,7 @@ public class DynamicNoiseStore {
                     throw new IOException("Invalid adaptive noise sample");
                 }
             }
+            dto.compact(0);
             models.add(dto);
         }
         try {
@@ -180,8 +172,16 @@ public class DynamicNoiseStore {
         final boolean binned;
 
         final int rawWidth, rawHeight;
+        // Calibration hints do not change the file identity or invalidate raw measurements.
+        private final int sensorMinIso;
 
         public ProfileKey(int physicalID, int rawWidth, int rawHeight, boolean binned) {
+            this(physicalID, rawWidth, rawHeight, binned, 0);
+        }
+
+        public ProfileKey(int physicalID, int rawWidth, int rawHeight, boolean binned,
+                          int sensorMinIso) {
+            this.sensorMinIso = sensorMinIso;
             if (rawWidth <= 0 || rawHeight <= 0) throw new IllegalArgumentException("Missing RAW dimensions");
             this.rawWidth = rawWidth;
             this.rawHeight = rawHeight;
@@ -215,48 +215,92 @@ public class DynamicNoiseStore {
         }
     }
 
-    /** One entry per exposure/ISO key in the last ten distinct settings. */
+    /** A count snapshot for diagnostics; range membership does not restrict lookup. */
     public static final class IsoBin {
-        public static final int MAX_WINDOW = 10;
-        private static final int TOP_SAMPLES = 5;
-        private final ArrayList<RawSample> samples = new ArrayList<>(MAX_WINDOW);
+        private final int count;
+        private IsoBin(int count) { this.count = count; }
+        public int count() { return count; }
+    }
 
-        private int indexOf(long key) {
+    private static final class History {
+        // The flat order is also the FIFO order of every one-stop sublist.
+        final ArrayList<RawSample> samples = new ArrayList<>(CAPACITY + 1);
+        int baseIso;
+
+        History(int sensorMinIso) {
+            baseIso = sensorMinIso > 0 ? sensorMinIso : 100;
+        }
+
+        int range(int iso) {
+            // Exact floor(log2(iso/baseIso)), including below the nominal sensor minimum.
+            return Math.getExponent((double) iso / baseIso);
+        }
+
+        boolean record(RawSample sample) {
             for (int i = 0; i < samples.size(); i++) {
-                if (samples.get(i).key == key) return i;
+                RawSample prior = samples.get(i);
+                if (prior.iso == sample.iso && prior.key == sample.key) {
+                    if (prior.confidence >= sample.confidence) return false;
+                    // A better fit replaces this vote without refreshing its FIFO age.
+                    samples.set(i, sample);
+                    return true;
+                }
             }
-            return -1;
+            samples.add(sample);
+            if (samples.size() > CAPACITY) {
+                // Positive int ratios have binary exponents from -31 through 30.
+                int[] counts = new int[62];
+                int largest = 0;
+                for (RawSample s : samples) largest = Math.max(largest, ++counts[31 + range(s.iso)]);
+                // Oldest head wins ties between equally populated ranges.
+                for (int i = 0; i < samples.size(); i++) {
+                    if (counts[31 + range(samples.get(i).iso)] == largest) {
+                        samples.remove(i);
+                        break;
+                    }
+                }
+            }
+            return true;
         }
 
-        private void record(RawSample sample) {
-            int index = indexOf(sample.key);
-            if (index >= 0) {
-                if (sample.confidence > samples.get(index).confidence) samples.set(index, sample);
-            } else {
-                if (samples.size() == MAX_WINDOW) samples.remove(0);
-                samples.add(sample);
+        NoiseEstimate resolve(int iso) {
+            if (iso <= 0 || samples.isEmpty()) return null;
+            // Ranking by the larger/smaller ratio is equivalent to absolute log distance.
+            // Visit newest first and insert after ties. Keep only the seven closest.
+            double[] distances = new double[NEIGHBORS];
+            double[] shot = new double[NEIGHBORS], offset = new double[NEIGHBORS];
+            int n = 0;
+            for (int i = samples.size() - 1; i >= 0; i--) {
+                RawSample sample = samples.get(i);
+                double distance = (double) Math.max(iso, sample.iso) / Math.min(iso, sample.iso);
+                if (distance > 2) continue;
+                int pos = 0;
+                while (pos < n && distances[pos] <= distance) pos++;
+                if (pos == NEIGHBORS) continue;
+                n = Math.min(n + 1, NEIGHBORS);
+                for (int j = n - 1; j > pos; j--) {
+                    distances[j] = distances[j - 1];
+                    shot[j] = shot[j - 1];
+                    offset[j] = offset[j - 1];
+                }
+                double ratio = (double) iso / sample.iso;
+                distances[pos] = distance;
+                shot[pos] = sample.s * ratio;
+                offset[pos] = sample.o * ratio * ratio;
             }
+            if (n == 0) return null;
+            // If the local window is empty, trust only the nearest within one stop.
+            while (n > 1 && distances[n - 1] > LOCAL_RATIO) n--;
+            return new NoiseEstimate(logMedian(shot, n), logMedian(offset, n));
         }
 
-        private NoiseEstimate averageAt(int targetIso) {
-            if (samples.isEmpty()) return null;
-            ArrayList<RawSample> ranked = new ArrayList<>(samples);
-            ranked.sort((a, b) -> Float.compare(b.confidence, a.confidence));
-            float cutoff = ranked.get(Math.min(TOP_SAMPLES, ranked.size()) - 1).confidence;
-            double weight = 0, shot = 0, offset = 0;
-            for (RawSample sample : ranked) {
-                // Include all ties at the boundary, including saturated confidence scores.
-                if (sample.confidence < cutoff) break;
-                double ratio = (double) targetIso / sample.iso;
-                shot += sample.confidence * (sample.s * ratio);
-                offset += sample.confidence * (sample.o * ratio * ratio);
-                weight += sample.confidence;
-            }
-            return new NoiseEstimate(shot / weight, offset / weight);
-        }
-
-        public int count() {
-            return samples.size();
+        private static double logMedian(double[] values, int n) {
+            Arrays.sort(values, 0, n);
+            double upper = values[n / 2];
+            if ((n & 1) != 0) return upper;
+            // Geometric midpoint, also defined for a zero read variance.
+            double lower = values[n / 2 - 1];
+            return lower == upper ? upper : Math.sqrt(lower) * Math.sqrt(upper);
         }
     }
 
@@ -314,6 +358,18 @@ public class DynamicNoiseStore {
         @SerializedName("samples")
         List<RawSample> samples;
 
+        // Replay legacy unbounded histories through the same policy as new captures.
+        History compact(int sensorMinIso) {
+            History history = new History(sensorMinIso > 0 ? sensorMinIso : minIso);
+            for (RawSample sample : samples) {
+                if (sample != null && validConfidence(sample.confidence)
+                        && validSample(sample.iso, sample.s, sample.o)) history.record(sample);
+            }
+            minIso = history.baseIso;
+            samples = history.samples;
+            return history;
+        }
+
         boolean supported() {
             return version == CURRENT_VERSION && rawWidth > 0 && rawHeight > 0
                     || version == LEGACY_VERSION && rawWidth == 0 && rawHeight == 0;
@@ -328,74 +384,52 @@ public class DynamicNoiseStore {
         }
     }
 
-    /**
-     * Lazily load a physicalID's state from disk on first access. Safe to
-     * call repeatedly; only performs I/O once per profile per process.
-     */
-    private void ensureLoaded(ProfileKey profile) {
-        if (!loaded.add(profile)) return;
+    private History history(ProfileKey profile) {
+        History history = histories.computeIfAbsent(profile, this::load);
+        // A video-only read may have loaded a profile before camera metadata arrived.
+        if (profile.sensorMinIso > 0) history.baseIso = profile.sensorMinIso;
+        return history;
+    }
+
+    private History load(ProfileKey profile) {
+        History history = new History(profile.sensorMinIso);
         File target = fileFor(profile);
         File f = target.exists() ? target : legacyFile(profile.physicalID, profile.binned);
-        if (!f.exists()) return;
+        if (!f.exists()) return history;
         try (FileReader r = new FileReader(f)) {
             StoreDto dto = GSON.fromJson(r, StoreDto.class);
-            if (dto == null) return;
+            if (dto == null) return history;
             if (dto.version == 6 || dto.version == 7) {
                 java.nio.file.Files.deleteIfExists(f.toPath());
-                return;
+                return history;
             }
             if (!dto.supported() || dto.binned != profile.binned || dto.physicalID != profile.physicalID
-                    || (dto.version == CURRENT_VERSION && !f.equals(fileFor(dto)))) {
-                Log.d("DynamicNoiseStore", "Discarding store v" + dto.version
-                        + " incompatible with v" + CURRENT_VERSION + " pid=" + profile
-                        + " (estimator or sampling mode changed)");
-                return;
+                    || (dto.version == CURRENT_VERSION && !f.equals(fileFor(dto))) || dto.samples == null) {
+                Log.d("DynamicNoiseStore", "Discarding incompatible store v" + dto.version + " pid=" + profile);
+                return history;
             }
-            ArrayList<RawSample> valid = new ArrayList<>();
-            int base = Integer.MAX_VALUE;
-            if (dto.samples != null) {
-                for (RawSample sample : dto.samples) {
-                    if (sample != null && validConfidence(sample.confidence)
-                            && validSample(sample.iso, sample.s, sample.o)) {
-                        valid.add(sample);
-                        base = Math.min(base, sample.iso);
-                    }
-                }
+            int oldSize = dto.samples.size();
+            history = dto.compact(profile.sensorMinIso);
+            if (dto.version == LEGACY_VERSION && !history.samples.isEmpty()) {
+                // Claim v8 for one resolution only. A crash after the move leaves a
+                // readable v8 at the new name, so the upgrade can safely resume.
+                if (!f.equals(target)) java.nio.file.Files.move(f.toPath(), target.toPath());
+                dto.setProfile(profile);
+                writeProfile(dto);
+            } else if (dto.version == CURRENT_VERSION && oldSize != history.samples.size()) {
+                saveAsync(profile, history);
             }
-            if (!valid.isEmpty()) {
-                if (dto.version == LEGACY_VERSION) {
-                    // Claim v8 for one resolution only. A crash after the move leaves a
-                    // readable v8 at the new name, so the upgrade can safely resume.
-                    if (!f.equals(target)) java.nio.file.Files.move(f.toPath(), target.toPath());
-                    dto.setProfile(profile);
-                    dto.samples = valid;
-                    dto.minIso = base;
-                    writeProfile(dto);
-                }
-                rawSamples.put(profile, valid);
-                minIso.put(profile, base);
-                rebuildBins(profile, base);
-            }
-            Log.d("DynamicNoiseStore", "Loaded pid=" + profile
-                    + " minIso=" + dto.minIso
-                    + " samples=" + (dto.samples == null ? 0 : dto.samples.size()));
         } catch (Exception e) {
             Log.d("DynamicNoiseStore", "Load failed pid=" + profile + ": " + e);
         }
+        return history;
     }
 
-    /**
-     * Asynchronously persist a profile's state. Serializes rawSamples
-     * and minIso, then writes atomically.
-     */
-    private void saveAsync(ProfileKey profile) {
-        ArrayList<RawSample> samples = rawSamples.get(profile);
-        Integer base = minIso.get(profile);
-        if (samples == null || base == null) return;
-        final StoreDto dto = new StoreDto();
+    private void saveAsync(ProfileKey profile, History history) {
+        StoreDto dto = new StoreDto();
         dto.setProfile(profile);
-        dto.minIso = base;
-        dto.samples = new ArrayList<>(samples);
+        dto.minIso = history.baseIso;
+        dto.samples = new ArrayList<>(history.samples);
         ioExecutor.submit(() -> {
             try {
                 writeProfile(dto);
@@ -418,97 +452,43 @@ public class DynamicNoiseStore {
         }
     }
 
-    /**
-     * Log2 ISO bin relative to the current dynamic minimum ISO.
-     */
-    private static int isoBin(int iso, int baseIso) {
-        if (iso <= 0) iso = baseIso;
-        if (baseIso <= 0) baseIso = iso;
-        double bin = Math.log((double) iso / (double) baseIso) / Math.log(2.0);
-        return (int) Math.round(bin);
-    }
-
-    /**
-     * Rebuild the binned map for a profile from its raw samples against the
-     * supplied minimum ISO. Preserves insertion order within each bin so the
-     * moving-window average stays temporally consistent.
-     */
-    private void rebuildBins(ProfileKey profile, int newMinIso) {
-        Map<Integer, IsoBin> bins = new ConcurrentHashMap<>();
-        ArrayList<RawSample> samples = rawSamples.get(profile);
-        if (samples != null) {
-            for (RawSample rs : samples) {
-                int bin = isoBin(rs.iso, newMinIso);
-                IsoBin ib = bins.computeIfAbsent(bin, k -> new IsoBin());
-                ib.record(rs);
-            }
-        }
-        store.put(profile, bins);
-    }
-
-    /** Record an eligible network prediction and return the estimate for this capture's ISO. */
+    /** Record an eligible prediction and return the model for this capture's ISO. */
     public synchronized NoiseEstimate commitAndGet(ProfileKey profile, int iso,
-                                      double s, double o, double exposureTime,
-                                      float confidence) {
-        ensureLoaded(profile);
-        // Reject before updating the history or its ISO range.
-        if (!validConfidence(confidence) ||
-                !validSample(iso, s, o) || !Double.isFinite(exposureTime) || exposureTime <= 0) {
-            return resolve(profile, iso);
+                                      double s, double o, double exposureTime, float confidence) {
+        History history = history(profile);
+        if (validConfidence(confidence) && validSample(iso, s, o)
+                && Double.isFinite(exposureTime) && exposureTime > 0
+                && history.record(new RawSample(iso, s, o, sceneKey(exposureTime, iso), confidence))) {
+            saveAsync(profile, history);
         }
-
-        RawSample sample = new RawSample(iso, s, o, sceneKey(exposureTime, iso), confidence);
-        ArrayList<RawSample> history = rawSamples.computeIfAbsent(profile, k -> new ArrayList<>());
-        Integer base = minIso.get(profile);
-        if (base == null || iso < base) {
-            history.add(sample);
-            minIso.put(profile, iso);
-            rebuildBins(profile, iso);
-        } else {
-            IsoBin bin = store.get(profile).computeIfAbsent(isoBin(iso, base), k -> new IsoBin());
-            int index = bin.indexOf(sample.key);
-            if (index >= 0) {
-                RawSample previous = bin.samples.get(index);
-                if (confidence <= previous.confidence) return resolve(profile, iso);
-                history.set(history.lastIndexOf(previous), sample);
-            } else {
-                history.add(sample);
-            }
-            bin.record(sample);
-        }
-        saveAsync(profile);
-        NoiseEstimate applied = resolve(profile, iso);
-        Log.d("DynamicNoiseStore", "pid=" + profile + " iso=" + iso + " confidence=" + confidence
-                + " measured S=" + s + " O=" + o + " applied S=" + applied.s + " O=" + applied.o);
-        return applied;
+        return history.resolve(iso);
     }
 
     public synchronized IsoBin getBin(ProfileKey profile, int iso) {
-        ensureLoaded(profile);
-        Integer baseIso = minIso.get(profile);
-        if (baseIso == null) return null;
-        Map<Integer, IsoBin> bins = store.get(profile);
-        if (bins == null) return null;
-        return bins.get(isoBin(iso, baseIso));
+        if (iso <= 0) return null;
+        History history = history(profile);
+        int range = history.range(iso), count = 0;
+        for (RawSample sample : history.samples) {
+            if (history.range(sample.iso) == range) count++;
+        }
+        return count == 0 ? null : new IsoBin(count);
+    }
+
+    /** Evaluate retained ISOs with the live resolver, not a per-range average. */
+    public synchronized SortedMap<Integer, NoiseEstimate> snapshot(ProfileKey profile) {
+        History history = history(profile);
+        SortedMap<Integer, NoiseEstimate> table = new TreeMap<>();
+        for (RawSample sample : history.samples) {
+            table.computeIfAbsent(sample.iso, history::resolve);
+        }
+        return table;
     }
 
     /** Read the model even when this capture cannot provide a usable fit. */
     public synchronized NoiseEstimate getEstimate(ProfileKey profile, int iso) {
-        ensureLoaded(profile);
-        return resolve(profile, iso);
+        return history(profile).resolve(iso);
     }
 
-    private NoiseEstimate resolve(ProfileKey profile, int iso) {
-        if (iso <= 0) return null;
-        Integer base = minIso.get(profile);
-        Map<Integer, IsoBin> bins = store.get(profile);
-        if (base == null || bins == null) return null;
-        IsoBin local = bins.get(isoBin(iso, base));
-        return local != null ? local.averageAt(iso) : null;
-    }
-
-    /** Raw sample kept for re-binning when a new minimum ISO is discovered.
-     *  Also serialized to JSON via Gson. */
     private static final class RawSample {
         @SerializedName("iso")
         final int iso;

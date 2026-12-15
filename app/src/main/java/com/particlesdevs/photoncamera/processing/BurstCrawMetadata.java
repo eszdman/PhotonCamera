@@ -3,7 +3,9 @@ package com.particlesdevs.photoncamera.processing;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureResult;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
+import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
 import com.particlesdevs.photoncamera.util.CrawMetadata;
+import com.particlesdevs.photoncamera.util.CrawNoiseModel;
 import com.particlesdevs.photoncamera.util.CrawWriter;
 import java.io.IOException;
 import java.util.Locale;
@@ -107,6 +109,21 @@ final class BurstCrawMetadata {
         meta.put("noiseProfile", flat);
     }
 
+    // §2.1 readers prefer frame levels when converting normalized noise to stored RAW codes.
+    // Still binning sums four pixels; keep the original HAL values in camera2_result.
+    static void scaleBinnedLevels(JSONObject meta) throws JSONException {
+        if (meta.has("dynamic_white_level")) {
+            int white = meta.getInt("dynamic_white_level");
+            meta.put("dynamic_white_level", Math.min(65535L, 4L * white));
+        }
+        JSONArray black = meta.optJSONArray("dynamic_black_level");
+        if (black != null) {
+            for (int i = 0; i < black.length(); i++) {
+                if (!black.isNull(i)) black.put(i, Math.min(65535, 4 * black.getDouble(i)));
+            }
+        }
+    }
+
     static JSONObject exposure(ImageSaver.Util.BurstFrame f, CaptureResult result) throws JSONException {
         Long ns = result == null ? null : result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
         Integer iso = result == null ? null : result.get(CaptureResult.SENSOR_SENSITIVITY);
@@ -118,6 +135,7 @@ final class BurstCrawMetadata {
     JSONObject frame(ImageSaver.Util.BurstFrame f, CaptureResult result, long origin, Parameters p,
                  CrawWriter writer) throws JSONException, IOException {
         JSONObject meta = frames.frameObject(result, f.timestamp, origin, p.cameraRotation, writer);
+        if (p.binned) scaleBinnedLevels(meta);
         addFrameFields(meta, f);
         meta.put("capture_offset_ns", f.timestamp - origin);
         meta.put("layer_mpy", f.layerMpy);
@@ -151,9 +169,9 @@ final class BurstCrawMetadata {
         int sourceHeight = p.fullRawSize == null ? height * bin : p.fullRawSize.y;
         int left = p.cropOrigin == null ? 0 : p.cropOrigin.x;
         int top = p.cropOrigin == null ? 0 : p.cropOrigin.y;
-        JSONObject meta = new JSONObject(CrawMetadata.container(c, result, cameraId, width, height, sourceWidth,
+        JSONObject meta = CrawMetadata.container(c, result, cameraId, width, height, sourceWidth,
                 sourceHeight, top, height * bin, false, p.binned, CrawWriter.STILL_CODEC,
-                p.cameraRotation, 0, 0, 0, origin, offset));
+                p.cameraRotation, 0, 0, 0, origin, offset);
         android.util.Rational step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
         if (step != null && Double.isFinite(step.doubleValue()))
             meta.put("exposureCompensationStep", step.doubleValue());
@@ -190,6 +208,7 @@ final class BurstCrawMetadata {
         if (p.CCT != null) putArray(sensor, "intermediate_to_srgb", p.CCT.matrixFor(p.whitePoint));
         // Camera2 noise_profile contains per-site pairs. Keep the fitted RGB model separate.
         putArray(sensor, "photon_noise_profile", noise);
+        CrawNoiseModel.writeStill(sensor, DynamicNoiseStore.dynamicNoiseStore, p.noiseProfile());
         if (p.gainMap != null && p.mapSize != null) {
             putArray(sensor, "gain_map", p.gainMap);
             sensor.put("gain_map_width", p.mapSize.x).put("gain_map_height", p.mapSize.y);

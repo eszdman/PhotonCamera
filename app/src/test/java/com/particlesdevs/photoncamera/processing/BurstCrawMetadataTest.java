@@ -16,6 +16,18 @@ public class BurstCrawMetadataTest {
         assertEquals(json.getLong("sensor_timestamp_ns"), json.getLong("timestamp"));
     }
 
+    @Test public void binnedNoiseUsesStoredFrameLevelsAndFallsBackToSensorWhenMissing() throws Exception {
+        JSONObject meta = new JSONObject().put("dynamic_black_level", new JSONArray("[61.5,62,63,64]"))
+                .put("dynamic_white_level", 4095);
+        BurstCrawMetadata.scaleBinnedLevels(meta);
+        assertEquals("[246,248,252,256]", meta.getJSONArray("dynamic_black_level").toString());
+        assertEquals(16380, meta.getInt("dynamic_white_level"));
+        JSONObject partial = new JSONObject().put("dynamic_white_level", 65535);
+        BurstCrawMetadata.scaleBinnedLevels(partial);
+        assertEquals(65535, partial.getInt("dynamic_white_level"));
+        assertFalse(partial.has("dynamic_black_level"));
+    }
+
     @Test public void frameAliasesPreserveNoisePairOrderAndManualControls() throws Exception {
         ImageSaver.Util.BurstFrame frame = new ImageSaver.Util.BurstFrame(
                 null, 0, 32, 16, 100, 0.005, 1, 123);

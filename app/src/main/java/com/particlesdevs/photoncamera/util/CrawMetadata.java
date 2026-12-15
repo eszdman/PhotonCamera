@@ -154,7 +154,7 @@ public final class CrawMetadata {
         return value;
     }
 
-    public static String container(CameraCharacteristics c, CaptureResult initial, String cameraId,
+    public static JSONObject container(CameraCharacteristics c, CaptureResult initial, String cameraId,
             int width, int height, int sourceWidth, int sourceHeight, int cropTop, int cropHeight,
             boolean raw10, boolean bin, int codec, int rotation, int fps, int channels, int rate,
             long origin, long sensorOffset) throws JSONException {
@@ -212,7 +212,7 @@ public final class CrawMetadata {
             try { put(all, key.getName(), c.get(key)); } catch (RuntimeException ignored) { }
         }
         meta.put("camera2_characteristics", all);
-        return meta.toString();
+        return meta;
     }
 
     public String frame(CaptureResult result, long cameraTs, long origin, int rotation,
