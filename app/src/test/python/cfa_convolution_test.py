@@ -1,23 +1,23 @@
-"""Audit mergeCombineWeight1's convolution on physical CFA positions.
+"""Audit the scheduled combine kernel's convolution on physical CFA positions.
 
 The oracle enumerates raw sample coordinates rather than reproducing the
 shader's half-texel expressions. No residual reconstruction or temporal mix.
 GPU textures are RGBA16F; NumPy's reference arithmetic is float64.
 """
-import argparse,json,sys
+import argparse,json
 from pathlib import Path
 import numpy as np,moderngl
-ROOT=Path(__file__).resolve().parents[4]
-sys.path.insert(0,str(ROOT/'tools/burst-replay'))
-from inspect_merge_robustness import Combine,SHADER
+from merge_egl import Combine
+from merge_shader import combine_shader
 
 SITES=np.array([[0,0],[1,0],[0,1],[1,1]])
 
 def blur_code(code=None):
-    code=code or SHADER.read_text()
-    line='imageStore(outTexture, xy, mix(base, diff, weight * comb));'
-    assert code.count(line)==1
-    return code.replace(line,'imageStore(outTexture, xy, localDiff2 / Z);')
+    code=code or combine_shader()
+    # Instrument the value, not the output binding (which differs in saved shaders).
+    value='mix(base, diff, weight * comb)'
+    assert code.count(value)==1
+    return code.replace(value,'localDiff2 / Z')
 
 def reference(source,kernel):
     """Same finite quad support, distances derived in absolute raw pixels."""

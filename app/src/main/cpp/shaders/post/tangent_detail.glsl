@@ -1,7 +1,3 @@
-precision highp float;
-precision highp int;
-precision highp sampler2D;
-
 // 3 impulse cleanup, 0 gradients, 1 tensor, 7 guide, 2 line integration,
 // 4/5 color, 6 reconstruction.
 #define STAGE 0

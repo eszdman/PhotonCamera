@@ -46,13 +46,13 @@ vec4 gatherCfa(ivec2 quad, vec2 displacement) {
                         continue;
                     vec2 delta = vec2(raw) - sourceRaw;
                     float w = exp(-dot(delta, delta) / (2.0 * sigma * sigma));
-                    sum += w * imageLoad(alterTexture, packed / 2)[phase];
+                    sum += w * texelFetch(Source, packed / 2, 0)[phase];
                     mass[lane] += w;
                 }
             }
         }
         // Coverage mode ignores this value for off-sensor projections.
-        value[lane] = mass[lane] > 0.0 ? sum / mass[lane] : imageLoad(baseTexture, quad)[lane] / exposure;
+        value[lane] = mass[lane] > 0.0 ? sum / mass[lane] : texelFetch(Accumulator, quad, 0)[lane] / exposure;
         // Normalize the broader footprint to one frame's worth of support.
         // Integrating the Gaussian over the same-color site density also lets
         // truncated footprints near the sensor boundary contribute less.

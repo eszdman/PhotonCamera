@@ -5,7 +5,7 @@
 uniform sampler2D InputBuffer;
 uniform ivec2 size;
 out vec4 Output;
-#import interpolation
+#include <utils/import_interpolation.glsl>
 void main() {
     Output = textureBicubicHardware(InputBuffer, gl_FragCoord.xy / vec2(size));
 }

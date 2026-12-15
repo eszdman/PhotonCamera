@@ -1,6 +1,3 @@
-precision highp float;
-precision highp int;
-precision highp sampler2D;
 uniform sampler2D InputBuffer;
 uniform vec2 NoiseModel;
 layout(rgba16f, binding = 0) writeonly uniform image2D Output;

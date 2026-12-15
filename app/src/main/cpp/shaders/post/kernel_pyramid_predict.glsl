@@ -1,6 +1,3 @@
-precision highp float;
-precision highp int;
-precision highp sampler2D;
 #include "kernel_pyramid_support.glsl"
 
 uniform sampler2D Source;

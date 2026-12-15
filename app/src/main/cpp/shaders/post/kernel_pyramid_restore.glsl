@@ -1,6 +1,3 @@
-precision highp float;
-precision highp int;
-precision highp sampler2D;
 #include "kernel_pyramid_support.glsl"
 
 uniform sampler2D Bands;
@@ -14,20 +11,10 @@ uniform float Strength;
 uniform float WeakPrior;
 uniform float DetailStrength;
 uniform float LocalBandSupport;
-#define PATCH_INFO 0
-#if PATCH_INFO
-layout(rgba16f,binding=0) writeonly uniform image2D Restored;
-layout(rgba16f,binding=1) writeonly uniform image2D Info;
-#else
 out vec4 Output;
-#endif
 const vec3 luma = vec3(.2126, .7152, .0722);
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
-#if PATCH_INFO
-    if(any(greaterThanEqual(p, textureSize(Bands,0)))) return;
-    vec4 Output;
-#endif
     vec2 uv = gl_FragCoord.xy / (2. * vec2(textureSize(Low, 0)));
     vec3 base = texture(Base, uv).rgb;
     vec3 lowRGB = max(texture(Low, uv).rgb, 0.);
@@ -102,9 +89,4 @@ void main() {
                           (band - colorAxis * y) * keepC,
                       0.),
                   1.);
-#if PATCH_INFO
-    imageStore(Restored,p,Output);
-    imageStore(Info,p,vec4(dot(Output.rgb-base,luma),dot(texelFetch(Bands,p,0).rgb,luma),
-                           neighborMass/8.,keepY*(1.-contribution-risk*lumaTail)));
-#endif
 }

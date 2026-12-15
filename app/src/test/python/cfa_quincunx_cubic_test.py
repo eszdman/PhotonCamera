@@ -6,6 +6,7 @@ from pathlib import Path
 import moderngl
 import numpy as np
 from halide_subpixel_test import Renderer, RAW_H, RAW_W, SRC
+from merge_shader import align_shader
 
 ROOT=SRC.parents[1]/'tools/burst-replay'
 OUT=ROOT/'outputs/synthetic-maze'
@@ -120,7 +121,7 @@ def quality(ctx,code):
 if __name__=='__main__':
     OUT.mkdir(parents=True,exist_ok=True)
     ctx=moderngl.create_standalone_context(require=430,backend='egl')
-    code=(SRC/'main/cpp/shaders/shared/shaders/merge/mergeAlign.glsl').read_text()
+    code=align_shader()
     report=dict(oracle={str(mode):oracle(ctx,code,mode) for mode in [2,3,4]},fixed_equal_weights_quality=quality(ctx,code))
     (OUT/'quincunx-lanczos-tests.json').write_text(json.dumps(report,indent=2)+'\n')
     print(report['oracle'])

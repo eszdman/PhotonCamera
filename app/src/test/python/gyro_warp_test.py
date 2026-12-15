@@ -1,13 +1,14 @@
 """Run with tools/alignment-bench/.venv/bin/python (numpy + moderngl, EGL).
 
-Checks the production GPU prewarp and mergeAlign shader against an independent
-numpy Bayer-plane reference, including CFA shifts, subpixels, and H(p + residual).
-No camera or training images required. Both production compute shaders run via EGL.
+Checks the reference prewarp and the production warp kernel against an independent
+NumPy Bayer-plane reference, including CFA shifts, subpixels, and H(p + residual).
+No camera or training images required. Both compute shaders run via EGL.
 """
 from pathlib import Path
 
 import moderngl
 import numpy as np
+from merge_shader import align_shader
 
 SRC = Path(__file__).resolve().parents[2]
 W, H = 130, 98
@@ -39,7 +40,7 @@ def sample_plane(matrix, x, y, px, py):
 
 def prewarp_checks():
     ctx = moderngl.create_standalone_context(require=430, backend='egl')
-    shader = (SRC/'main/assets/shaders/alignment/gyroPrewarp.glsl').read_text()
+    shader = (SRC/'androidTest/assets/shaders/alignment/gyroPrewarp.glsl').read_text()
     code = '#version 430\n'+shader.replace('#define LAYOUT //',
                 '#define LAYOUT layout(local_size_x=8,local_size_y=8) in;')
     program = ctx.compute_shader(code)
@@ -68,7 +69,7 @@ def prewarp_checks():
 
 def shader_checks(black=False):
     ctx = moderngl.create_standalone_context(require=430, backend='egl')
-    shader = (SRC/'main/cpp/shaders/shared/shaders/merge/mergeAlign.glsl').read_text()
+    shader = align_shader()
     cases = 0
     for tile in (16, 32):
         for enabled in ((1,) if black else (0, 1)):

@@ -14,8 +14,6 @@ android {
         includeInBundle = false
     }
 
-    // Package the GLSL shared with Vulkan at its original GLES asset paths.
-    sourceSets.main.assets.srcDir("src/main/cpp/shaders/shared")
     sourceSets.debug.java.srcDir("src/full/java")
     sourceSets.release.java.srcDir("src/full/java")
 
@@ -135,7 +133,25 @@ android {
     }
 }
 
+// Give Android Studio's Android view a direct node for src/main/cpp/shaders.
+// A custom source type keeps compilation and embedding exclusively in CMake.
+androidComponents.registerSourceType('cpp/shaders')
+
+// Only the instrumentation APK needs GLES bindings for the numerical test fixtures.
+abstract class GenerateMergeTestAssets extends Exec {
+    @OutputDirectory abstract DirectoryProperty getOutputDir()
+}
+
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    if (variant.androidTest != null) {
+        def generate = tasks.register("generate${variant.name.capitalize()}MergeTestAssets", GenerateMergeTestAssets) {
+            def adapter = file('src/test/python/merge_shader.py')
+            inputs.file(adapter)
+            inputs.dir('src/main/cpp/shaders/esd4d')
+            doFirst { commandLine 'python3', adapter, outputDir.dir('shaders/merge').get().asFile }
+        }
+        variant.androidTest.sources.assets.addGeneratedSourceDirectory(generate, { it.outputDir })
+    }
     if (variant.buildType in ["release", "lite"]) {
         variant.packaging.jniLibs.useLegacyPackaging.set(true)
     }

@@ -2,7 +2,7 @@
 // Created by eszdman on 21.11.2026.
 //
 
-// GLUtils.gaussdown(GLTexture, int) used by ESD3D2.
+// Gaussian downsampling for ESD3D2.
 uniform sampler2D InputBuffer;
 uniform int SCALE;
 out vec4 Output;

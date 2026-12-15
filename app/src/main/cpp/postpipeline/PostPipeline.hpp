@@ -82,7 +82,7 @@ struct ToneSettings {
     settings::AutoExposureCurve exposure;
     settings::Initial initial;
     settings::ModernInitial modern;
-    // Row-major camera color transforms in the same order as GLProg.setVar.
+    // Row-major camera color transforms.
     std::array<float, 9> sensorToIntermediate{1, 0, 0, 0, 1, 0, 0, 0, 1};
     std::array<float, 9> intermediateToSRGB{1, 0, 0, 0, 1, 0, 0, 0, 1};
     Size hsvSize{};

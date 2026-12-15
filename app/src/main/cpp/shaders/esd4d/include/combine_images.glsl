@@ -9,7 +9,7 @@
 #define supportInitialized (frameIndex > 1u)
 ivec2 outputSize() { return rawHalf + cfaShift; }
 bool outsideQuad(ivec2 p) { return any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,outputSize())); }
-// The shared combine kernels use zero extension for halo taps.
+// Combine kernels use zero extension for halo taps.
 vec4 readBase(ivec2 p) { return outsideQuad(p) ? vec4(0) : imageLoad(Base,p); }
 vec4 readAligned(ivec2 p) { return outsideQuad(p) ? vec4(0) : imageLoad(Aligned,p); }
 vec4 supportTexture(ivec2 p) { return imageLoad(Support,p); }
@@ -23,7 +23,7 @@ void supportTexture(ivec2 p, vec4 v) {
 }
 void writeMerged(ivec2 p, vec4 v) { imageStore(Output,p,v); }
 vec4 kernelTexel(ivec2 p) { return imageLoad(KernelMap,clamp(p,ivec2(0),kernelSize-1)); }
-// Match texture(kernelsMap, p / (2 * kernelSize)) with LINEAR and CLAMP_TO_EDGE.
+// Bilinear sampling with clamp-to-edge on the storage image.
 vec4 sampleKernel(vec2 uv) {
     vec2 pos = uv*vec2(kernelSize) - 0.5;
     ivec2 i = ivec2(floor(pos));
@@ -36,12 +36,3 @@ vec4 readMass(ivec2 p) { return imageLoad(AlignedCoverage,p); }
 vec4 readLaneSupport(ivec2 p) { return imageLoad(LaneSupport,p); }
 void writeLaneSupport(ivec2 p, vec4 v) { imageStore(LaneSupport,p,v); }
 #endif
-#define ESD4D_VULKAN 1
-#define inTexture readBase
-#define diffTexture readAligned
-#define outTexture writeMerged
-#define imageLoad(resource,p) resource(p)
-#define imageStore(resource,p,v) resource(p,v)
-#define imageSize(resource) outputSize()
-#define textureSize(resource,lod) kernelSize
-#define texture(resource,uv) sampleKernel(uv)

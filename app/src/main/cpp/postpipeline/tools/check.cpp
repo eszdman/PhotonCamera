@@ -333,7 +333,7 @@ int main(int argc, char** argv) try {
         require(result.size.x == image.y && result.size.y == image.x, "rotated output size");
         require(result.pixels.size() == raw.size(), "RGBA8 byte count");
         for (int y = 0; y < result.size.y; ++y)
-            require(result.pixels[size_t(y)*result.size.x] == 0xff000000, "rotated GLES border");
+            require(result.pixels[size_t(y)*result.size.x] == 0xff000000, "rotated output must have a black left border");
         for (auto pixel : result.pixels) require(pixel >> 24 == 255, "SDR alpha");
         require(std::any_of(result.pixels.begin(), result.pixels.end(),
                             [](uint32_t p) { return (p & 255) > 0 && (p & 255) < 255; }),

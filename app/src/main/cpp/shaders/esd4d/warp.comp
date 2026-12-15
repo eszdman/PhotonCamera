@@ -21,24 +21,94 @@ layout(push_constant) uniform WarpParameters {
     float cfaNoiseO;
     mat3 gyroHomography;
 };
+
 #define TILE 2
-#define TILE_AL tileSize
 #define M_PI 3.14159265358979323846
-const ivec2 shift = ivec2(0); // callers supply one frame's field
+
+#if CFA_COVERAGE
 ivec2 warpSize() { return imageSize(Destination); }
 vec4 readRunning(ivec2 p) { return texelFetch(Accumulator,p,0); }
-#define ESD4D_VULKAN 1
-#define alterTexture Source
-#define baseTexture Accumulator
-#define outTexture Destination
-#define alignmentTexture Motion
-// Shared alignment kernels also serve GLES, where the inputs are storage images.
-#define imageLoad(resource,p) texelFetch(resource,p,0)
-#if CFA_COVERAGE
 #include "gather_cfa.glsl"
 #endif
-#if FLOW
-#include "merge/mergeAlignFlow.glsl"
-#else
-#include "merge/mergeAlign.glsl"
+#if !FLOW
+#include "warp_sampling.glsl"
 #endif
+#include "motion.glsl"
+
+void main() {
+    ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(Destination);
+    if (any(greaterThanEqual(xy, outSize))) return;
+
+#if FLOW
+    vec4 bayerBase = texelFetch(Accumulator, xy, 0);
+    vec2 flowOut = guidedMotion(Accumulator, xy, outSize, bayerBase);
+#if CFA_COVERAGE
+    vec4 bayerAlter = gatherCfa(xy, flowOut);
+#else
+    ivec2 align = ivec2(flowOut);
+    ivec2 aligned = clamp(xy + align, ivec2(0), outSize - ivec2(1));
+    vec4 bayerAlter = texelFetch(Source, aligned, 0);
+#endif
+    imageStore(Destination, xy, clamp(bayerAlter*vec4(exposure), vec4(0.0), vec4(1.0)));
+#else
+    vec4 w[4];
+    w[3] = windowxy4((TILE*xy)%tileSize);
+    w[2] = windowxy4((TILE*xy)%tileSize + ivec2(tileSize,0));
+    w[1] = windowxy4((TILE*xy)%tileSize + ivec2(0,tileSize));
+    w[0] = windowxy4((TILE*xy)%tileSize + ivec2(tileSize));
+    vec4 alignedSum = vec4(0.0);
+#if !GYRO_WARP && HALIDE_SAMPLING > 0 && (HALIDE_MOTION_FIELD || CFA_RESIDUAL_FUSION)
+    vec2 displacement = tileMotion(xy);
+#if CFA_RESIDUAL_FUSION
+    // The residual uses the estimated warp; the following combine pass
+    // performs shared-quad robust rejection.
+    vec4 bayerBase = texelFetch(Accumulator, xy, 0);
+    vec4 candidate = residualCandidate(xy, displacement, bayerBase);
+    imageStore(Destination, xy, clamp(candidate, vec4(0.0), vec4(min(exposure,1.0))));
+    return;
+#else
+#if CFA_COVERAGE
+    alignedSum = gatherCfa(xy, displacement);
+#else
+    alignedSum = sampleCfa(vec2(xy)+displacement);
+#endif
+#endif
+#else
+#if !GYRO_WARP && HALIDE_SAMPLING >= 3
+    vec4 previousAlignment = vec4(0.0), previousSample = vec4(0.0);
+#endif
+    for (int i = 0; i < 4; i++) {
+        ivec2 xyT = clamp(ivec2((TILE*xy)/tileSize + ivec2(i % 2, i / 2)),ivec2(0),alignmentSize-1);
+        vec4 alignLoad = texelFetch(Motion, xyT + shift, 0);
+#if GYRO_WARP
+        vec2 residual = vec4ToAlignment(alignLoad);
+        vec4 bayerAlter = warpedBayer(vec2(xy)+residual);
+#elif HALIDE_SAMPLING >= 3
+        // Median-filtered Halide fields often repeat neighboring vectors.
+        // Exact equality permits reuse without smoothing or rounding motion.
+        vec4 bayerAlter;
+        if (i > 0 && all(equal(alignLoad, previousAlignment))) {
+            bayerAlter = previousSample;
+        } else {
+            bayerAlter = sampleCfa(vec2(xy) + vec4ToAlignment(alignLoad));
+        }
+        previousAlignment = alignLoad;
+        previousSample = bayerAlter;
+#elif HALIDE_SAMPLING > 0
+        vec4 bayerAlter = sampleCfa(vec2(xy) + vec4ToAlignment(alignLoad));
+#else
+        ivec2 align = ivec2(floor(vec4ToAlignment(alignLoad)));
+        ivec2 aligned = clamp(xy + align, ivec2(0), outSize - ivec2(1));
+        vec4 bayerAlter = texelFetch(Source, aligned, 0);
+#endif
+        alignedSum += bayerAlter * w[i];
+    }
+#endif
+
+    alignedSum = clamp(alignedSum, vec4(0.0), vec4(1.0));
+    alignedSum *= vec4(exposure);
+
+    imageStore(Destination, xy, clamp(alignedSum, vec4(0.0), vec4(1.0)));
+#endif
+}

@@ -2,7 +2,7 @@
 # Created by eszdman on 21.11.2026.
 #
 
-"""Adapt the shared AMaZE compute bodies to Vulkan images and typed host bindings."""
+"""Generate Vulkan images and typed host bindings for the AMaZE compute passes."""
 import argparse
 import re
 from pathlib import Path
@@ -12,7 +12,7 @@ from shader_includes import expand, write_if_changed
 UNIFORMS = {"u_size": "ivec2", "u_insize": "ivec2", "u_off": "ivec2", "u_outsize": "ivec2",
             "u_outoff": "ivec2", "u_inner": "ivec2", "u_fc": "ivec4", "u_clip": "float"}
 SAMPLER = re.compile(r'^uniform sampler2D (\w+);', re.M)
-IMAGE = re.compile(r'^layout\(binding\s*=\s*\d+,\s*(r32f|rgba16f)\) writeonly uniform highp image2D (\w+);', re.M)
+IMAGE = re.compile(r'^layout\(binding\s*=\s*\d+,\s*(r32f|rgba16f)\) writeonly uniform image2D (\w+);', re.M)
 UNIFORM = re.compile(r'^uniform (\w+) (\w+);', re.M)
 
 
@@ -30,7 +30,6 @@ def compile_pass(source, root, interface, glsl, header):
         if UNIFORMS.get(name) != kind:
             raise ValueError(f"{source}: unsupported uniform {kind} {name}")
     body = UNIFORM.sub('', body)
-    body = re.sub(r'^precision \w+ \w+;', '', body, flags=re.M)
     resources = [(name, 'r32f' if name in scalar_inputs else 'rgba16f', False)
                  for name in inputs if re.search(rf'\b{re.escape(name)}\b', body)]
     resources += [(name, fmt, True) for fmt, name in outputs]
@@ -43,7 +42,7 @@ def compile_pass(source, root, interface, glsl, header):
     if name == 'gradcd':
         resources = [(key, 'r16f' if key == 'u_cfa' else fmt, out) for key, fmt, out in resources]
     local_x, local_y = 16, 8
-    declarations = ['#version 450', '#define PHOTON_AMAZE_VULKAN',
+    declarations = ['#version 450',
                     f'layout(local_size_x = {local_x}, local_size_y = {local_y}) in;', interface.read_text()]
     cpp = ['#pragma once', '#include "postpipeline/PostPass.hpp"', 'namespace photon::post::shaders {',
            f'struct {name} {{', f'    static constexpr char asset[] = "amaze_{name}";',

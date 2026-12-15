@@ -2,11 +2,10 @@
 # Created by eszdman on 21.11.2026.
 #
 
-"""Resolve the shared GLES asset imports and quoted GLSL includes for CMake."""
+"""Expand GLSL includes and record transitive post shader dependencies for CMake."""
 import re
-from pathlib import Path
 
-DIRECTIVE = re.compile(r'^[ \t]*#(?:import\s+(\w+)|include\s+"([^"]+)")[ \t]*(?://[^\n]*)?$', re.M)
+DIRECTIVE = re.compile(r'^[ \t]*#include\s+(?:<([^>]+)>|"([^"]+)")[ \t]*(?://[^\n]*)?$', re.M)
 
 
 def expand(path, root, dependencies, parents=()):
@@ -15,8 +14,8 @@ def expand(path, root, dependencies, parents=()):
         raise ValueError("Cyclic GLSL include: " + " -> ".join(map(str, (*parents, path))))
     dependencies.add(path)
     def include(match):
-        asset, local = match.groups()
-        source = root/'utils'/f'import_{asset}.glsl' if asset else path.parent/local
+        common, local = match.groups()
+        source = root / common if common else path.parent / local
         return expand(source, root, dependencies, (*parents, path))
     return DIRECTIVE.sub(include, path.read_text())
 

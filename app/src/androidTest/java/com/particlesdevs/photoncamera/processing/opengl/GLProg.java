@@ -4,7 +4,8 @@ import android.graphics.Point;
 import android.opengl.GLES30;
 import com.particlesdevs.photoncamera.util.Log;
 
-import com.particlesdevs.photoncamera.app.PhotonCamera;
+import androidx.test.platform.app.InstrumentationRegistry;
+import com.particlesdevs.photoncamera.util.AssetLoader;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -200,6 +201,10 @@ public class GLProg implements AutoCloseable {
         Defines.add(new String[]{DefineName,DefineVal});
         changedDef = true;
     }
+    static String testShader(String name) {
+        AssetLoader assets = new AssetLoader(InstrumentationRegistry.getInstrumentation().getContext());
+        return assets.getString("shaders/" + name + ".glsl");
+    }
     public void useAssetProgram(String name){
         useAssetProgram(name,false);
     }
@@ -215,7 +220,7 @@ public class GLProg implements AutoCloseable {
                 return;
             }
         }
-        useProgram(PhotonCamera.getAssetLoader().getString("shaders/"+name+".glsl"),compute);
+        useProgram(testShader(name), compute);
         if (cacheable) computeAssets.put(name, new ComputeAsset(mCurrentProgramActive, mComputeLayouts));
     }
     public void useFileProgram(String path, boolean compute){
@@ -225,12 +230,6 @@ public class GLProg implements AutoCloseable {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
-    }
-    public void useUtilProgram(String name){
-        useUtilProgram(name,false);
-    }
-    public void useUtilProgram(String name,boolean compute){
-        useProgram(PhotonCamera.getAssetLoader().getString("shaders/utils/"+name+".glsl"),compute);
     }
     public void useProgram(int fragmentRes){
         useProgram(fragmentRes,false);

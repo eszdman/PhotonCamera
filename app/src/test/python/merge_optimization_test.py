@@ -6,17 +6,14 @@ ordinary/residual paths, and repeated/random/extreme alignment fields.
 import argparse
 import json
 from pathlib import Path
-import sys
 import tempfile
 
 import moderngl
 import numpy as np
-from halide_subpixel_test import Renderer, RAW_H, RAW_W, SRC, checks
+from halide_subpixel_test import Renderer, RAW_H, RAW_W, checks
 from cfa_residual_fusion_test import oracle
-
-ROOT = SRC.parents[1]
-sys.path.insert(0, str(ROOT/'tools/burst-replay'))
-from inspect_merge_robustness import Combine
+from merge_shader import align_shader, combine_shader
+from merge_egl import Combine
 from cfa_convolution_test import checks as convolution_checks
 
 
@@ -24,11 +21,12 @@ def compare(ctx, before):
     rng = np.random.default_rng(87142)
     result = {'align_cases': 0, 'align_max_abs': 0., 'combine_cases': 0,
               'combine_max_abs': 0., 'support_max_abs': 0.}
+    legacy = (before/'mergeAlign.glsl').is_file()
+    original = align_shader(before/('mergeAlign.glsl' if legacy else 'warp.comp'))
     for mode in (1, 2, 3, 4):
         for residual in (False, True):
             programs = []
-            for directory in (before, SRC/'main/cpp/shaders/shared/shaders/merge'):
-                code = (directory/'mergeAlign.glsl').read_text()
+            for code in (original, align_shader()):
                 if residual:
                     code = code.replace('#define CFA_RESIDUAL_FUSION 0', '#define CFA_RESIDUAL_FUSION 1')
                 with tempfile.TemporaryDirectory() as tmp:
@@ -62,10 +60,13 @@ def compare(ctx, before):
                 kernels[...,:2] = rng.uniform(.25,4,kernels[...,:2].shape)
                 kernels[...,2] = rng.uniform(-.95,.95,kernels[...,2].shape)
             else: kernels[...,:3] = kernel
-            baseline = before/'mergeCombineWeight1Residual.glsl'
-            if not robust or not baseline.exists():
-                baseline = before/'mergeCombineWeight1.glsl'
-            pair = [Combine(ctx, kernels, robust=robust, code=baseline.read_text()),
+            if legacy:
+                baseline = before/'mergeCombineWeight1Residual.glsl'
+                if not robust or not baseline.exists():
+                    baseline = before/'mergeCombineWeight1.glsl'
+            else:
+                baseline = before/('combine.comp' if robust else 'combine_scheduled.comp')
+            pair = [Combine(ctx, kernels, robust=robust, code=combine_shader(robust, baseline)),
                     Combine(ctx, kernels, robust=robust)]
             for origin in ((0,0),(1984,1480),(1,1)):
                 base = rng.uniform(.02,.8,(56,64,4)).astype('f4')
@@ -91,7 +92,8 @@ def compare(ctx, before):
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('--before',type=Path,required=True)
+    parser.add_argument('--before',type=Path,required=True,
+                        help='Saved esd4d directory with include/, or a legacy merge shader directory')
     parser.add_argument('--report',type=Path,required=True)
     args=parser.parse_args()
     ctx=moderngl.create_standalone_context(require=430,backend='egl')

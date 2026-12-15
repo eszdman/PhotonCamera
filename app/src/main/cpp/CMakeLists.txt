@@ -305,6 +305,15 @@ if (${ANDROID_ABI} STREQUAL "arm64-v8a"
 endif()
 
 add_subdirectory(esd4d)
+
+# Android Studio imports files attached to native targets, not custom command inputs.
+# Compilation and embedding stay with ESD4D, postpipeline and FlowNet.
+file(GLOB_RECURSE photon_shader_sources CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl")
+set_source_files_properties(${photon_shader_sources} PROPERTIES HEADER_FILE_ONLY ON)
+target_sources(ncnnMl PRIVATE ${photon_shader_sources})
+
 # Keep exceptions enabled in the JNI wrappers. All captures use native post rendering.
 add_library(image_noise_jni OBJECT noise/imageNoiseJni.cpp)
 target_compile_features(image_noise_jni PRIVATE cxx_std_17)

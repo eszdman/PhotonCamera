@@ -77,33 +77,11 @@ public class GLInterface {
     }
     public static String readProgram(BufferedReader reader, ArrayList<String[]> defines) {
         StringBuilder source = new StringBuilder();
-        int linecnt = 0;
         boolean versioned = false;
         for (Object line : reader.lines().toArray()) {
-            linecnt++;
             String val = String.valueOf(line);
             if(val.contains("#version"))
                 versioned = true;
-            if(val.contains("#import")){
-                String imported = "";
-                if(!val.contains("//")) {
-                    imported = PhotonCamera.getAssetLoader().getString(
-                            "shaders/utils/" +
-                                    val
-                                            .replace("#", "")
-                                            .replace(" ", "_")
-                                            .replace("\n", "")
-                                    + ".glsl");
-                }
-                if(!imported.equals("")){
-                    source.append("#line 1\n");
-                    source.append(imported);
-                    source.append("\n");
-                    source.append("#line ").append(linecnt+1).append("\n");
-                }
-
-                continue;
-            }
             if(val.contains("#define") && defines != null){
                 for(String[] define : defines){
                     if(val.contains(" "+define[0]+" ")){

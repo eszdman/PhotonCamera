@@ -47,19 +47,14 @@ def reachable_functions(body):
 def generate(args):
     dependencies = set()
     body = expand(args.source, args.root, dependencies)
-    # Several GLProg assets rely on the shared yOffset injection.
     for setting in args.define:
         key, value = setting.split("=", 1)
         body, matches = re.subn(rf'^\s*#define {key}\b[^\n]*', f'\n#define {key} {value}', body, flags=re.M)
         if matches != 1:
             raise ValueError(f"{args.source}: expected one definition of {key}")
-    preamble = '#version 310 es\n'
-    if args.word_image:
-        preamble += '#define PHOTON_POST_GENERATOR 1\n'
     result = subprocess.run([args.compiler, '-E', '-fshader-stage=' + ('comp' if args.compute else 'frag'), '-'], check=True,
-                            input=preamble + body, stdout=subprocess.PIPE, text=True)
-    body = re.sub(r'^\s*#(?:version|line|extension)[^\n]*|\bprecision\s+\w+\s+\w+\s*;', '', result.stdout, flags=re.M)
-    body = re.sub(r'\b(?:lowp|mediump|highp)\s+', '', body)
+                            input='#version 450\n' + body, stdout=subprocess.PIPE, text=True)
+    body = re.sub(r'^\s*#(?:version|line|extension)[^\n]*', '', result.stdout, flags=re.M)
     if args.large:
         body = reachable_functions(body)
     uniform = re.compile(r'\buniform\s+(\w+)\s+(\w+)\s*;')
@@ -80,7 +75,7 @@ def generate(args):
         body = body[:out.start()] + f'{kind} {output};' + body[out.end():]
     used = [(kind, name) for kind, name in fields if re.search(rf'\b{name}\b', body)]
     inputs = [name for kind, name in used if kind == 'sampler2D']
-    params = [(kind, name) for kind, name in used if kind != 'sampler2D' and name != 'yOffset']
+    params = [(kind, name) for kind, name in used if kind != 'sampler2D']
     resources = [*inputs, *blocks, *images] if args.compute else [*inputs, output]
     if not set(args.gather_sampler) <= set(inputs):
         raise ValueError(f"{args.source}: gather sampler must name an active sampler2D input")
@@ -118,10 +113,6 @@ def generate(args):
     word_images = dict(item.split(':') for item in args.word_image)
     if not word_images.keys() <= blocks.keys() or any(mode not in ('read', 'write') for mode in word_images.values()):
         raise ValueError(f'{args.source}: --word-image requires an active storage block and :read or :write')
-    if word_images:
-        # Shared GLES shaders still use the index; Vulkan uses the image coordinate.
-        gl += ['#define POST_WORD_LOAD(name, p, i) postWordLoad_ ## name(p)',
-               '#define POST_WORD_STORE(name, p, i, v) postWordStore_ ## name(p, v)']
     for i, key in enumerate(resources):
         if key in blocks:
             writable = word_images.get(key) != 'read'
@@ -174,8 +165,7 @@ def generate(args):
     cpp.append(binding_list(bindings))
     zero_border = [f'if (id == {resources.index(name)} && (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,s)))) return vec4(0);'
                    for name in args.zero_border]
-    # texelFetch outside the image is undefined in GLES. Use clamped coordinates for robust
-    # access, and clamp the four taps of a filtered sampler to the edge.
+    # Direct fetches may request a zero border. Filtered taps always clamp to the edge.
     gl += ['ivec2 postSize(int id, int lod) { return sizes[id]; }',
            'vec4 postFetch(int id, ivec2 p, int lod) { ivec2 s = sizes[id];',
            *zero_border, 'p = clamp(p, ivec2(0), s-1);',
@@ -186,7 +176,7 @@ def generate(args):
            'return mix(mix(postFetch(id,clamp(a,ivec2(0),m),0),postFetch(id,clamp(a+ivec2(1,0),ivec2(0),m),0),f.x),',
            'mix(postFetch(id,clamp(a+ivec2(0,1),ivec2(0),m),0),postFetch(id,clamp(a+1,ivec2(0),m),0),f.x),f.y); }']
     if args.gather_sampler:
-        sampling = Path(__file__).resolve().parents[2] / "shaders/post/gather_linear.glsl"
+        sampling = (args.root / 'gather_linear.glsl').resolve()
         dependencies.add(sampling)
         gl.append(sampling.read_text())
     substitutions = {'sampler2D':'int', 'sampler':'samplerIndex', 'texelFetch':'postFetch',

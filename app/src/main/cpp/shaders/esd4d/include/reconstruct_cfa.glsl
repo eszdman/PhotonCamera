@@ -1,19 +1,6 @@
 // Share the exact alignment field evaluation with warp.comp. Gyro projection
 // is composed below at each individual CFA site, not at the quad center.
-#define ESD4D_VULKAN 1
-#define ESD4D_MOTION_ONLY 1
-#define alignmentTexture Motion
-#if FLOW
-#define baseTexture Base
-#define imageLoad(resource,p) texelFetch(resource,p,0)
-#include "merge/mergeAlignFlow.glsl"
-#undef imageLoad
-#else
-#define TILE_AL tileSize
-#define M_PI 3.14159265358979323846
-const ivec2 shift = ivec2(0);
-#include "merge/mergeAlign.glsl"
-#endif
+#include "motion.glsl"
 
 float siteWeight(vec2 r, bool green, vec2 axis, vec2 precisionK) {
     // Rotate lattice offsets back into the camera axes for the tangent dot.
@@ -65,7 +52,7 @@ vec4 gatherInterior(ivec2 p, vec2 motion, vec4 running, vec2 axis, vec2 precisio
 vec4 gatherCfa(ivec2 p, vec4 running, vec2 axis, vec2 confidence, bool reconstruct,
                out vec4 mass, out vec4 delta) {
 #if FLOW
-    vec2 motion = guidedMotion(p, rawHalf+cfaShift, running);
+    vec2 motion = guidedMotion(Base, p, rawHalf+cfaShift, running);
 #else
     vec2 motion = tileMotion(p);
 #endif

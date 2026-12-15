@@ -1,6 +1,3 @@
-precision highp float;
-precision highp int;
-precision highp sampler2D;
 uniform sampler2D Fine;
 uniform sampler2D Low;
 out vec4 Output;

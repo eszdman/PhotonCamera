@@ -5,7 +5,6 @@
 find_program(GLSLC glslc REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 find_program(SPIRV_VAL spirv-val REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(shader_includes "${CMAKE_CURRENT_SOURCE_DIR}/esd4d/include")
-set(shared_glsl "${CMAKE_CURRENT_SOURCE_DIR}/shared/shaders")
 set(esd4d_row_width 64)
 # Row layouts measured faster for these shader variants on the profiled GPU.
 set(row_shaders "")
@@ -23,7 +22,7 @@ function(esd_shader_variant name source row)
     set(shader "${CMAKE_CURRENT_SOURCE_DIR}/esd4d/${source}")
     set(spv "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv")
     add_custom_command(OUTPUT "${spv}"
-        COMMAND "${GLSLC}" --target-env=${photon_shader_target} "-I${shader_includes}" "-I${shared_glsl}" ${VARIANT_UNPARSED_ARGUMENTS} -MD -MT "${spv}" -MF "${spv}.d" "${shader}" -o "${spv}.tmp"
+        COMMAND "${GLSLC}" --target-env=${photon_shader_target} "-I${shader_includes}" ${VARIANT_UNPARSED_ARGUMENTS} -MD -MT "${spv}" -MF "${spv}.d" "${shader}" -o "${spv}.tmp"
         COMMAND "${SPIRV_VAL}" --target-env ${photon_shader_target} "${spv}.tmp"
         COMMAND "${CMAKE_COMMAND}" -E rename "${spv}.tmp" "${spv}"
         DEPENDS "${shader}"

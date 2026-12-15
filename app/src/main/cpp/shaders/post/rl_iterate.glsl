@@ -3,14 +3,13 @@
 //
 
 // Circular Richardson-Lucy convolution for radius 3, 4 or 6.
-// The GLES pass bakes the same nonzero weights into its kernel expression.
 uniform int updateEstimate;
 uniform sampler2D SourceBuffer;
 uniform sampler2D ReferenceBuffer;
 uniform ivec2 validSize;
 uniform int radius;
 layout(std430,binding=1) buffer KernelWeights { float weights[]; };
-layout(rgba16f,binding=0) writeonly uniform highp image2D OutputBuffer;
+layout(rgba16f,binding=0) writeonly uniform image2D OutputBuffer;
 shared float tile[20*20];
 void main() {
     int stride = 8+2*radius;

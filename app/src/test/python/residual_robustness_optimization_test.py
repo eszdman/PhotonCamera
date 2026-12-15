@@ -9,14 +9,13 @@ from pathlib import Path
 
 import moderngl
 import numpy as np
-
-SHADER=Path(__file__).resolve().parents[2]/'main/cpp/shaders/shared/shaders/merge/mergeCombineWeight1Residual.glsl'
+from merge_shader import combine_shader
 
 
 class Combine:
-    def __init__(self,ctx,path):
+    def __init__(self,ctx,path=None):
         self.ctx=ctx
-        code=path.read_text().replace('#define RESIDUAL_ROBUSTNESS 0','#define RESIDUAL_ROBUSTNESS 1')
+        code=combine_shader(robust=True,path=path).replace('#define RESIDUAL_ROBUSTNESS 0','#define RESIDUAL_ROBUSTNESS 1')
         code=code.replace('#define LAYOUT //','#define LAYOUT layout(local_size_x=8,local_size_y=8) in;')
         self.program=ctx.compute_shader('#version 430\n'+code)
 
@@ -41,7 +40,7 @@ class Combine:
 
 
 def check(ctx,before):
-    pair=[Combine(ctx,p) for p in (before,SHADER)]
+    pair=[Combine(ctx,before),Combine(ctx)]
     rng=np.random.default_rng(591021);cases=[]
     for wh in ((5,4),(11,9),(65,49)):
         for cfa in ((0,0),(1,0),(0,1),(1,1)):

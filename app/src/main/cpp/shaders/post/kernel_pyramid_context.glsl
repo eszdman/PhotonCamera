@@ -1,6 +1,3 @@
-precision highp float;
-precision highp int;
-precision highp sampler2D;
 uniform sampler2D Quarter;
 uniform vec3 SensorGain;
 uniform vec2 NoiseModel;

@@ -57,19 +57,18 @@ The capture resolves the pair against noise memory before KernelNet consumes the
 same guide and its noise sigma. Optional hot-pixel repair uses the resolved
 coefficients and refreshes the packed Bayer reference for merging. It matches each
 alternate to the reference, warps the CFA samples and accumulates on Vulkan.
-The warp, robust/scheduled merge and block-matcher scoring share GLSL with the
-GLES implementation. Vulkan warp, Rapid and Phased guard use `texelFetch` for
+Warp and Rapid share motion evaluation in `include/motion.glsl`.
+Warp, Rapid and Phased guard use `texelFetch` for
 read-only inputs; interpolation is still explicit. Outputs and read/write support
 planes remain storage images. Rapid computes one RGBA16F comparison proxy per
 quad instead of recomputing workgroup halos. Phased reuses that plane for warp
 after the stencil reads finish. The frame must fit a 2D image. Combine uses eight
 storage images; Rapid merge uses six combined samplers and three storage images.
 
-Workgroup shape depends on the shader and the Vulkan device ID. The profiled
-Radeon RX 9070 XT uses 64 × 1 for KernelNet, robust combine, and the Lanczos2
-warp with per-tile motion and zero residual fusion. On the profiled Android
-Adreno 740, only KernelNet uses 64 × 1. Other passes, unmatched devices and
-dispatches exceeding the device's row-count limit use 8 × 8.
+The profiled Radeon RX 9070 XT uses 64 × 1 for robust combine and the Lanczos2
+warp with per-tile motion and zero residual fusion. The same passes use 8 × 8
+on Android, on unmatched devices and for dispatches exceeding the device's
+row-count limit. KernelNet runs through ncnn independently of this selection.
 
 ## Desktop
 
@@ -88,12 +87,14 @@ ctest --test-dir build/esd4d-pc --output-on-failure
 build/esd4d-pc/esd4d_burst burst.txt merged.f16
 ```
 
-Vulkan entry points and private includes live in `../shaders/esd4d/`. The alignment
-and merge shader bodies shared with GLES live in `../shaders/shared/shaders/`.
-Gradle packages this shared source at the existing `shaders/` asset paths.
+Vulkan sources live under `../shaders/`: `esd4d/` for merge, `post/` for
+post-processing and `flownet/` for ncnn. In Android Studio, sync Gradle and
+open the `cpp/shaders` node directly under `app` in the Android view. This
+custom source root points to the same files CMake builds, not an asset copy.
+The GLES merge fixtures are generated for tests only.
 The first configure downloads the pinned Kompute and CMakeRC sources. Each GLSL
 entry and its transitive includes have build-time dependencies. CMake compiles
-shader variants to Vulkan 1.0 SPIR-V, validates them and embeds them with CMakeRC.
+ESD4D and post variants to Vulkan 1.1 SPIR-V, validates and embeds them with CMakeRC.
 Editing a common include rebuilds its consumers. Shader compilation and model
 files for KernelNet are independent of the process working directory.
 

@@ -1,6 +1,3 @@
-precision highp float;
-precision highp int;
-precision highp sampler2D;
 uniform sampler2D Atlas;
 uniform int TileCount;
 uniform int Columns;
