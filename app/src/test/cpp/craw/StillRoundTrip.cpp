@@ -91,6 +91,68 @@ void mixedIndexTest(const char* path) {
     corrupt(original.size()-20);  // index CRC
 }
 
+void defectTest() {
+    using namespace photon::crawstill;
+    Frame raw{16,16,0,std::vector<uint16_t>(256,3072)};
+    for (int y=0; y<16; y+=2) for (int x=0; x<16; x+=2) raw.pixels[y*16+x]=120;
+    raw.pixels[0]=raw.pixels[2]=raw.pixels[32]=raw.pixels[99]=65535;
+    const std::vector<int> shared{0,0, 2,0, -1,1, 16,1, 0,16};
+    auto a=raw, b=raw;
+    repairHotPixels(a,shared,{0,2, 0,0, 3,6, 3,6});
+    repairHotPixels(b,shared,{});
+    if (a.pixels[0]!=120 || a.pixels[2]!=120 || a.pixels[32]!=120 || a.pixels[99]!=3072
+            || b.pixels[2]!=120 || b.pixels[32]!=65535 || b.pixels[99]!=65535 || raw.pixels[0]!=65535)
+        throw std::runtime_error("CRAW map union, borders, Bayer phase or frame scope");
+    // Median of even support, ignoring the two extreme neighbors.
+    a.pixels[0]=0; a.pixels[2]=10; a.pixels[4]=20; a.pixels[32]=30;
+    a.pixels[36]=40; a.pixels[64]=50; a.pixels[66]=60; a.pixels[68]=65535;
+    repairHotPixels(a,{}, {2,2});
+    if (a.pixels[34]!=35) throw std::runtime_error("CRAW median repair");
+}
+
+void videoTest(const char* path) {
+    craw::FrameDesc d;
+    d.width=32; d.height=32; d.tile=32; d.bitDepth=10; d.codec=3;
+    std::vector<uint16_t> pixels(32*32,301);
+    const int16_t pcm[]={1,-2,3,-4};
+    const float gains[]={1,1,1,1.5f};
+    craw::Writer writer(path,"video",1);
+    writer.addAudio(-10,craw::AudioFormat::S16,2,48000,pcm,2);
+    writer.addShading(0,7,1,1,gains);
+    writer.addFrame(pixels.data(),32,d,0,"first");
+    writer.addAudio(5,craw::AudioFormat::S16,2,48000,pcm,2);
+    writer.addFrame(pixels.data(),32,d,10,"second");
+    writer.close();
+    expectRejected(path); // still-only clients must not accept audio
+    auto replay=[&](int depth) {
+        photon::crawstill::VideoInput video;
+        int count=0;
+        photon::crawstill::read(path,[&](const auto&){video.bitDepth=depth;},[&](const auto&,auto f){
+            if (f.pixels!=pixels || video.shadingId!=7 || video.gains!=std::vector<float>(gains,gains+4))
+                throw std::runtime_error("Incorrect video frame or shading");
+            ++count;
+        },{},UINT64_MAX,&video);
+        if (count!=2) throw std::runtime_error("Incorrect video frame count");
+    };
+    replay(10);
+    auto reject=[&](int depth) {
+        try { replay(depth); } catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("Accepted malformed video");
+    };
+    reject(16);
+    std::ifstream in(path,std::ios::binary);
+    const Bytes original((std::istreambuf_iterator<char>(in)), {});
+    in.close();
+    const size_t audio=le32(original,le32(original,original.size()-16)+28);
+    for (size_t offset:{16,24,25,26,32,36}) {
+        auto bytes=original;
+        bytes.at(audio+offset)^=1;
+        if (offset!=36) repairCrc(bytes,audio); // timestamp, format, channels, reserved, count or bad PCM CRC
+        std::ofstream(path,std::ios::binary|std::ios::trunc).write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        reject(10);
+    }
+}
+
 void previewColorTest() {
     craw::FrameDesc d;
     d.width=64; d.height=32; d.bitDepth=12;
@@ -212,7 +274,7 @@ void parallelCorruptionTest(const char* path) {
 int main(int argc,char** argv) {
     if(argc!=2) return 2;
     std::mt19937 rng(17);
-    for(int codec : {1,3}) for(int bits : {10,12,16}) for(int phase=0;phase<4;++phase) {
+    for(int codec : {1,3,5}) for(int bits : {10,12,16}) for(int phase=0;phase<4;++phase) {
         craw::FrameDesc d; d.width=102; d.height=74; d.tile=32; d.bitDepth=bits; d.cfa=craw::Cfa(phase);
         d.codec=codec; d.frameCrc=false;
         std::vector<std::vector<uint16_t>> raw(2,std::vector<uint16_t>(d.width*d.height));
@@ -243,6 +305,8 @@ int main(int argc,char** argv) {
     expectRejected(argv[1]);
     previewTest(argv[1]);
     mixedIndexTest(argv[1]);
+    defectTest();
+    videoTest(argv[1]);
     parallelCorruptionTest(argv[1]);
     return 0;
 }
