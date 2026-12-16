@@ -13,7 +13,7 @@ inline craw::FrameDesc prepareRaw(const uint8_t* raw, size_t size, int width, in
             || (width & 1) || (raw10 && width % 4) || top < 0 || (top & 1)
             || rows <= 0 || top > height - rows || (rows & 1)
             || (bin && (width % 4 || rows % 4)) || cfa < 0 || cfa > 3
-            || (codec != 1 && codec != 3))
+            || (codec != 1 && codec != 3 && codec != 5))
         throw std::invalid_argument("Invalid CRAW input geometry or codec");
     size_t rowBytes = raw10 ? size_t(width) / 4 * 5 : size_t(width) * 2;
     if (stride < 0 || size_t(stride) < rowBytes

@@ -10,7 +10,7 @@ public final class DeviceSmoke {
         ByteBuffer raw = ByteBuffer.allocateDirect(16 * 12 * 2).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < 16 * 12; i++) raw.putShort((short) (32768 + i));
         ByteBuffer encoded = ByteBuffer.allocateDirect(8192);
-        for (int codec : new int[]{1, 3}) {
+        for (int codec : new int[]{1, 3, 5}) {
             int size = CrawWriter.encode(raw, 16, 12, 32, false, 0, 12, false, 2, codec, encoded);
             if (encoded.get(0) != codec || encoded.get(1) != 16 || encoded.get(2) != 2) throw new AssertionError();
             try (CrawWriter writer = CrawWriter.open(args[0] + "/jni-" + codec + ".craw", "{}", 2, 48000)) {
@@ -58,6 +58,6 @@ public final class DeviceSmoke {
         float[] mapped = (float[]) resample.invoke(maps, source, 3, 3);
         for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) for (int c = 0; c < 4; c++)
             if (mapped[(y * 3 + x) * 4 + c] != 1.5f + y * .5f + c) throw new AssertionError("shading crop");
-        System.out.println("CRAW Android JNI: Fast/Live, PCM, IMU, shading, bounds, close and fd ownership passed");
+        System.out.println("CRAW Android JNI: Balanced/Live/Dense, PCM, IMU, shading, bounds, close and fd ownership passed");
     }
 }

@@ -10,7 +10,7 @@ import craw
 import numpy as np
 
 files = sorted(Path(sys.argv[2]).glob('*.craw'))
-assert len(files) == 32
+assert len(files) == 48
 for path in files:
     codec, cfa, raw10, binning = map(int, path.stem.split('_'))
     expected = np.fromfile(path.with_suffix('.raw'), dtype='<u2').reshape((6, 10) if binning else (12, 20))
@@ -38,4 +38,4 @@ for path in files:
     data = path.read_bytes()
     assert data[-8:] == b'CRAWEND\0'
     assert struct.unpack_from('<Q', data, len(data) - 16)[0] == chunks[-1][1]
-print('32 containers decoded losslessly; CRCs, audio, independent IMU timestamps, shading and trailer verified')
+print(f'{len(files)} containers decoded losslessly; CRCs, audio, independent IMU timestamps, shading and trailer verified')

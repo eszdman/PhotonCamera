@@ -219,9 +219,9 @@
     <string name="rawvideo_container">Raw video container</string>
     <string name="rawvideo_container_dng" translatable="false">DNG (folder)</string>
     <string name="rawvideo_container_zip" translatable="false">ZIP</string>
-    <string name="rawvideo_container_craw_fast" translatable="false">.craw (fast)</string>
-    <string name="rawvideo_container_craw_live" translatable="false">.craw (live)</string>
-    <string name="pref_rawvideo_container_default" translatable="false">craw_fast</string>
+    <string name="rawvideo_container_craw_live" translatable="false">.craw (Live)</string>
+    <string name="rawvideo_container_craw_dense" translatable="false">.craw (Dense)</string>
+    <string name="pref_rawvideo_container_default" translatable="false">craw_live</string>
     <string name="rawvideo_crop_169">Crop to 16:9</string>
     <string name="photo_settings">Photo Settings</string>
     <string name="video_resolution">Video Resolution</string>

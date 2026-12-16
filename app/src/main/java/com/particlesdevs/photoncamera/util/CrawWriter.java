@@ -8,7 +8,9 @@ import java.nio.ByteBuffer;
 /** CinematicRAWStudio container. All instance operations belong to the ordered writer thread. */
 public final class CrawWriter implements RawContainerWriter {
     static { System.loadLibrary("craw"); }
-    public static final int STILL_CODEC = 3; // CRAW Live, lossless
+    public static final int CODEC_LIVE = 3;
+    public static final int CODEC_DENSE = 5;
+    public static final int STILL_CODEC = CODEC_LIVE;
     private long handle;
     private final int channels, sampleRate;
 

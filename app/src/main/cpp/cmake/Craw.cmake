@@ -8,14 +8,14 @@ endif()
 set(CRAW_BUILD_TOOLS OFF CACHE BOOL "Build CRAW upstream tools" FORCE)
 set(CRAW_BUILD_TESTS OFF CACHE BOOL "Build CRAW upstream conformance tests" FORCE)
 FetchContent_Declare(craw_encoder
-    URL https://codeload.github.com/matthew777777/CinematicRAWStudio-Encoder/tar.gz/6eebac686eef53f002a9f415b5e44d4579b5f157
-    URL_HASH SHA256=bcffbfb3b66b9accb37840f00dd4668f4e2b28dcc2840ec2e7e0662ec9984647)
+    URL https://codeload.github.com/matthew777777/CinematicRAWStudio-Encoder/tar.gz/cfed0e5b62f1ef88950ad8aa5de366503b25fbed
+    URL_HASH SHA256=df7f376b006eeaa34c8a73e5f589cf8a6647c42eb981e06007798fbb6c195a7c)
 FetchContent_MakeAvailable(craw_encoder)
 
 # Link the official decoder for frame payloads, without its desktop tools.
 FetchContent_Declare(craw_decoder
-    URL https://codeload.github.com/matthew777777/CinematicRAWStudio-Decoder/tar.gz/552a6910d7fd4d4fac8580b5ebc0e2a6811bbd0a
-    URL_HASH SHA256=7e40d1684af336542dce81a0b5f6de4ae433883955e2d4c4a1de7e8119f0d2a6)
+    URL https://codeload.github.com/matthew777777/CinematicRAWStudio-Decoder/tar.gz/da9631c064b172ef1952e746fd721ed48ad3ebf8
+    URL_HASH SHA256=81baac4d5b4d2da7098d609488047a05842912729a3e448c884757d360f5be4f)
 FetchContent_MakeAvailable(craw_decoder)
 
 # Bind the path-only writer to a provider stream in the JNI library and its

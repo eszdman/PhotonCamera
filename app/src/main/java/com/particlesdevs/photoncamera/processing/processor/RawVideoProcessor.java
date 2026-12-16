@@ -96,7 +96,9 @@ public class RawVideoProcessor extends ProcessorBase {
     private volatile boolean crawFailed;
 
     private boolean isCrawMode() { return PreferenceKeys.isCrawContainer(containerMode); }
-    private int crawCodec() { return PreferenceKeys.CONTAINER_CRAW_LIVE.equals(containerMode) ? 3 : 1; }
+    private int crawCodec() {
+        return PreferenceKeys.CONTAINER_CRAW_DENSE.equals(containerMode) ? CrawWriter.CODEC_DENSE : CrawWriter.CODEC_LIVE;
+    }
     // Per-frame capture results keyed by SENSOR_TIMESTAMP, matched at write
     // time to embed exposure/ISO/white balance metadata in each frame.
     private final java.util.TreeMap<Long, CaptureResult> crawResults = new java.util.TreeMap<>();

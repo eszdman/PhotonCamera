@@ -15,7 +15,7 @@ void check(bool result, const char* message) {
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     std::filesystem::create_directories(argv[1]);
-    for (int codec : {1, 3}) for (int cfa = 0; cfa < 4; ++cfa)
+    for (int codec : {1, 3, 5}) for (int cfa = 0; cfa < 4; ++cfa)
         for (bool raw10 : {false, true}) for (bool bin : {false, true}) {
         constexpr int width = 20, height = 16, top = 2, rows = 12;
         int rowBytes = raw10 ? width / 4 * 5 : width * 2, stride = rowBytes + 8;
@@ -116,5 +116,5 @@ int main(int argc, char** argv) {
         close(fd);
         check(rejected, "write failure not reported");
     }
-    std::cout << "32 RAW10/RAW16, CFA, crop/bin, codec and container cases passed\n";
+    std::cout << "48 RAW10/RAW16, CFA, crop/bin, codec and container cases passed\n";
 }

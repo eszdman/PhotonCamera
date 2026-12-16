@@ -755,11 +755,11 @@ public class PreferenceKeys {
     /** Raw video container selector values. */
     public static final String CONTAINER_DNG = "dng";
     public static final String CONTAINER_ZIP = "zip";
-    public static final String CONTAINER_CRAW_FAST = "craw_fast";
     public static final String CONTAINER_CRAW_LIVE = "craw_live";
+    public static final String CONTAINER_CRAW_DENSE = "craw_dense";
 
     public static boolean isCrawContainer(String value) {
-        return CONTAINER_CRAW_FAST.equals(value) || CONTAINER_CRAW_LIVE.equals(value);
+        return CONTAINER_CRAW_LIVE.equals(value) || CONTAINER_CRAW_DENSE.equals(value);
     }
 
     private static String resolveRawVideoContainer(Object value, Object legacyWriteZip) {
@@ -774,12 +774,12 @@ public class PreferenceKeys {
             String legacyValue = legacyWriteZip.toString();
             return "0".equals(legacyValue) || "false".equalsIgnoreCase(legacyValue) ? CONTAINER_DNG : CONTAINER_ZIP;
         }
-        // New installs and the retired MediaCinemaRAW option use CRAW Fast.
-        return CONTAINER_CRAW_FAST;
+        // New installs and retired Fast / MediaCinemaRAW selections use Live.
+        return CONTAINER_CRAW_LIVE;
     }
 
     public static String getRawVideoContainer() {
-        String value = preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, CONTAINER_CRAW_FAST);
+        String value = preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, CONTAINER_CRAW_LIVE);
         return resolveRawVideoContainer(value, null);
     }
 
