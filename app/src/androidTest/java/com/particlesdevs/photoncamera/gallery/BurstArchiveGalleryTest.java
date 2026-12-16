@@ -1,8 +1,11 @@
 package com.particlesdevs.photoncamera.gallery;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -10,6 +13,7 @@ import android.widget.TextView;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.lifecycle.Lifecycle;
 import androidx.viewpager2.widget.ViewPager2;
@@ -29,6 +33,7 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.UUID;
@@ -38,6 +43,29 @@ import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
 public class BurstArchiveGalleryTest {
+    @Test
+    @SdkSuppress(maxSdkVersion = Build.VERSION_CODES.Q)
+    public void savesBurstCrawWithLegacyStorageAndNoFolderGrant() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Legacy storage permission required", context.checkSelfPermission(
+                Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED);
+        assumeTrue("No DCIM grant expected", !SimpleStorageHelper.hasStorageAccess(context));
+
+        String stem = "CRAW_TEST_" + UUID.randomUUID();
+        ByteBuffer raw = ByteBuffer.allocateDirect(32 * 16 * 2);
+        DocumentFile archive = BurstArchiveStore.saveCraw(context, stem, "{}", writer ->
+                writer.writeRaw16Frame(raw, 32, 16, 0, 0, "{}"));
+        try {
+            assertEquals(stem + "_burst.craw", archive.getName());
+            assertTrue(archive.length() > 0);
+            DocumentFile folder = BurstArchiveStore.getRawFolder(context, false);
+            assertNotNull(folder);
+            assertNotNull(folder.findFile(archive.getName()));
+        } finally {
+            assertTrue(archive.delete());
+        }
+    }
+
     @Test
     public void savesInRawDiscoversAndSharesArchiveWithoutPreview() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();

@@ -30,7 +30,8 @@ public final class BurstArchiveStore {
             DocumentFile raw = photon.findFile("Raw");
             return raw != null || !create ? raw : photon.createDirectory("Raw");
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        // CameraActivity requests legacy storage through Android 10 and a DCIM grant from 11.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             if (create) FileManager.sPHOTON_RAW_DIR.mkdirs();
             return DocumentFile.fromFile(FileManager.sPHOTON_RAW_DIR);
         }
