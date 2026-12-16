@@ -14,6 +14,7 @@ struct Result {
     bool usable;
     float confidence = 0;
     bool eligibleForMemory = false;
+    bool lowCoverage = false;
 };
 
 struct SmoothBin {
@@ -77,7 +78,7 @@ inline float refineReadOffset(const std::array<float, 57>& input, float shot, fl
 
 template <class Luma>
 Result estimateView(int width, int height, const Luma& readLuma, int phaseY, int phaseX,
-                    std::array<float, 3>& evidence) {
+                    std::array<float, 3>& evidence, bool allowLowCoverage) {
     if (width < 8 || height < 8)
         throw std::invalid_argument("Invalid guide geometry");
     constexpr std::array<float, 8> smoothEdges{0, .004f, .012f, .032f, .08f, .2f, .5f, .9f};
@@ -151,12 +152,17 @@ Result estimateView(int width, int height, const Luma& readLuma, int phaseY, int
     }
     const bool broadCoverage = *std::max_element(counts.begin(), counts.begin() + 3) >= 4 &&
                                *std::max_element(counts.begin() + 3, counts.end()) >= 4;
-    if (!broadCoverage && !shadowCoverage(input))
+    const bool lowCoverage = !broadCoverage && !shadowCoverage(input);
+    // A dark image can still carry measured tile variances. An entirely empty
+    // feature vector (e.g. a zero-filled buffer) has nothing to estimate from.
+    if (lowCoverage && (!allowLowCoverage || input == std::array<float, 57>{}))
         return {networkConfig().darkPair[0], networkConfig().darkPair[1], false};
     // Feature 56 was held at zero during image-only training.
     const auto out = predictLogPair(input);
     const float shot = std::exp(out[0]);
     const float offset = refineReadOffset(input, shot, std::exp(out[1]));
+    if (lowCoverage)
+        return {shot, offset, true, 0, false, true};
     float read = 0, lit = 0, mismatch = 0, total = 0;
     for (int i = 28; i < 56; i += 4) {
         const float n = std::round(std::expm1(input[i]));
@@ -174,18 +180,25 @@ Result estimateView(int width, int height, const Luma& readLuma, int phaseY, int
     return {shot, offset, true};
 }
 
-template <class Luma> Result estimate(int width, int height, const Luma& readLuma) {
+template <class Luma> Result estimate(int width, int height, const Luma& readLuma, bool allowLowCoverage = false) {
     std::array<float, 3> gridEvidence{};
     constexpr int phases[][2] = {{0, 0}, {-2, -2}, {-2, 2}, {2, 0}};
     std::array<float, 7> evidence{};
     std::array<float, 4> shots{}, offsets{};
     Result last{};
-    int n = 0;
-    float meanShot = 0, meanOffset = 0;
+    int n = 0, weak = 0;
+    float meanShot = 0, meanOffset = 0, weakShot = 0, weakOffset = 0;
     for (auto& phase : phases) {
-        last = estimateView(width, height, readLuma, phase[0], phase[1], gridEvidence);
+        last = estimateView(width, height, readLuma, phase[0], phase[1], gridEvidence, allowLowCoverage && !n);
         if (!last.usable)
             continue;
+        // Never dilute a covered grid or use the quality head outside its training domain.
+        if (last.lowCoverage) {
+            weakShot += std::log(last.shot);
+            weakOffset += std::log(last.offset);
+            ++weak;
+            continue;
+        }
         shots[n] = std::log(last.shot);
         offsets[n] = std::log(last.offset);
         meanShot += shots[n];
@@ -194,6 +207,8 @@ template <class Luma> Result estimate(int width, int height, const Luma& readLum
             evidence[i + 1] += gridEvidence[i];
         ++n;
     }
+    if (!n && weak)
+        return {std::exp(weakShot / weak), std::exp(weakOffset / weak), true, 0, false, true};
     if (!n)
         return last;
     meanShot /= n;
@@ -220,11 +235,12 @@ template <class Luma> Result estimate(int width, int height, const Luma& readLum
 // KernelNet may pad each row to four floats and scale RAW by reference
 // exposure. Undo that scale on the sampled square-root values to recover the
 // training domain.
-inline Result predictGuide(const float* guide, int width, int height, int stride, float layerMultiplier) {
+inline Result predictGuide(const float* guide, int width, int height, int stride, float layerMultiplier,
+                           bool allowLowCoverage = false) {
     if (!guide || width < 8 || height < 8 || stride < width || !std::isfinite(layerMultiplier) ||
         layerMultiplier <= 0)
         return {networkConfig().darkPair[0], networkConfig().darkPair[1], false};
     const float scale = std::sqrt(layerMultiplier);
-    return estimate(width, height, [&](int x, int y) { return guide[size_t(y) * stride + x] * scale; });
+    return estimate(width, height, [&](int x, int y) { return guide[size_t(y) * stride + x] * scale; }, allowLowCoverage);
 }
 } // namespace noise

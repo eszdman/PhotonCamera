@@ -908,7 +908,38 @@ void testNoiseCalibration() {
     graph.runAll(state);
     require(result.measuredNoise && result.noiseConfidence > 0 && committed == (result.noiseConfidence >= .8f),
             "Smooth shadow levels did not produce a scored image estimate");
+    const auto covered = *result.measuredNoise;
+    opts.calibration.allowLowCoverage = true;
+    graph.runAll(state);
+    require(result.measuredNoise && result.measuredNoise->s == covered.s && result.measuredNoise->o == covered.o,
+            "Replay changed an already covered guide estimate");
+
+    // A narrow-range prediction is usable on a live ISO miss or replay,
+    // but must never be committed to the live noise map.
+    for (auto& v : guide)
+        v = std::sqrt(std::max(0.f, .0003f + normal(rng) * .0002f));
+    committed = false;
+    opts.calibration.allowLowCoverage = false;
+    graph.runAll(state);
+    require(!result.measuredNoise && result.appliedNoise.s == opts.sensorNoise.s && !committed,
+            "Strict estimation bypassed the coverage check");
     opts.calibration.prior = NoiseModel{.00023, .000008};
+    graph.runAll(state);
+    require(!committed && !result.measuredNoise && result.appliedNoise.s == .00023 && result.appliedNoise.o == .000008,
+            "Low coverage displaced a stored ISO estimate");
+    opts.calibration.prior.reset();
+    opts.calibration.allowLowCoverage = true;
+    graph.runAll(state);
+    require(!committed && result.noiseConfidence == 0 && result.measuredNoise &&
+            result.appliedNoise.s == result.measuredNoise->s && result.appliedNoise.o == result.measuredNoise->o &&
+            result.appliedNoise.s > 0 && result.appliedNoise.o > 0 && result.appliedNoise.s != opts.sensorNoise.s,
+            "Missing ISO estimate did not use a render-only prediction");
+    opts.calibration.prior = NoiseModel{.00023, .000008};
+    opts.tunables.enableNoiseStore = false;
+    graph.runAll(state);
+    require(!committed && result.measuredNoise && result.appliedNoise.s == .00023 && result.appliedNoise.o == .000008,
+            "Device storage preference disabled an embedded prior");
+    opts.tunables.enableNoiseStore = true;
     std::fill(guide.begin(), guide.end(), 0.f);
     committed = false;
     graph.runAll(state);

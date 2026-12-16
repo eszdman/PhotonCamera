@@ -41,6 +41,7 @@ struct NoiseCalibration {
     // The caller owns storage and binds the camera/ISO key for this burst.
     std::optional<NoiseModel> prior;
     std::function<std::optional<NoiseModel>(NoiseModel, float confidence)> commit;
+    bool allowLowCoverage = false; // Render-only inference when all grids lack brightness range.
 };
 using MotionProvider = std::function<Warp(std::size_t, const BurstFrame&, const BurstFrame&)>;
 struct HotPixelStats {

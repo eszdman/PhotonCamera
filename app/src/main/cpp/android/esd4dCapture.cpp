@@ -229,6 +229,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
         };
         if (opt.tunables.enableAdaptiveNoise && opt.tunables.enableNoiseStore) {
             opt.calibration.prior = estimate(false, {}, 0);
+            // Empty history or no sample within one stop: use a narrow-range
+            // guide for this shot only. It is never eligible for commit.
+            opt.calibration.allowLowCoverage = !opt.calibration.prior;
             opt.calibration.commit = [&](NoiseModel n, float confidence) { return estimate(true, n, confidence); };
         }
         timing.mark("noiseHistory");

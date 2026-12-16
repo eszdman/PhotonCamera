@@ -39,19 +39,17 @@ void EstimateNoise::run(BurstState& state) {
     const int pitch = kernelLumaWidth(geometry);
     if (guide.size() != size_t(pitch) * height)
         throw std::invalid_argument("Invalid noise guide size");
-    const auto result = noise::predictGuide(guide.data(), width, height, pitch, state.frames.front().layerMultiplier);
+    const auto result = noise::predictGuide(guide.data(), width, height, pitch, state.frames.front().layerMultiplier,
+                                            opt.calibration.allowLowCoverage);
     const NoiseModel predicted{result.shot, result.offset};
-    auto applied = result.usable || opt.sensorNoise.s <= 0 ? predicted : opt.sensorNoise;
-    if (opt.tunables.enableNoiseStore) {
-        auto stored = opt.calibration.prior;
-        if (result.eligibleForMemory && opt.calibration.commit) {
-            if (auto updated = opt.calibration.commit(predicted, result.confidence))
-                stored = updated;
-        }
-        if (stored)
-            applied = *stored;
+    // Live capture gates its lookup on enableNoiseStore. A read-only prior
+    // embedded in a CRAW is independent of that device storage preference.
+    auto prior = opt.calibration.prior;
+    if (opt.tunables.enableNoiseStore && result.eligibleForMemory && opt.calibration.commit) {
+        if (auto updated = opt.calibration.commit(predicted, result.confidence))
+            prior = updated;
     }
-    state.result.appliedNoise = applied;
+    state.result.appliedNoise = prior.value_or(result.usable || opt.sensorNoise.s <= 0 ? predicted : opt.sensorNoise);
     state.result.measuredNoise = result.usable ? std::optional<NoiseModel>(predicted) : std::nullopt;
     state.result.noiseConfidence = result.confidence;
 }
