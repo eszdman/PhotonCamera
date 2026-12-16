@@ -18,6 +18,7 @@ import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.base.BaseActivity;
 import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
 import com.particlesdevs.photoncamera.gallery.files.ImageFile;
+import com.particlesdevs.photoncamera.gallery.files.RawInputType;
 import com.particlesdevs.photoncamera.gallery.helper.Constants;
 import com.particlesdevs.photoncamera.gallery.helper.GalleryRawReprocessor;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
@@ -84,7 +85,10 @@ public class GalleryActivity extends BaseActivity {
             });
         }
         rawReprocessor.getState().observe(this, this::onRawQueueState);
-        if (openExternalImage) handleExternalViewIntent(intent.getData());
+        if (openExternalImage) {
+            handleExternalViewIntent(intent.getData());
+            if (isFinishing()) return;
+        }
         if (galleryHost != null && galleryHost.getNavController().getCurrentDestination() == null) {
             galleryHost.getNavController().setGraph(R.navigation.gallery_nav_graph);
         }
@@ -110,11 +114,21 @@ public class GalleryActivity extends BaseActivity {
      */
     private void handleExternalViewIntent(Uri uri) {
         try {
-            // Load all media from the gallery first
-            viewModel.fetchAllMedia();
-            
-            // Create an ImageFile from the external URI
             ImageFile externalImageFile = createImageFileFromUri(uri);
+            // Some providers label CRAW as image/* or video/*. Never substitute a
+            // same-named library item for the file the user is trying to import.
+            if (Intent.ACTION_VIEW.equals(getIntent().getAction())
+                    && (RawInputType.of(externalImageFile.getDisplayName()) == RawInputType.CRAW
+                    || RawInputType.of(uri.getLastPathSegment()) == RawInputType.CRAW
+                    || "image/x-craw".equals(getIntent().getType()) || "video/x-craw".equals(getIntent().getType()))) {
+                Intent preview = new Intent(this, CrawImportActivity.class).setAction(Intent.ACTION_VIEW)
+                        .setDataAndType(uri, "application/x-craw");
+                if ("content".equals(uri.getScheme())) preview.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(preview);
+                finish();
+                return;
+            }
+            viewModel.fetchAllMedia();
             
             // Get all images from the gallery
             GalleryItem allImagesFolder = viewModel.getAllSelectedImageFolder().getValue();

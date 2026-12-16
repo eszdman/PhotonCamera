@@ -10,6 +10,9 @@ import android.provider.DocumentsContract;
 
 import androidx.documentfile.provider.DocumentFile;
 
+import com.anggrayudi.storage.file.DocumentFileCompat;
+import com.anggrayudi.storage.file.StorageId;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -26,6 +29,12 @@ public final class BurstArchiveStore {
 
     public static DocumentFile getRawFolder(Context context, boolean create) {
         DocumentFile photon = SimpleStorageHelper.getPhotonCameraFolder(context);
+        if (photon == null && create && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Import can be the first launch, before the camera creates its folders.
+            String path = DocumentFileCompat.buildAbsolutePath(context, StorageId.PRIMARY,
+                    SimpleStorageHelper.PHOTON_CAMERA_RELATIVE_PATH);
+            photon = DocumentFileCompat.mkdirs(context, path, true, false);
+        }
         if (photon != null) {
             DocumentFile raw = photon.findFile("Raw");
             return raw != null || !create ? raw : photon.createDirectory("Raw");
@@ -40,7 +49,7 @@ public final class BurstArchiveStore {
 
     public static DocumentFile save(Context context, String stem, int frameCount,
                                      BurstArchive.FrameWriter writer) throws IOException {
-        return publish(context, stem, ".zip", uri -> {
+        return publish(context, stem + "_burst", ".zip", uri -> {
             OutputStream output = context.getContentResolver().openOutputStream(uri, "w");
             if (output == null) throw new IOException("Cannot open burst ZIP");
             BurstArchive.write(output, stem, frameCount, writer);
@@ -51,13 +60,25 @@ public final class BurstArchiveStore {
 
     public static DocumentFile saveCraw(Context context, String stem, String metadata,
                                         CrawFrames frames) throws IOException {
-        return publish(context, stem, ".craw", uri -> {
+        return publish(context, stem + "_burst", ".craw", uri -> {
             try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "w")) {
                 if (fd == null) throw new IOException("Cannot open burst CRAW");
                 try (CrawWriter writer = CrawWriter.open(fd, metadata, 0, 0)) {
                     frames.write(writer);
                     if (writer.frameCount() == 0) throw new IOException("Burst has no RAW frames");
                 }
+            }
+        });
+    }
+
+    /** Preserve the original container (including video, audio, and calibration chunks). */
+    public static DocumentFile importCraw(Context context, Uri source, String displayName) throws IOException {
+        return publish(context, CrawImport.stem(displayName), ".craw", uri -> {
+            var resolver = context.getContentResolver();
+            try (var input = resolver.openInputStream(source);
+                 var output = resolver.openOutputStream(uri, "w")) {
+                if (input == null || output == null) throw new IOException("Cannot open CRAW stream");
+                CrawImport.copy(input, output);
             }
         });
     }
@@ -126,7 +147,7 @@ public final class BurstArchiveStore {
             long created = SystemClock.elapsedRealtime();
             writer.write(temporary.getUri());
             long written = SystemClock.elapsedRealtime();
-            renameArchive(context, folder.getUri(), temporary, stem + "_burst", extension);
+            renameArchive(context, folder.getUri(), temporary, stem, extension);
             published = true;
             Log.d("BurstArchiveStore", extension + " ms: create=" + (created - start)
                     + " write=" + (written - created) + " publish=" + (SystemClock.elapsedRealtime() - written));

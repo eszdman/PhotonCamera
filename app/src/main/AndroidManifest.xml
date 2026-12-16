@@ -151,6 +151,55 @@
             </intent-filter>
         </activity>
 
+        <!-- File providers (including Telegram) often send a numeric content URI
+             and application/octet-stream. Check the CRAW header before offering a copy. -->
+        <activity
+            android:name=".gallery.ui.CrawImportActivity"
+            android:label="@string/gallery_open_craw"
+            android:icon="@mipmap/ic_gallery_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/craw" />
+                <data android:mimeType="application/x-craw" />
+            </intent-filter>
+            <!-- Untyped VIEW. Older Android versions only support simple globs. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:host="*" />
+                <data android:scheme="file" android:host="*" />
+                <data android:pathSuffix=".craw" />
+                <data android:pathSuffix=".CRAW" />
+                <data android:pathPattern=".*\\.craw" />
+                <data android:pathPattern=".*\\.CRAW" />
+                <data android:pathPattern=".*\\..*\\.craw" />
+                <data android:pathPattern=".*\\..*\\.CRAW" />
+            </intent-filter>
+        </activity>
+        <activity-alias
+            android:name=".gallery.ui.ShareCraw"
+            android:targetActivity=".gallery.ui.CrawImportActivity"
+            android:label="@string/gallery_import_craw"
+            android:icon="@mipmap/ic_gallery_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/craw" />
+                <data android:mimeType="application/x-craw" />
+                <data android:mimeType="image/x-craw" />
+                <data android:mimeType="video/x-craw" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Activity alias for launcher icon - can be enabled/disabled programmatically -->
         <activity-alias
                 android:name="${applicationId}.gallery.ui.GalleryActivityLauncher"

@@ -5,6 +5,14 @@
     <string name="backup_file_name" translatable="false">PCAM_BKP_%1$s</string>
     <string name="app_name" translatable="false">PhotonCamera</string>
     <string name="gallery_name" translatable="false">PGallery</string>
+    <string name="gallery_open_craw">Open in PGallery</string>
+    <string name="gallery_import_craw">Import to PGallery</string>
+    <string name="craw_preview_missing">No embedded preview available</string>
+    <string name="craw_open_failed">Cannot open this file. Choose a readable CRAW file.</string>
+    <string name="craw_importing">Importing…</string>
+    <string name="craw_import_failed">Import failed. Check the file and available storage, then try again.</string>
+    <string name="craw_import_saved">Saved a copy to DCIM/PhotonCamera/Raw</string>
+    <string name="craw_import_access">Allow access to DCIM to import this file.</string>
     <string name="device_support" translatable="false">PhotonCamera Pro</string>
     <string name="request_permission">This app needs camera permission.</string>
     <string name="camera_error">This device doesn\'t support Camera2 API.</string>
