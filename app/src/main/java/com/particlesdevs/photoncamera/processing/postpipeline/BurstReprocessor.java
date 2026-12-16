@@ -72,7 +72,7 @@ public final class BurstReprocessor {
     private BurstReprocessor(File input, File cacheDir, boolean craw, String displayName, File mergedDng,
                              ProcessingDescription descriptionSettings) {
         this.input = input; this.cacheDir = cacheDir; this.craw = craw;
-        this.dateFromName = ImagePath.captureDateTime(ImagePath.burstCaptureStem(displayName));
+        this.dateFromName = ImagePath.archiveCaptureDateTime(displayName);
         this.mergedPath = mergedDng == null ? null : path(mergedDng);
         this.descriptionSettings = descriptionSettings;
         this.strength = descriptionSettings.mergeStrength;
@@ -177,10 +177,11 @@ public final class BurstReprocessor {
     }
     private JSONObject sensor;
     private int cfa, rotation;
-    private boolean rawLens;
+    private boolean isVideo, rawLens, binned;
+    private int stillFrames;
     private double minExposure = Double.POSITIVE_INFINITY;
 
-    // RawLens has no stored merge order: select its reference by exposure.
+    // 0: stored merge order; -1: select a still reference by exposure; positive: video depth.
     private int readMeta(long handle, byte[] bytes) throws IOException {
         try {
             JSONObject root = json(bytes);
@@ -196,8 +197,10 @@ public final class BurstReprocessor {
                         root.optString("UniqueCameraModel", null)), dateFromName, 0, 0);
                 return -1;
             }
-            JSONObject s = root.getJSONObject("sensor");
-            if (root.getInt("photon_burst_version") != 1) throw new IOException("Not a supported still CRAW");
+            JSONObject s = root.getJSONObject("sensor"), video = root.getJSONObject("video");
+            if (still ? root.getInt("photon_burst_version") != 1
+                    : !CrawMetadata.isVideo(root.optString("generator"), video.optInt("fps_num"), video.optInt("codec")))
+                throw new IOException("Not a supported PhotonCamera CRAW");
             JSONObject camera = root.optJSONObject("camera"), lens = root.optJSONObject("lens");
             if (camera != null && !camera.isNull("camera_id")) cameraId = camera.optString("camera_id", null);
             String date = root.optString("capture_datetime", "");
@@ -205,72 +208,95 @@ public final class BurstReprocessor {
                     camera == null ? null : camera.optString("model", null),
                     date.isEmpty() ? dateFromName : date,
                     lensValue(lens, "aperture", "apertures"), lensValue(lens, "focal_length", "focal_lengths"));
-            int cfa = Arrays.asList("RGGB", "GRBG", "GBRG", "BGGR").indexOf(s.getString("cfa"));
-            int mw = 1, mh = 1;
-            float[] gain = {1,1,1,1};
-            hasGainMap = s.has("gain_map");
-            if (hasGainMap) {
-                mw = s.getInt("gain_map_width"); mh = s.getInt("gain_map_height");
-                if (mw < 1 || mh < 1 || (long) mw*mh > 65536) throw new IOException("Invalid CRAW gain map");
-                gain = array(s, "gain_map", 4*mw*mh);
-            }
-            // Older bursts put the flat RGB model in the Camera2 per-site field.
-            float[] noise = new float[6];
-            if (s.has("photon_noise_profile")) noise = array(s, "photon_noise_profile", 6);
-            else if (s.has("noise_profile") && s.getJSONArray("noise_profile").optJSONArray(0) == null)
-                noise = array(s, "noise_profile", 6);
-            calibrate(handle, s.getInt("width"), s.getInt("height"), cfa, s.getInt("white_level"),
-                    array(s,"black_level",4), root.getJSONObject("video").getInt("rotation"),
-                    array(s,"white_point",3), array(s,"sensor_to_intermediate",9), array(s,"intermediate_to_srgb",9),
-                    noise, mw, mh, gain);
-            return 0;
+            sensor = s;
+            JSONObject geometry = root.optJSONObject("capture_geometry");
+            binned = geometry != null && geometry.optInt("binning", 1) == 2;
+            cfa = Arrays.asList("RGGB", "GRBG", "GBRG", "BGGR").indexOf(s.getString("cfa"));
+            rotation = video.getInt("rotation");
+            CrawHotPixels.read(handle, s, true);
+            isVideo = !still;
+            if (still) return 0;
+            int depth = s.getInt("bit_depth");
+            if (depth != 10 && depth != 16) throw new IOException("Invalid CRAW video depth");
+            return depth;
         } catch (JSONException e) { throw new IOException("Invalid CRAW calibration: " + e.getMessage(), e); }
     }
 
-    private void calibrateRawLens(long handle, JSONObject frame) throws IOException, JSONException {
+    // Called only after native has restored still merge order or selected the video anchor.
+    private float[] archivedNoise(int referenceIso) {
+        return CrawNoise.table(sensor, referenceIso, cfa);
+    }
+
+    private void calibrateStill(long handle, JSONObject frame) throws IOException, JSONException {
         JSONObject s = sensor;
-        JSONObject reference = RawLensBurst.reference(frame);
+        JSONObject reference = rawLens ? RawLensBurst.reference(frame) : frame;
         CrawColor color = CrawColor.read(s, reference);
         int mw = 1, mh = 1;
         float[] gain = {1,1,1,1};
-        hasGainMap = !frame.isNull("lensShadingMap");
-        if (hasGainMap) {
+        hasGainMap = rawLens ? !frame.isNull("lensShadingMap") : s.has("gain_map");
+        if (hasGainMap && rawLens) {
             mw = frame.getInt("lensShadingMapWidth"); mh = frame.getInt("lensShadingMapHeight");
             gain = RawLensBurst.gains(frame, mw, mh);
+        } else if (hasGainMap) {
+            mw = s.getInt("gain_map_width"); mh = s.getInt("gain_map_height");
+            if (mw < 1 || mh < 1 || (long) mw*mh > 65536) throw new IOException("Invalid CRAW gain map");
+            gain = array(s, "gain_map", 4*mw*mh);
         }
-        float[] noise = CrawNoise.camera2(s, reference, cfa, false);
+        float[] noise = CrawNoise.still(s, reference, cfa, binned);
         calibrate(handle, s.getInt("width"), s.getInt("height"), cfa, s.getInt("white_level"),
                 array(s,"black_level",4), rotation,
                 color.neutral(), color.matrix(), color.display(),
-                noise, mw, mh, gain);
+                noise, mw, mh, gain, 0);
+    }
+
+    // The native reader checks geometry as each frame arrives. Do not require the
+    // first frame to have WB or a CCM when the actual reference comes later.
+    private void setStillGeometry(long handle) throws IOException, JSONException {
+        float[] identity = {1,0,0, 0,1,0, 0,0,1};
+        calibrate(handle, sensor.getInt("width"), sensor.getInt("height"), cfa, sensor.getInt("white_level"),
+                array(sensor, "black_level", 4), rotation, new float[]{1,1,1}, identity, identity,
+                new float[6], 1, 1, new float[]{1,1,1,1}, 0);
     }
 
     private double[] readFrameMeta(long handle, byte[] bytes) throws IOException {
         try {
             JSONObject frame = json(bytes);
             // A late result has no trustworthy exposure. Don't borrow another frame's ISO.
-            if (rawLens && !frame.optBoolean("metadataMatched", true)) return null;
+            if ((isVideo || rawLens) && !frame.optBoolean(rawLens ? "metadataMatched" : "metadata_matched", true))
+                return null;
             int iso = frame.getInt("iso");
             long ns = frame.optLong(rawLens ? "exposureTime" : "exposure_ns", 0);
             double layer;
             int index;
-            if (!rawLens) {
+            if (!isVideo && !rawLens) {
                 layer = frame.getDouble("layer_mpy");
                 index = frame.optInt("photon_merge_index", -1);
+                // Legacy frames without explicit indices are already in merge order.
+                if ((index == -1 ? stillFrames : index) == 0) calibrateStill(handle, frame);
+                else if (stillFrames == 0) setStillGeometry(handle);
+                stillFrames++;
             } else {
                 if (iso <= 0 || ns <= 0) throw new IOException("Invalid CRAW exposure");
                 layer = (double) ns * iso;
                 index = layer < minExposure ? 0 : -1;
                 if (index == 0) {
                     // A new lowest exposure replaces the provisional calibration and EXIF anchor.
-                    calibrateRawLens(handle, frame);
+                    if (rawLens) calibrateStill(handle, frame);
+                    else {
+                        CrawVideoCalibration cal = new CrawVideoCalibration(sensor, frame, cfa, binned);
+                        hasGainMap = cal.shadingId != 0;
+                        calibrate(handle, sensor.getInt("width"), sensor.getInt("height"),
+                                cfa, cal.white, cal.black, rotation, cal.neutral, cal.matrix,
+                                cal.display, cal.noise, 1, 1, new float[]{1,1,1,1}, cal.shadingId);
+                    }
                     minExposure = layer;
                 }
             }
+            CrawHotPixels.read(handle, frame, false);
             return new double[]{iso, layer, ns * 1e-9,
                     lensForDng(frame.optString("aperture", null)),
                     lensForDng(frame.optString(rawLens ? "focalLengthMm" : "focal_length", null)), index};
-        } catch (JSONException e) { throw new IOException("Invalid CRAW exposure metadata", e); }
+        } catch (JSONException e) { throw new IOException("Invalid CRAW frame metadata: " + e.getMessage(), e); }
     }
     private static double lensValue(JSONObject lens, String selected, String available) {
         if (lens == null) return 0;
@@ -293,5 +319,6 @@ public final class BurstReprocessor {
     private static native void captureMetadata(long handle, String make, String model, String datetime,
             double aperture, double focalLength) throws IOException;
     private static native void calibrate(long handle, int w, int h, int cfa, int white, float[] black, int rotation,
-            float[] neutral, float[] sensorMatrix, float[] displayMatrix, float[] noise, int mw, int mh, float[] gain) throws IOException;
+            float[] neutral, float[] sensorMatrix, float[] displayMatrix, float[] noise, int mw, int mh, float[] gain,
+            int shadingId) throws IOException;
 }

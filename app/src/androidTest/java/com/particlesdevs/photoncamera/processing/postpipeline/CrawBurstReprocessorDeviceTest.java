@@ -24,6 +24,7 @@ import com.particlesdevs.photoncamera.gallery.viewmodel.ExifDialogViewModel;
 import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.encoder.HeicSupport;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
+import com.particlesdevs.photoncamera.settings.HotPixelStore;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.settings.ReprocessOutput;
 import com.particlesdevs.photoncamera.util.CrawWriter;
@@ -172,15 +173,63 @@ public class CrawBurstReprocessorDeviceTest {
         }
     }
 
+    @Test public void galleryMergesRaw10VideoWithAudioAndChangingExposure() throws Exception {
+        String before = HotPixelStore.savedHotPixelSummary();
+        assertEquals(0, HotPixelStore.snapshot(999999, 512, 384, 512, 384, 0, 0, 0, false).length);
+        for (int codec : new int[]{1, CrawWriter.CODEC_LIVE, CrawWriter.CODEC_DENSE}) {
+            checkGalleryOutputs(false, ReprocessOutput.IMAGE_DNG, codec);
+            assertEquals(before, HotPixelStore.savedHotPixelSummary());
+        }
+    }
+
     private void checkGalleryOutputs(boolean requestHeic, ReprocessOutput output) throws Exception {
+        checkGalleryOutputs(requestHeic, output, 0);
+    }
+
+    private static void writeVideo(ParcelFileDescriptor fd, int width, int height, String cameraId, int codec) throws Exception {
+        String meta = "{\"generator\":\"PhotonCamera / CinematicRAWStudio-Encoder\","
+                + "\"camera\":{\"make\":\"Original make\",\"model\":\"Original camera\",\"camera_id\":\"" + cameraId + "\"},"
+                + "\"video\":{\"fps_num\":30,\"fps_den\":1,\"rotation\":90,\"codec\":" + codec + "},"
+                + "\"sensor\":{\"width\":" + width + ",\"height\":" + height + ",\"cfa\":\"RGGB\",\"bit_depth\":10,"
+                + "\"hot_pixels\":[[0,0],[10,10],[512,384]],\"black_level\":[64,64,64,64],\"white_level\":4095}}";
+        String matched = "{\"metadata_matched\":true,\"exposure_ns\":10000000,\"aperture\":1.9,\"focal_length\":8.7,"
+                + "\"awb_gains\":[2,1,1,1.5],\"ccm\":[[1,1],[0,1],[0,1],[0,1],[1,1],[0,1],[0,1],[0,1],[1,1]],"
+                + "\"lshd_ref\":2,\"iso\":";
+        try (CrawWriter writer = CrawWriter.open(fd, meta, 2, 48000)) {
+            int stride = width / 4 * 5;
+            ByteBuffer raw = ByteBuffer.allocateDirect(stride * height);
+            ByteBuffer encoded = ByteBuffer.allocateDirect(width * height * 3);
+            writer.writeAudio(new short[256], 0);
+            writer.writeImu(1, new long[]{0}, new float[]{1,2,3});
+            writer.writeShading(0, 1, 1, 1, new float[]{1,1,1,1});
+            writer.writeShading(0, 2, 2, 2, new float[]{1.125f,1,1,1,1,1,1,1,1,1,1,1,1.125f,1,1,1});
+            for (int i = 0; i < 3; i++) {
+                raw.clear();
+                for (int j = 0; j < width * height / 4; j++) {
+                    int value = 4 + (20 + j % 32) * (i == 1 ? 2 : 1);
+                    for (int k = 0; k < 4; k++) raw.put((byte) value);
+                    raw.put((byte) 0);
+                }
+                int length = CrawWriter.encode(raw, width, height, stride, true, 0, height, false, 0, codec, encoded);
+                assertEquals(codec, encoded.get(0));
+                writer.writeFrame(encoded, length, i * 33333333L, i == 0 ? "{\"metadata_matched\":false}"
+                        : matched + (i == 1 ? "200,\"hot_pixels\":[[10,10],[12,10]]}" : "100}"));
+            }
+        }
+    }
+
+    private void checkGalleryOutputs(boolean requestHeic, ReprocessOutput output, int videoCodec) throws Exception {
+        boolean video = videoCodec != 0;
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         var preferences = PreferenceManager.getDefaultSharedPreferences(context);
         String outputKey = context.getString(R.string.pref_gallery_reprocess_output);
         String oldOutput = preferences.getString(outputKey, null);
+        String repairKey = "pref_tunable_esd4d_enablehotpixelcorrection";
+        Integer oldRepair = preferences.contains(repairKey) ? preferences.getInt(repairKey, 0) : null;
         PreferenceManager.setDefaultValues(context, R.xml.preferences, false);
         PreferenceKeys.setDefaults(context);
         File dir = Files.createTempDirectory(context.getCacheDir().toPath(), "burst-test-").toFile();
-        String stem = "IMG_20240102_030405_burst";
+        String stem = video ? "VID_20240102_030406_1" : "IMG_20240102_030405_burst";
         File input = new File(dir, stem + ".craw");
         File dng = new File(dir, stem + ".dng"), jpg = new File(dir, stem + ".jpg"), heic = new File(dir, stem + ".heic");
         boolean oldHeic = PreferenceKeys.isHeicSave();
@@ -189,7 +238,7 @@ public class CrawBurstReprocessorDeviceTest {
         String expectedDate = requestHeic ? "2024:01:02 03:04:05" : "2024:01:02 03:04:06";
         String cameraId = "archive-replay-camera";
         // Exercise both CRAW gain-map states even on devices that fall back to JPEG.
-        boolean hasGainMap = requestHeic;
+        boolean hasGainMap = requestHeic || video;
         String gainMap = hasGainMap ? ",\"gain_map_width\":2,\"gain_map_height\":2,"
                 + "\"gain_map\":[1.125,1,1,1,1.125,1,1,1,1.125,1,1,1,1.125,1,1,1]" : "";
         String meta = "{\"photon_burst_version\":1,\"camera\":{\"make\":\"Original make\",\"model\":\"Original camera\","
@@ -201,23 +250,28 @@ public class CrawBurstReprocessorDeviceTest {
                 "\"video\":{\"rotation\":90},\"sensor\":{" +
                 "\"width\":" + width + ",\"height\":" + height + ",\"cfa\":\"RGGB\",\"bit_depth\":16," +
                 "\"black_level\":[64,64,64,64],\"white_level\":4095,\"white_point\":[1,1,1]," +
-                "\"sensor_to_intermediate\":" + identity + ",\"intermediate_to_srgb\":" + identity + gainMap + "}}";
+                (requestHeic ? "\"sensor_to_intermediate\":" + identity + ",\"intermediate_to_srgb\":" + identity
+                        : "\"illuminant1\":17,\"illuminant2\":21,\"color_matrix1\":" + identity + ",\"color_matrix2\":" + identity
+                        + ",\"forward_matrix1\":" + identity + ",\"forward_matrix2\":" + identity) + gainMap + "}}";
         try {
             try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(input,
-                    ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE);
-                 CrawWriter writer = CrawWriter.open(fd, meta, 0, 0)) {
-                ByteBuffer raw = ByteBuffer.allocateDirect(width * height * 2).order(ByteOrder.nativeOrder());
-                for (int i = 0; i < width * height; i++) raw.putShort((short)(512 + (i % width) * 3));
-                raw.rewind();
-                for (int i = 0; i < 2; i++) writer.writeRaw16Frame(raw, width, height, 0,
-                        i * 10000000L, "{\"iso\":100,\"exposure_ns\":10000000,\"layer_mpy\":1" +
-                                (requestHeic ? "}" : ",\"aperture\":1.9,\"focal_length\":8.7}"));
+                    ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE)) {
+                if (video) writeVideo(fd, width, height, cameraId, videoCodec);
+                else try (CrawWriter writer = CrawWriter.open(fd, meta, 0, 0)) {
+                    ByteBuffer raw = ByteBuffer.allocateDirect(width * height * 2).order(ByteOrder.nativeOrder());
+                    for (int i = 0; i < width * height; i++) raw.putShort((short)(512 + (i % width) * 3));
+                    raw.rewind();
+                    for (int i = 0; i < 2; i++) writer.writeRaw16Frame(raw, width, height, 0,
+                            i * 10000000L, "{\"iso\":100,\"exposure_ns\":10000000,\"layer_mpy\":1" +
+                                    (requestHeic ? "}" : ",\"photon_merge_index\":" + (1 - i) + ",\"aperture\":1.9,\"focal_length\":8.7}"));
+                }
             }
             Uri archiveUri = androidx.core.content.FileProvider.getUriForFile(context,
                     context.getPackageName() + ".provider", input);
             ImageFile archiveImage = new ImageFile(-1, archiveUri, input.getName(),
                     input.lastModified(), input.length(), input.getAbsolutePath());
-            assertArchiveDetails(context, archiveImage);
+            if (!video) assertArchiveDetails(context, archiveImage);
+            if (video) preferences.edit().putInt(repairKey, 1).apply();
             PreferenceKeys.setHeicSave(requestHeic);
             // Exercise the initial default before the gallery settings screen has been opened.
             preferences.edit().putString(outputKey, output == ReprocessOutput.IMAGE_DNG ? null : output.value).apply();
@@ -328,6 +382,10 @@ public class CrawBurstReprocessorDeviceTest {
                 assertEquals(bounds.outHeight, rendered.height());
             }
         } finally {
+            if (video) {
+                if (oldRepair == null) preferences.edit().remove(repairKey).apply();
+                else preferences.edit().putInt(repairKey, oldRepair).apply();
+            }
             preferences.edit().putString(outputKey, oldOutput).apply();
             PreferenceKeys.setHeicSave(oldHeic);
             Files.deleteIfExists(dng.toPath());

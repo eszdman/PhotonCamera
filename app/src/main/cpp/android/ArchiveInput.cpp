@@ -10,6 +10,7 @@
 #include "halide/refineNet/refine_net.h"
 #endif
 #include <android/asset_manager_jni.h>
+#include <android/log.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -23,6 +24,8 @@ struct Collector {
     MergedDngProfile profile{};
     BurstOptions options{};
     std::vector<BurstFrame> frames;
+    photon::crawstill::VideoInput video;
+    std::vector<int> takeDefects, frameDefects;
     photon::CaptureTimings crawInput;
     uint64_t crawDecodeTotalNs = 0, crawDecodeMaxNs = 0;
     size_t crawFrames = 0;
@@ -70,6 +73,17 @@ template <size_t N> void unpack(JNIEnv* env,jfloatArray source,std::array<float,
 }
 }
 
+extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_postpipeline_CrawHotPixels_setMap(
+        JNIEnv* env, jclass, jlong h, jintArray xy, jboolean shared) {
+    try {
+        auto& c = collector(h);
+        if (!c.options.tunables.enableHotPixelCorrection) return;
+        auto& sites = shared ? c.takeDefects : c.frameDefects;
+        sites.resize(env->GetArrayLength(xy));
+        env->GetIntArrayRegion(xy, 0, sites.size(), sites.data()); check(env);
+    } catch (const std::exception& e) { report(env, e); }
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_postpipeline_BurstReprocessor_addDng(
         JNIEnv* env,jclass,jlong h,jbyteArray filename) {
     try {
@@ -110,7 +124,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
 
 extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_postpipeline_BurstReprocessor_calibrate(
         JNIEnv* env,jclass,jlong h,jint w,jint height,jint cfa,jint white,jfloatArray black,jint rotation,
-        jfloatArray neutral,jfloatArray camera,jfloatArray display,jfloatArray noise,jint mw,jint mh,jfloatArray gains) {
+        jfloatArray neutral,jfloatArray camera,jfloatArray display,jfloatArray noise,jint mw,jint mh,jfloatArray gains,jint shadingId) {
     try {
         auto& c=collector(h); auto& p=c.post;
         if(w<16 || height<16 || cfa<0 || cfa>3 || white<=0 || white>65535 || rotation<0 || rotation>270 || rotation%90)
@@ -130,8 +144,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         p.display.rotationDegrees=rotation; p.tone.sensorPixels={w,height}; p.bayer.cfaPattern=cfa;
         std::array<float,6> model; unpack(env,noise,model);
         p.linear.noiseS=(model[0]+model[2]+model[4])/3; p.linear.noiseO=(model[1]+model[3]+model[5])/3;
-        size_t count=size_t(mw)*mh*4; if(!count || count>262144 || count!=size_t(env->GetArrayLength(gains))) throw std::runtime_error("Invalid CRAW gain map");
-        std::vector<float> map(count); env->GetFloatArrayRegion(gains,0,count,map.data()); check(env);
+        std::vector<float> map;
+        if (shadingId) {
+            if (!c.video.bitDepth || uint32_t(shadingId)!=c.video.shadingId || c.video.gains.empty())
+                throw std::runtime_error("Missing CRAW video shading map");
+            mw=c.video.columns; mh=c.video.rows; map=c.video.gains;
+        } else {
+            size_t count=size_t(mw)*mh*4;
+            if(!count || count>262144 || count!=size_t(env->GetArrayLength(gains))) throw std::runtime_error("Invalid CRAW gain map");
+            map.resize(count); env->GetFloatArrayRegion(gains,0,count,map.data()); check(env);
+        }
+        const auto count=map.size();
         p.bayer.mapSize={mw,mh}; p.bayer.gainMap.resize(count/2);
         for(size_t i=0;i<count;i+=2) {
             if(!(map[i]>0 && map[i]<=65504 && map[i+1]>0 && map[i+1]<=65504)) throw std::runtime_error("Invalid CRAW gain");
@@ -157,7 +180,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         double defaultAperture=0, defaultFocalLength=0;
         photon::crawstill::read(path(env,filename),[&](const std::string& json){
             auto a=utf8(env,json); const auto mode=env->CallIntMethod(self,meta,h,a); env->DeleteLocalRef(a); check(env);
+            // RawLens stills (-1) need the video exposure selection but not video chunks.
             selectByExposure=mode!=0;
+            if (mode>0) c.video.bitDepth=mode;
             defaultAperture=c.profile.aperture;
             defaultFocalLength=c.profile.focalLength;
         },[&](const std::string& json,photon::crawstill::Frame&& f){
@@ -172,17 +197,19 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             else if (target==0) anchor=c.frames.size();
             if (target == 0) {
                 c.profile.exposure=v[2];
-                // A later anchor must not inherit lens settings from the previous one.
+                // A later video anchor must not inherit lens settings from the previous one.
                 c.profile.aperture=std::isfinite(v[3]) && v[3]>0 ? v[3] : defaultAperture;
                 c.profile.focalLength=std::isfinite(v[4]) && v[4]>0 ? v[4] : defaultFocalLength;
             }
+            photon::crawstill::repairHotPixels(f, c.takeDefects, c.frameDefects);
+            c.frameDefects.clear();
             c.append(std::move(f.pixels),SampleFormat::SensorU16,int(v[0]),float(v[1]));
             // Match shutter times for temporal voting, but never train the local sensor from an archive.
             const double exposureNs = v[2] * 1e9;
             if (exposureNs > 0 && exposureNs < double(INT64_MAX)) c.frames.back().exposureNs = std::llround(exposureNs);
         },[&](const photon::crawstill::FrameTiming& timing){
             c.recordCrawTiming(timing);
-        }, availableBytes);
+        }, availableBytes, &c.video);
         if (selectByExposure) {
             if (c.frames.empty()) throw std::runtime_error("CRAW has no matched capture metadata");
             // Anchor on the lowest ISO × shutter product, preserving the relative order
@@ -215,6 +242,12 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     auto field=env->GetFieldID(cls,"mergedPath","[B"); check(env);
     auto output=static_cast<jbyteArray>(env->GetObjectField(archive,field)); check(env);
     if (output) c.outputPath=path(env,output);
+    // Decode needs the same hot-pixel switch as the merge pipeline.
+    auto tuning=env->GetFieldID(cls,"tuning","[D"); check(env);
+    auto arr=static_cast<jdoubleArray>(env->GetObjectField(archive,tuning));
+    std::array<double,Esd4dSchema::packedSize> values;
+    if(!arr || env->GetArrayLength(arr)!=values.size()) throw std::runtime_error("Invalid merge settings");
+    env->GetDoubleArrayRegion(arr,0,values.size(),values.data()); check(env); tuning::inject(opt.tunables,values);
     auto method=env->GetMethodID(cls,"collect","(J)V"); check(env);
     env->CallVoidMethod(archive,method,reinterpret_cast<jlong>(&c)); check(env);
     if(c.frames.empty()) throw std::runtime_error("Empty burst archive");
@@ -229,11 +262,6 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     opt.sensorNoise={p.linear.noiseS,p.linear.noiseO};
     opt.pipelineCacheDirectory=cache;
     auto strength=env->GetFieldID(cls,"strength","F"); check(env); opt.mergeStrength=env->GetFloatField(archive,strength);
-    auto tuning=env->GetFieldID(cls,"tuning","[D"); check(env);
-    auto arr=static_cast<jdoubleArray>(env->GetObjectField(archive,tuning));
-    std::array<double,Esd4dSchema::packedSize> values;
-    if(!arr || env->GetArrayLength(arr)!=values.size()) throw std::runtime_error("Invalid merge settings");
-    env->GetDoubleArrayRegion(arr,0,values.size(),values.data()); check(env); tuning::inject(opt.tunables,values);
     // Still archives do not carry gyro homographies; estimate alignment from the images.
     opt.tunables.gyroOnly=false; opt.tunables.gyroPrealignment=false;
     auto manager=AAssetManager_fromJava(env,assets);
@@ -248,8 +276,29 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     DngInput out; out.size={opt.sensor.width,opt.sensor.height};
     const auto frameCount=c.frames.size();
     c.profile.iso=c.frames.front().iso;
+    // Replay has no device calibration or commit callback. Only the take's own
+    // normalized table can supply a prior, evaluated at the final anchor ISO.
+    if (c.crawFrames && opt.tunables.enableAdaptiveNoise) {
+        opt.calibration.allowLowCoverage = true;
+        auto lookup = env->GetMethodID(cls, "archivedNoise", "(I)[F"); check(env);
+        auto pair = static_cast<jfloatArray>(env->CallObjectMethod(archive, lookup, jint(c.profile.iso))); check(env);
+        if (pair) {
+            std::array<float, 2> model;
+            unpack(env, pair, model);
+            env->DeleteLocalRef(pair);
+            opt.calibration.prior = NoiseModel{model[0], model[1]};
+        }
+    }
     wall.mark("prepareMerge");
     auto result=processBurst(opt,std::move(c.frames));
+    if (c.crawFrames) {
+        const char* source = opt.calibration.prior ? "iso_table" : result.measuredNoise ? "guide" :
+                opt.sensorNoise.s > 0 ? "profile" : opt.tunables.enableAdaptiveNoise ? "dark_default" : "none";
+        __android_log_print(ANDROID_LOG_DEBUG, "CrawReplay",
+                "ISO=%d adaptive=%d source=%s guideConfidence=%.3f S=%g O=%g frames=%zu",
+                int(c.profile.iso), int(opt.tunables.enableAdaptiveNoise), source, result.noiseConfidence,
+                result.appliedNoise.s, result.appliedNoise.o, frameCount);
+    }
     out.pixels=std::move(result.normalizedBayer);
     p.takeKernelMap(result);
     wall.mark("finishMerge");
