@@ -7,6 +7,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.particlesdevs.photoncamera.gallery.files.RawInputType;
 import com.particlesdevs.photoncamera.processing.ImagePath;
+import com.particlesdevs.photoncamera.util.CrawChecksum;
 import com.particlesdevs.photoncamera.util.CrawMetadata;
 
 import java.io.BufferedInputStream;
@@ -63,7 +64,7 @@ final class BurstArchiveMetadata {
                 // Fall back only to a validated PhotonCamera burst filename.
             }
         }
-        return ImagePath.captureDateTime(ImagePath.burstCaptureStem(displayName));
+        return ImagePath.archiveCaptureDateTime(displayName);
     }
 
     private static BurstArchiveMetadata readCraw(DataInputStream in) throws IOException {
@@ -74,12 +75,17 @@ final class BurstArchiveMetadata {
         if (in.readInt() != META || in.readInt() != 0) throw new IOException("Missing CRAW META");
         long size = Long.reverseBytes(in.readLong());
         byte[] meta = readJsonBytes(in, size, MAX_CRAW_JSON_BYTES);
-        if (unsignedInt(in) != crc32c(meta)) throw new IOException("Invalid CRAW META checksum");
+        var checksum = CrawChecksum.create();
+        checksum.update(meta, 0, meta.length);
+        if (unsignedInt(in) != checksum.getValue()) throw new IOException("Invalid CRAW META checksum");
         JsonObject root = parseJson(meta);
+        JsonObject video = object(root.get("video"));
         boolean photonStill = root.has("photon_burst_version");
         boolean rawLens = !photonStill && CrawMetadata.isRawLensBurst(text(root, "encoder"),
                 text(object(root.get("extraData")), "recordingType"));
-        if (!rawLens && integer(root, "photon_burst_version") != 1)
+        boolean still = photonStill || rawLens;
+        if (photonStill && integer(root, "photon_burst_version") != 1
+                || !still && !CrawMetadata.isVideo(text(root, "generator"), integer(video, "fps_num"), integer(video, "codec")))
             throw new IOException("Not a supported CRAW archive");
 
         BurstArchiveMetadata result = new BurstArchiveMetadata();
@@ -101,12 +107,14 @@ final class BurstArchiveMetadata {
         JsonObject frame = object(root.get("photon_anchor"));
         if (frame == null) try {
             int tag = in.readInt();
-            // The preview and up to two source/cropped shading maps may precede FRAM.
-            final int lshd = 0x4c534844, thmb = 0x54484d42;
-            for (int i = 0; i < 3 && (tag == lshd || tag == thmb); i++) {
+            // Video can also have queued audio and motion samples before its first frame.
+            final int lshd = 0x4c534844, thmb = 0x54484d42, audi = 0x41554449, imu = 0x494d555f;
+            long remaining = 3L * MAX_CRAW_JSON_BYTES;
+            for (int i = 0; i < (still ? 3 : 64); i++) {
+                if (tag != lshd && tag != thmb && (still || (tag != audi && tag != imu))) break;
                 if (in.readInt() != 0) throw new IOException("Invalid CRAW chunk flags");
                 long bytes = Long.reverseBytes(in.readLong());
-                if (bytes < (tag == thmb ? 12 : 16) || bytes > MAX_CRAW_JSON_BYTES
+                if (bytes < (tag == thmb ? 12 : 16) || bytes > MAX_CRAW_JSON_BYTES || (remaining -= bytes) < 0
                         || in.skipBytes((int) bytes + 4) != bytes + 4)
                     throw new IOException("Invalid CRAW prefix chunk");
                 tag = in.readInt();
@@ -155,24 +163,6 @@ final class BurstArchiveMetadata {
 
     private static long unsignedInt(DataInputStream in) throws IOException {
         return Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
-    }
-
-    // Castagnoli CRC, as used by CRAW. CRC32C itself is not available at the app's minSdk.
-    private static long crc32c(byte[] bytes) {
-        int crc = -1;
-        for (byte value : bytes) crc = (crc >>> 8) ^ CrcTable.VALUES[(crc ^ value) & 255];
-        return Integer.toUnsignedLong(~crc);
-    }
-
-    private static final class CrcTable {
-        static final int[] VALUES = new int[256];
-        static {
-            for (int i = 0; i < VALUES.length; i++) {
-                int crc = i;
-                for (int bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) == 0 ? 0 : 0x82f63b78);
-                VALUES[i] = crc;
-            }
-        }
     }
 
     private static JsonObject object(JsonElement element) {

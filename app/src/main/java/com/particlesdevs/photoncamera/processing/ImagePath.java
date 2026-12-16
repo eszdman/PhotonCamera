@@ -19,6 +19,8 @@ public class ImagePath {
     private static final Pattern BURST_NAME = Pattern.compile(
             "(IMG_[0-9]{8}_[0-9]{6})(?:_[0-9]{3})?_burst(?:_[0-9]+)?(?: \\([0-9]+\\))?\\.(?:dng|craw|zip)",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern VIDEO_NAME = Pattern.compile(
+            "VID_([0-9]{8}_[0-9]{6})(?:_[0-9]+)?(?: \\([0-9]+\\))?\\.craw", Pattern.CASE_INSENSITIVE);
     private static final DateTimeFormatter CAPTURE_STEM = DateTimeFormatter
             .ofPattern("'IMG_'uuuuMMdd_HHmmss", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
     private static final DateTimeFormatter EXIF_DATE = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss", Locale.ROOT);
@@ -28,6 +30,12 @@ public class ImagePath {
         if (name == null) return null;
         Matcher match = BURST_NAME.matcher(name);
         return match.matches() ? match.group(1).toUpperCase(Locale.ROOT) : null;
+    }
+
+    public static String archiveCaptureDateTime(String name) {
+        if (name == null) return null;
+        Matcher video = VIDEO_NAME.matcher(name);
+        return captureDateTime(video.matches() ? "IMG_" + video.group(1) : burstCaptureStem(name));
     }
 
     /** Decode the local capture time recorded in an app-generated image stem. */

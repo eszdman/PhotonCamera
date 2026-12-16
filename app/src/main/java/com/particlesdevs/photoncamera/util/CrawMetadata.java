@@ -25,8 +25,15 @@ import java.util.Arrays;
 
 /** CRAW spec metadata plus original Camera2 keys for future readers. */
 public final class CrawMetadata {
+    private static final String GENERATOR = "PhotonCamera / CinematicRAWStudio-Encoder";
+
     public static boolean isRawLensBurst(String encoder, String recordingType) {
         return "RawLens-Burst".equals(encoder) && "BURST".equals(recordingType);
+    }
+
+    public static boolean isVideo(String generator, int fps, int codec) {
+        return GENERATOR.equals(generator) && fps > 0
+                && (codec == 1 || codec == CrawWriter.CODEC_LIVE || codec == CrawWriter.CODEC_DENSE);
     }
 
     private static final String[] CFA = {"RGGB", "GRBG", "GBRG", "BGGR"};
@@ -163,7 +170,7 @@ public final class CrawMetadata {
             boolean raw10, boolean bin, int codec, int rotation, int fps, int channels, int rate,
             long origin, long sensorOffset) throws JSONException {
         JSONObject meta = new JSONObject();
-        meta.put("generator", "PhotonCamera / CinematicRAWStudio-Encoder");
+        meta.put("generator", GENERATOR);
         meta.put("camera", new JSONObject().put("make", Build.MANUFACTURER)
                 .put("model", Build.MODEL).put("camera_id", cameraId));
         JSONObject sensor = new JSONObject().put("width", width).put("height", height)

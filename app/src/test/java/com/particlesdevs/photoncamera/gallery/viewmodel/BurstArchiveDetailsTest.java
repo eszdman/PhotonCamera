@@ -74,6 +74,29 @@ public class BurstArchiveDetailsTest {
         }
     }
 
+    @Test public void videoDetailsReadPastAudioAndImuButNotPixels() throws Exception {
+        String meta = "{\"generator\":\"PhotonCamera / CinematicRAWStudio-Encoder\","
+                + "\"video\":{\"fps_num\":30,\"codec\":3},\"sensor\":{\"width\":512,\"height\":384}}";
+        String name = "VID_20260402_130405_1.craw";
+        byte[] archive = craw(meta, "{\"iso\":250}");
+        int start = craw(meta, null).length;
+        ByteBuffer data = ByteBuffer.allocate(archive.length + 4 * 52 + 50).order(ByteOrder.LITTLE_ENDIAN);
+        data.put(archive, 0, start);
+        for (String tag : new String[]{"AUDI", "IMU_", "AUDI", "LSHD"}) {
+            data.put(tag.getBytes(StandardCharsets.US_ASCII)).putInt(0).putLong(32).put(new byte[32]).putInt(0);
+        }
+        data.put(archive, start, archive.length - start);
+        ByteArrayInputStream input = new ByteArrayInputStream(data.array());
+        BurstArchiveMetadata result = BurstArchiveMetadata.read(input, name);
+        assertEquals(50, input.available());
+        assertEquals(250, result.iso);
+        assertEquals("2026:04:02 13:04:05", result.date);
+        for (String invalid : new String[]{meta.replace("PhotonCamera", "Other"), meta.replace("30", "0"),
+                "{\"photon_burst_version\":2," + meta.substring(1)}) {
+            assertThrows(IOException.class, () -> BurstArchiveMetadata.read(new ByteArrayInputStream(craw(invalid, null)), name));
+        }
+    }
+
     @Test public void chronologicalBurstUsesSelectedAnchorInsteadOfEarliestFrame() throws Exception {
         byte[] archive = craw(CRAW_META + ",\"photon_anchor\":{\"iso\":320,\"exposure_ns\":5000000}}",
                 "{\"iso\":100,\"exposure_ns\":1000000}");
