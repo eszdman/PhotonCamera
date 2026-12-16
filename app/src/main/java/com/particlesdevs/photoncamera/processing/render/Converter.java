@@ -49,26 +49,38 @@ public class Converter {
     private static final String TAG = "Converter";
     private static final boolean DEBUG = true;
 
+    // Retain the Android lookup used by manual WB. The interpolation itself also runs
+    // on the JVM, where SparseIntArray is an Android stub.
     static {
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAYLIGHT, 6504);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FLUORESCENT, 4230);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_TUNGSTEN, 2856);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FLASH, 5500);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FINE_WEATHER, 5500);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_CLOUDY_WEATHER, 6500);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_SHADE, 7500);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAYLIGHT_FLUORESCENT, 6430);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAY_WHITE_FLUORESCENT, 5000);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_COOL_WHITE_FLUORESCENT, 4230);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_WHITE_FLUORESCENT, 3450);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_A, 2856);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_B, 4874);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_C, 6774);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D55, 5503);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65, 6504);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D75, 7504);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D50, 5003);
-        sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_ISO_STUDIO_TUNGSTEN, 3200);
+        for (int id = 1; id <= CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_ISO_STUDIO_TUNGSTEN; id++) {
+            int temperature = illuminantTemperature(id);
+            if (temperature != NO_ILLUMINANT) sStandardIlluminates.append(id, temperature);
+        }
+    }
+
+    private static int illuminantTemperature(int id) {
+        return switch (id) {
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAYLIGHT -> 6504;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FLUORESCENT -> 4230;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_TUNGSTEN -> 2856;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FLASH -> 5500;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FINE_WEATHER -> 5500;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_CLOUDY_WEATHER -> 6500;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_SHADE -> 7500;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAYLIGHT_FLUORESCENT -> 6430;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAY_WHITE_FLUORESCENT -> 5000;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_COOL_WHITE_FLUORESCENT -> 4230;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_WHITE_FLUORESCENT -> 3450;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_A -> 2856;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_B -> 4874;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_C -> 6774;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D55 -> 5503;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65 -> 6504;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D75 -> 7504;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D50 -> 5003;
+            case CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_ISO_STUDIO_TUNGSTEN -> 3200;
+            default -> NO_ILLUMINANT;
+        };
     }
 
     /** Capture and CRAW replay share the same DNG interpolation and ProPhoto working space.
@@ -171,12 +183,12 @@ public class Converter {
     public static double findDngInterpolationFactor(int referenceIlluminant1,
                                                     int referenceIlluminant2, float[] calibrationTransform1, float[] calibrationTransform2,
                                                     float[] colorMatrix1, float[] colorMatrix2, float[/*3*/] neutralColorPoint) {
-        int colorTemperature1 = sStandardIlluminates.get(referenceIlluminant1, NO_ILLUMINANT);
+        int colorTemperature1 = illuminantTemperature(referenceIlluminant1);
         if (colorTemperature1 == NO_ILLUMINANT) {
             throw new IllegalArgumentException("No such illuminant for reference illuminant 1: " +
                     referenceIlluminant1);
         }
-        int colorTemperature2 = sStandardIlluminates.get(referenceIlluminant2, NO_ILLUMINANT);
+        int colorTemperature2 = illuminantTemperature(referenceIlluminant2);
         if (colorTemperature2 == NO_ILLUMINANT) {
             throw new IllegalArgumentException("No such illuminant for reference illuminant 2: " +
                     referenceIlluminant2);

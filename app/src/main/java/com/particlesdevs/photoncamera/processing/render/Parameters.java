@@ -570,28 +570,9 @@ public class Parameters {
         Converter.convertColorspaceTransform(colorMat1, ColorMatrix1);
         Converter.convertColorspaceTransform(colorMat2, ColorMatrix2);
 
-        float[] normalizedForwardTransform1 = ForwardTransform1.clone();
-        float[] normalizedColorMatrix1 = ColorMatrix1.clone();
-        float[] normalizedColorMatrix2 = ColorMatrix2.clone();
-        float[] normalizedForwardTransform2 = ForwardTransform2.clone();
-
-        Converter.normalizeFM(normalizedForwardTransform1);
-        Converter.normalizeFM(normalizedForwardTransform2);
-
-        Converter.normalizeFM(normalizedColorMatrix1);
-        Converter.normalizeFM(normalizedColorMatrix2);
-        float[] sensorToXYZ = new float[9];
-        Log.d("Parameters", "calibrationTransform1: " + Arrays.toString(calibrationTransform1) + " calibrationTransform2: " + Arrays.toString(calibrationTransform2) + " normalizedColorMatrix1: " + Arrays.toString(normalizedColorMatrix1) + " normalizedColorMatrix2: " + Arrays.toString(normalizedColorMatrix2));
-        double interpolationFactor = Converter.findDngInterpolationFactor(ref1,
-                ref2, calibrationTransform1, calibrationTransform2,
-                normalizedColorMatrix1, normalizedColorMatrix2, whitePoint);
-        Log.d("Parameters", "Interpolation factor: " + interpolationFactor);
-        Log.d("Parameters", "normalizedForwardTransform1:" + Arrays.toString(normalizedForwardTransform1) +
-                " normalizedForwardTransform2:" + Arrays.toString(normalizedForwardTransform2));
-        Converter.calculateCameraToXYZD50Transform(normalizedForwardTransform1, normalizedForwardTransform2,
-                calibrationTransform1, calibrationTransform2, whitePoint,
-                interpolationFactor, /*out*/sensorToXYZ);
-        Log.d("Parameters", "sensorToXYZ: " + Arrays.toString(sensorToXYZ));
+        double interpolationFactor = Converter.interpolateColor(ref1, ref2,
+                calibrationTransform1, calibrationTransform2, ColorMatrix1, ColorMatrix2,
+                ForwardTransform1, ForwardTransform2, whitePoint, sensorToProPhoto, proPhotoToSRGB);
         if (sensorSpecifics.profileHueSatMapDims != null && sensorSpecifics.profileHueSatMapData1 != null && sensorSpecifics.profileHueSatMapData2 != null) {
             HSVMapSize[0] = sensorSpecifics.profileHueSatMapDims[0];
             HSVMapSize[1] = sensorSpecifics.profileHueSatMapDims[1];
@@ -614,7 +595,6 @@ public class Parameters {
                 LookMap[i+2] = sensorSpecifics.profileLookTableData[i+2];
             }
         }
-        Converter.multiply(Converter.sXYZtoProPhoto, sensorToXYZ, /*out*/sensorToProPhoto);
         File customCCT = new File(Environment.getExternalStorageDirectory() + "//DCIM//PhotonCamera//", "customCCT.txt");
         //ColorSpaceTransform CST = PhotonCamera.getCaptureController().mColorSpaceTransform;//= result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
         ColorSpaceTransform CST = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
@@ -622,7 +602,6 @@ public class Parameters {
         assert forwardt1 != null;
         assert forwardt2 != null;
         CCT = new ColorCorrectionTransform();
-        Converter.multiply(Converter.sXYZtoSRGB, Converter.sProPhotoToXYZ, /*out*/proPhotoToSRGB);
         CCT.matrix = proPhotoToSRGB;
         boolean hasCustomMatrix = false;
         if (customCCT.isFile()) {

@@ -13,7 +13,7 @@ struct MergedDngProfile {
     double exposure = 0;
     std::vector<float> gain; // Camera2 channel order. Empty if shading is already baked (ZIP).
 };
-// CRAW and DNG can both supply XYZ-to-camera matrices and a scene neutral.
+// Camera2 video and DNG can both supply XYZ-to-camera matrices and a scene neutral.
 void applyDngColor(const tinydng_raw_info& raw, PostPipelineSettings& settings);
 void writeMergedDng(const std::string& path, const DngInput& merged, const PostPipelineSettings& settings,
                     MergedDngProfile& profile, double noiseS, double noiseO);
