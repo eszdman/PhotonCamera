@@ -203,9 +203,8 @@ final class BurstCrawMetadata {
         sensor.put("white_level", p.whiteLevel);
         if (p.sensorPix != null) sensor.put("active_array", new JSONArray(new int[]{p.sensorPix.left, p.sensorPix.top,
                 p.sensorPix.width(), p.sensorPix.height()}));
+        // Keep the selected WB (including manual WB), not the transforms derived from it.
         putArray(sensor, "white_point", p.whitePoint);
-        putArray(sensor, "sensor_to_intermediate", p.sensorToProPhoto);
-        if (p.CCT != null) putArray(sensor, "intermediate_to_srgb", p.CCT.matrixFor(p.whitePoint));
         // Camera2 noise_profile contains per-site pairs. Keep the fitted RGB model separate.
         putArray(sensor, "photon_noise_profile", noise);
         CrawNoiseModel.writeStill(sensor, DynamicNoiseStore.dynamicNoiseStore, p.noiseProfile());
