@@ -19,6 +19,7 @@ import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.util.CrawNoiseModel;
 import com.particlesdevs.photoncamera.util.FlacAudioRecorder;
 import com.particlesdevs.photoncamera.util.Log;
+import com.particlesdevs.photoncamera.util.CrawDefects;
 import com.particlesdevs.photoncamera.util.CrawWriter;
 import com.particlesdevs.photoncamera.util.CrawMetadata;
 import com.particlesdevs.photoncamera.util.CrawImuRecorder;
@@ -88,6 +89,7 @@ public class RawVideoProcessor extends ProcessorBase {
     private int crawWidth, crawHeight, crawCropTop, crawCropHeight, crawStride;
     private boolean crawRaw10, crawBin;
     private CrawMetadata crawMetadata;
+    private CrawDefects crawDefects;
     private CrawImuRecorder crawImu;
     private long crawSensorTimeOffsetNs;
     private int crawCfa;
@@ -552,6 +554,8 @@ public class RawVideoProcessor extends ProcessorBase {
                     if (crawFailed) return;
                     if (crawWriter == null) {
                         String cameraId = PhotonCamera.getSettings().mCameraID;
+                        crawDefects = CrawDefects.video(characteristics, cameraId, crawWidth, crawHeight,
+                                frameWidth, frameHeight, crawCropTop, crawBin, crawCfa);
                         var meta = CrawMetadata.container(characteristics, captureResult, cameraId,
                                 frameWidth, frameHeight, crawWidth, crawHeight, crawCropTop, crawCropHeight,
                                 crawRaw10, crawBin, crawCodec(), cameraRotation, (int) resolveFrameRate(),
@@ -564,8 +568,10 @@ public class RawVideoProcessor extends ProcessorBase {
                                 rawAudioRecorder.getChannels(), rawAudioRecorder.getSampleRate());
                         if (result.preview() != null) crawWriter.writePreview(result.preview(), ts);
                     }
-                    String frameMetadata = crawMetadata.frame(takeExactResult(frameTs), frameTs,
-                            crawFirstFrameCameraTs, cameraRotation, crawWriter);
+                    CaptureResult matched = takeExactResult(frameTs);
+                    var frame = crawMetadata.frameObject(matched, frameTs, crawFirstFrameCameraTs, cameraRotation, crawWriter);
+                    crawDefects.writeFrame(frame, matched);
+                    String frameMetadata = frame.toString();
                     drainCrawImu();
                     drainCrawAudio();
                     long writeStart = System.nanoTime();
@@ -851,5 +857,6 @@ public class RawVideoProcessor extends ProcessorBase {
         crawAudioBacklog.set(0);
         crawImu = null;
         crawMetadata = null;
+        crawDefects = null;
     }
 }

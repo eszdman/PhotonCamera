@@ -398,7 +398,7 @@ std::vector<Repair> makeRepairs(const Sensor& sensor, const std::vector<BurstFra
     int64_t longest = 0;
     for (const auto& f : frames) longest = std::max(longest, f.exposureNs);
     auto add = [&](const HotPixel& p, int64_t minimum) {
-        if (minimum > longest || p.confidence < .6f) return;
+        if (minimum > longest || !p.trusted()) return;
         const bool odd = (p.x + p.y) % 2;
         const bool green = odd == (sensor.cfa == 0 || sensor.cfa == 3);
         const int d = green ? 1 : 2;
@@ -412,7 +412,7 @@ std::vector<Repair> makeRepairs(const Sensor& sensor, const std::vector<BurstFra
         }
         auto minimum = p.minExposureNs();
         if (prior != history.end() && prior->site(w) == p.site(w)) {
-            if (prior->confidence >= .6f) minimum = std::min(minimum, prior->minExposureNs());
+            if (prior->trusted()) minimum = std::min(minimum, prior->minExposureNs());
             ++prior;
         }
         add(p, minimum);

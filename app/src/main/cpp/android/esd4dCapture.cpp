@@ -60,6 +60,34 @@ std::filesystem::path directory(JNIEnv* env, jstring value) {
 }
 } // namespace
 
+// Snapshot once per recording, under the same lock as live merges and reset.
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_particlesdevs_photoncamera_settings_HotPixelStore_snapshot(
+        JNIEnv* env, jclass, jstring path, jint width, jint height, jint cfa, jint x, jint y, jboolean bin) {
+    try {
+        BurstOptions opt;
+        opt.sensor = {width, height, cfa};
+        opt.hotPixelDirectory = directory(env, path);
+        BurstFrame frame;
+        frame.cropOrigin = {x, y};
+        frame.binned = bin;
+        HotPixelMap map;
+        {
+            std::lock_guard lock(hotPixelStorageMutex);
+            map = loadHotPixels(opt, frame);
+        }
+        std::vector<jlong> entries;
+        entries.reserve(3 * map.size());
+        for (const auto& p : map) {
+            if (p.trusted()) entries.insert(entries.end(), {p.x, p.y, p.minExposureNs()});
+        }
+        auto array = env->NewLongArray(entries.size());
+        checkJava(env);
+        if (!entries.empty()) env->SetLongArrayRegion(array, 0, entries.size(), entries.data());
+        return array;
+    } catch (const std::exception& e) { report(env, e); }
+    return nullptr;
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_com_particlesdevs_photoncamera_settings_HotPixelStore_savedHotPixels(
     JNIEnv* env, jclass, jstring root, jboolean reset) {
     try {

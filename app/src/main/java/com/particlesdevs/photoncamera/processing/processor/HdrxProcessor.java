@@ -508,7 +508,7 @@ public class HdrxProcessor extends ProcessorBase {
             if (burstMode != BurstSaveMode.ZIP) {
                 try {
                     ImageSaver.Util.saveBurstCraw(stem, burstFrames, processingParameters,
-                            characteristics, captureResult, noise, BurstShakiness);
+                            characteristics, captureResult, noise, BurstShakiness, images.get(0));
                     archiveSaved = true;
                 } catch (IOException e) {
                     if (burstMode == BurstSaveMode.CRAW_ONLY)

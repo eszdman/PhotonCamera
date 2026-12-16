@@ -20,6 +20,16 @@ public final class HotPixelStore {
         return new File(root(), physicalID + "-" + width + "x" + height).getAbsolutePath();
     }
 
+    /** Trusted [stored x, stored y, minimum shutter ns] triples, in raster order. */
+    public static long[] snapshot(int physicalId, int sourceWidth, int sourceHeight,
+            int width, int height, int cfa, int left, int top, boolean binned) {
+        System.loadLibrary("ncnnMl");
+        return snapshot(profileDirectory(physicalId, sourceWidth, sourceHeight),
+                width, height, cfa, left, top, binned);
+    }
+
+    private static native long[] snapshot(String directory, int width, int height, int cfa,
+            int left, int top, boolean binned);
     private static native long savedHotPixels(String root, boolean reset);
 
     public static String savedHotPixelSummary() {

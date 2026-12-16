@@ -11,6 +11,7 @@ struct HotPixel {
     float confidence;
     int iso;
 
+    bool trusted() const { return confidence >= .6f; }
     std::size_t site(int width) const { return std::size_t(y) * width + x; }
     // Start one stop before the shortest confirmed shutter, independent of
     // the instantaneous brightness of the bad sample. Zero is live-only.

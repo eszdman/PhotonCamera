@@ -19,6 +19,7 @@ import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.util.Allocator;
 import com.particlesdevs.photoncamera.util.BurstArchiveStore;
 
+import com.particlesdevs.photoncamera.util.CrawDefects;
 import com.particlesdevs.photoncamera.util.CrawImuRecorder;
 import com.particlesdevs.photoncamera.util.CrawMetadata;
 import org.json.JSONObject;
@@ -199,7 +200,7 @@ public class ImageSaver {
 
         public static void saveBurstCraw(String stem, ArrayList<BurstFrame> frames,
                 Parameters p, CameraCharacteristics characteristics, CaptureResult result,
-                double[] noise, ArrayList<GyroBurst> motion) throws IOException {
+                double[] noise, ArrayList<GyroBurst> motion, ImageFrame source) throws IOException {
             try (Raw16Planes planes = new Raw16Planes()) {
                 // Successful packing proves the sample range, enabling Live's narrow
                 // SIMD path. Never infer a limit for unpacked RAW16 from white level.
@@ -226,6 +227,13 @@ public class ImageSaver {
                         PhotonCamera.getSettings().mCameraID, p, noise, firstTs,
                         samples == null ? 0 : samples.offset, ImagePath.captureDateTime(stem), frames.size(), burstBits);
                 metadata.put("photon_anchor", BurstCrawMetadata.exposure(reference, anchor));
+                CrawDefects defects = CrawDefects.still(characteristics, p.physicalID, source, p.cfaPattern);
+                long shortest = Long.MAX_VALUE;
+                for (BurstFrame frame : frames) {
+                    JSONObject exposure = BurstCrawMetadata.exposure(frame, results.get(frame.timestamp));
+                    shortest = Math.min(shortest, exposure.getLong("exposure_ns"));
+                }
+                defects.writeCommon(metadata.getJSONObject("sensor"), shortest);
                 BurstCrawMetadata encoder = new BurstCrawMetadata(characteristics, metadata.getJSONObject("capture_geometry"));
                 BurstArchiveStore.saveCraw(PhotonCamera.getAppContext(), stem, metadata.toString(), writer -> {
                     long end = firstTs;
@@ -236,6 +244,7 @@ public class ImageSaver {
                         try {
                             CaptureResult matched = results.get(frame.timestamp);
                             JSONObject info = encoder.frame(frame, matched, firstTs, p, writer);
+                            defects.writeFrame(info, matched);
                             info.put("photon_merge_index", frames.indexOf(frame));
                             frameMetadata = info.toString();
                             end = Math.max(end, frame.timestamp + info.getLong("exposure_ns")
