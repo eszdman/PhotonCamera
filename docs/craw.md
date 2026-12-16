@@ -46,6 +46,16 @@ first frame, Gallery checks that the decoded burst and compressed chunk buffer f
 Android's currently available RAM above its low-memory threshold. This is a load-time
 estimate, not a reservation for the subsequent merge.
 
+Gallery also recognizes `encoder: "RawLens-Burst"` with `extraData.recordingType: "BURST"`.
+These files store calibration at the root of `META`, not under `sensor`. The
+[RawLens reader](../app/src/main/java/com/particlesdevs/photoncamera/processing/postpipeline/RawLensBurst.java)
+accepts both `sensorArrangement` and `sensorArrangment`, uses EXIF orientation,
+and reads the selected frame's white balance, flat noise pairs and four shading
+planes. Without PhotonCamera merge indices or layer multipliers, replay selects
+the lowest matched ISO × `exposureTime` (nanoseconds) and normalizes the other
+exposures against it. The file remains a still burst, with the same memory,
+geometry and checksum checks. Gallery details read only the first frame's metadata.
+
 [Adaptive noise (§2.1)](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/HEAD/SPEC.md#21-noise-model)
 uses `META.sensor.noise_model` when the physical sensor and original RAW dimensions
 have a learned profile. The `iso_table` stores the live estimate at each distinct

@@ -125,7 +125,8 @@ Matrix inverse(const Matrix& a) {
     for(auto& v:b) v/=d;
     return b;
 }
-void color(const tinydng_raw_info& r, PostPipelineSettings& p) {
+} // namespace
+void applyDngColor(const tinydng_raw_info& r, PostPipelineSettings& p) {
     require(r.has_as_shot_neutral && r.color_matrix_present, "DNG is missing white balance or color matrix");
     double maxNeutral=0; for(double n:r.as_shot_neutral) { require(std::isfinite(n)&&n>0,"Invalid DNG white balance"); maxNeutral=std::max(maxNeutral,n); }
     Matrix neutral{}; for(int i=0;i<3;++i) { p.linear.whitePoint[i]=r.as_shot_neutral[i]/maxNeutral; neutral[i*3+i]=p.linear.whitePoint[i]; }
@@ -158,6 +159,7 @@ void color(const tinydng_raw_info& r, PostPipelineSettings& p) {
     for(int i=0;i<9;++i) p.tone.sensorToIntermediate[i]=transform[i];
     p.tone.intermediateToSRGB={3.2404542f,-1.5371385f,-.4985314f,-.9692660f,1.8760108f,.0415560f,.0556434f,-.2040259f,1.0572252f};
 }
+namespace {
 float gain(const tinydng_gainmap& m,uint32_t x,uint32_t y,uint32_t width,uint32_t height) {
     if(x<m.left || x>=m.right || y<m.top || y>=m.bottom || (x-m.left)%m.col_pitch || (y-m.top)%m.row_pitch) return 1;
     double px=std::clamp(((x+.5)/width-m.map_origin_h)/m.map_spacing_h,0.,double(m.map_points_h-1));
@@ -267,7 +269,7 @@ DngInput loadDng(const std::string& path,PostPipelineSettings& p,float noiseMult
             colorInfo.has_analog_balance = 1;
         }
     }
-    color(colorInfo,p); p.tone.sensorPixels=result.size;
+    applyDngColor(colorInfo,p); p.tone.sensorPixels=result.size;
     const auto* exif=tinydng_document_exif(d.doc); unsigned orientation=image->exif.orientation;
     if(!orientation && exif) orientation=exif->orientation;
     const auto& exposure = image->exif.has_iso || !exif ? image->exif : *exif;

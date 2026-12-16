@@ -71,6 +71,34 @@ public class Converter {
         sStandardIlluminates.append(CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_ISO_STUDIO_TUNGSTEN, 3200);
     }
 
+    /** Capture and CRAW replay share the same DNG interpolation and ProPhoto working space.
+     * A single profile (no second forward matrix) needs no temperature estimate.
+     * Returns the interpolation factor used by the capture profile's hue/saturation maps. */
+    public static double interpolateColor(int ref1, int ref2, float[] calibration1, float[] calibration2,
+            float[] color1, float[] color2, float[] forward1, float[] forward2, float[] neutral,
+            float[] sensorToProPhoto, float[] proPhotoToSRGB) {
+        double factor = 0;
+        if (forward2 != null) {
+            factor = findDngInterpolationFactor(ref1, ref2, calibration1, calibration2,
+                    normalized(color1), normalized(color2), neutral);
+        } else {
+            forward2 = forward1;
+            calibration2 = calibration1;
+        }
+        float[] sensorToXYZ = new float[9];
+        calculateCameraToXYZD50Transform(normalized(forward1), normalized(forward2),
+                calibration1, calibration2, neutral, factor, sensorToXYZ);
+        multiply(sXYZtoProPhoto, sensorToXYZ, sensorToProPhoto);
+        multiply(sXYZtoSRGB, sProPhotoToXYZ, proPhotoToSRGB);
+        return factor;
+    }
+
+    private static float[] normalized(float[] matrix) {
+        float[] copy = matrix.clone();
+        normalizeFM(copy);
+        return copy;
+    }
+
     /**
      * Calculate the transform from the raw camera sensor colorspace to CIE XYZ colorspace with a
      * D50 whitepoint.

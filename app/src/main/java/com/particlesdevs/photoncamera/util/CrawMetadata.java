@@ -25,6 +25,10 @@ import java.util.Arrays;
 
 /** CRAW spec metadata plus original Camera2 keys for future readers. */
 public final class CrawMetadata {
+    public static boolean isRawLensBurst(String encoder, String recordingType) {
+        return "RawLens-Burst".equals(encoder) && "BURST".equals(recordingType);
+    }
+
     private static final String[] CFA = {"RGGB", "GRBG", "GBRG", "BGGR"};
     private float[] lastShading;
     private int shadingId, sourceShadingId, shadingColumns, shadingRows;

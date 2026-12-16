@@ -10,6 +10,7 @@
 #include "halide/refineNet/refine_net.h"
 #endif
 #include <android/asset_manager_jni.h>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -115,7 +116,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         if(w<16 || height<16 || cfa<0 || cfa>3 || white<=0 || white>65535 || rotation<0 || rotation>270 || rotation%90)
             throw std::runtime_error("Invalid CRAW sensor or orientation");
         auto& sensor=c.options.sensor; sensor={w,height,cfa,{},float(white)}; unpack(env,black,sensor.black);
-        unpack(env,neutral,p.linear.whitePoint); unpack(env,camera,p.tone.sensorToIntermediate); unpack(env,display,p.tone.intermediateToSRGB);
+        unpack(env,neutral,p.linear.whitePoint); unpack(env,camera,p.tone.sensorToIntermediate);
+        if (display) {
+            unpack(env,display,p.tone.intermediateToSRGB);
+        } else {
+            // No usable Camera2 CCM: interpret the recorded sensor matrix like DNG.
+            tinydng_raw_info raw{};
+            raw.color_matrix_present=raw.has_as_shot_neutral=1;
+            std::copy_n(p.linear.whitePoint.begin(),3,raw.as_shot_neutral);
+            std::copy_n(p.tone.sensorToIntermediate.begin(),9,raw.color_matrix1);
+            applyDngColor(raw,p);
+        }
         p.display.rotationDegrees=rotation; p.tone.sensorPixels={w,height}; p.bayer.cfaPattern=cfa;
         std::array<float,6> model; unpack(env,noise,model);
         p.linear.noiseS=(model[0]+model[2]+model[4])/3; p.linear.noiseO=(model[1]+model[3]+model[5])/3;
@@ -129,6 +140,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         if (!c.outputPath.empty()) {
             constexpr unsigned orientation[]{1,6,3,8};
             c.profile.orientation=orientation[rotation/90];
+            c.profile.gain.clear();
             if (std::any_of(map.begin(),map.end(),[](float v){return v!=1;})) c.profile.gain=std::move(map);
         }
     } catch(const std::exception& e) { report(env,e); }
@@ -137,23 +149,32 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         JNIEnv* env,jobject self,jlong h,jbyteArray filename,jlong availableBytes) {
     try {
         auto& c=collector(h); auto cls=env->GetObjectClass(self);
-        auto meta=env->GetMethodID(cls,"readMeta","(J[B)V"); check(env);
-        auto frameInfo=env->GetMethodID(cls,"readFrameMeta","([B)[D"); check(env);
+        auto meta=env->GetMethodID(cls,"readMeta","(J[B)I"); check(env);
+        auto frameInfo=env->GetMethodID(cls,"readFrameMeta","(J[B)[D"); check(env);
         std::vector<size_t> mergeOrder;
+        bool selectByExposure=false;
+        size_t anchor=0;
+        double defaultAperture=0, defaultFocalLength=0;
         photon::crawstill::read(path(env,filename),[&](const std::string& json){
-            auto a=utf8(env,json); env->CallVoidMethod(self,meta,h,a); env->DeleteLocalRef(a); check(env);
+            auto a=utf8(env,json); const auto mode=env->CallIntMethod(self,meta,h,a); env->DeleteLocalRef(a); check(env);
+            selectByExposure=mode!=0;
+            defaultAperture=c.profile.aperture;
+            defaultFocalLength=c.profile.focalLength;
         },[&](const std::string& json,photon::crawstill::Frame&& f){
+            auto a=utf8(env,json); auto info=static_cast<jdoubleArray>(env->CallObjectMethod(self,frameInfo,h,a)); check(env); env->DeleteLocalRef(a);
+            if (selectByExposure && !info) return; // no matching Camera2 result
             auto& s=c.options.sensor;
             if(f.width!=s.width || f.height!=s.height || f.cfa!=s.cfa) throw std::runtime_error("CRAW geometry does not match calibration");
-            auto a=utf8(env,json); auto info=static_cast<jdoubleArray>(env->CallObjectMethod(self,frameInfo,a)); check(env); env->DeleteLocalRef(a);
             double v[6]; env->GetDoubleArrayRegion(info,0,6,v); check(env); env->DeleteLocalRef(info);
             // Legacy archives already store frames in merge order.
             const size_t target = v[5] == -1 ? c.frames.size() : size_t(int(v[5]));
-            mergeOrder.push_back(target);
+            if (!selectByExposure) mergeOrder.push_back(target);
+            else if (target==0) anchor=c.frames.size();
             if (target == 0) {
                 c.profile.exposure=v[2];
-                if (std::isfinite(v[3]) && v[3]>0) c.profile.aperture=v[3];
-                if (std::isfinite(v[4]) && v[4]>0) c.profile.focalLength=v[4];
+                // A later anchor must not inherit lens settings from the previous one.
+                c.profile.aperture=std::isfinite(v[3]) && v[3]>0 ? v[3] : defaultAperture;
+                c.profile.focalLength=std::isfinite(v[4]) && v[4]>0 ? v[4] : defaultFocalLength;
             }
             c.append(std::move(f.pixels),SampleFormat::SensorU16,int(v[0]),float(v[1]));
             // Match shutter times for temporal voting, but never train the local sensor from an archive.
@@ -162,6 +183,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         },[&](const photon::crawstill::FrameTiming& timing){
             c.recordCrawTiming(timing);
         }, availableBytes);
+        if (selectByExposure) {
+            if (c.frames.empty()) throw std::runtime_error("CRAW has no matched capture metadata");
+            // Anchor on the lowest ISO × shutter product, preserving the relative order
+            // of the other frames. Convert absolute exposures to relative layers.
+            std::rotate(c.frames.begin(),c.frames.begin()+anchor,c.frames.begin()+anchor+1);
+            const float base=c.frames.front().layerMultiplier;
+            for (auto& frame:c.frames) frame.layerMultiplier/=base;
+            return;
+        }
         // Swap frame owners, never copy decoded pixels. Each cycle must terminate
         // at a distinct index; duplicates and out-of-range targets are invalid.
         for (size_t i=0; i<mergeOrder.size(); ++i) {

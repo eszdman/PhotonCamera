@@ -46,6 +46,34 @@ public class BurstArchiveDetailsTest {
         assertEquals(8.3, data.focalLength, 1e-10);
     }
 
+    @Test public void rawLensBurstReadsFlatMetadataAfterBothThumbnails() throws Exception {
+        String name = "IMG_20261216_105601_856_BURST.craw";
+        String meta = "{\"encoder\":\"RawLens-Burst\",\"extraData\":{\"recordingType\":\"BURST\"},"
+                + "\"uniqueCameraModel\":\"Xiaomi 25080RABDG\",\"width\":8160,\"height\":6120}";
+        byte[] archive = craw(meta, "{\"iso\":50,\"exposureTime\":891000,\"aperture\":1.7,\"focalLengthMm\":6.06}");
+        int start = craw(meta, null).length;
+        ByteBuffer data = ByteBuffer.allocate(archive.length + 104 + 40).order(ByteOrder.LITTLE_ENDIAN);
+        data.put(archive, 0, start);
+        for (int i = 0; i < 2; i++)
+            data.put(new byte[]{'T','H','M','B'}).putInt(0).putLong(32).put(new byte[32]).putInt(0);
+        data.put(archive, start, archive.length - start);
+        ByteArrayInputStream input = new ByteArrayInputStream(data.array());
+        BurstArchiveMetadata result = BurstArchiveMetadata.read(input, name);
+        assertEquals(40, input.available());
+        assertEquals("2026:12:16 10:56:01", result.date);
+        assertEquals("Xiaomi 25080RABDG", result.model);
+        assertEquals(8160, result.width);
+        assertEquals(6120, result.height);
+        assertEquals(50, result.iso);
+        assertEquals(0.000891, result.exposure, 1e-10);
+        assertEquals(1.7, result.aperture, 1e-10);
+        assertEquals(6.06, result.focalLength, 1e-10);
+        for (String invalid : new String[]{meta.replace("RawLens-Burst", "Other"), meta.replace("BURST", "VIDEO"),
+                "{\"photon_burst_version\":2," + meta.substring(1)}) {
+            assertThrows(IOException.class, () -> BurstArchiveMetadata.read(new ByteArrayInputStream(craw(invalid, null)), name));
+        }
+    }
+
     @Test public void chronologicalBurstUsesSelectedAnchorInsteadOfEarliestFrame() throws Exception {
         byte[] archive = craw(CRAW_META + ",\"photon_anchor\":{\"iso\":320,\"exposure_ns\":5000000}}",
                 "{\"iso\":100,\"exposure_ns\":1000000}");

@@ -10,6 +10,7 @@ import com.particlesdevs.photoncamera.processing.ProcessingDescription;
 import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter;
+import com.particlesdevs.photoncamera.util.CrawMetadata;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -174,9 +175,28 @@ public final class BurstReprocessor {
     private static JSONObject json(byte[] data) throws JSONException {
         return new JSONObject(new String(data, StandardCharsets.UTF_8));
     }
-    private void readMeta(long handle, byte[] bytes) throws IOException {
+    private JSONObject sensor;
+    private int cfa, rotation;
+    private boolean rawLens;
+    private double minExposure = Double.POSITIVE_INFINITY;
+
+    // RawLens has no stored merge order: select its reference by exposure.
+    private int readMeta(long handle, byte[] bytes) throws IOException {
         try {
-            JSONObject root = json(bytes), s = root.getJSONObject("sensor");
+            JSONObject root = json(bytes);
+            boolean still = root.has("photon_burst_version");
+            JSONObject extra = root.optJSONObject("extraData");
+            rawLens = !still && extra != null && CrawMetadata.isRawLensBurst(
+                    root.optString("encoder"), extra.optString("recordingType"));
+            if (rawLens) {
+                sensor = RawLensBurst.sensor(root);
+                rotation = RawLensBurst.rotation(root);
+                cfa = Arrays.asList("RGGB", "GRBG", "GBRG", "BGGR").indexOf(sensor.getString("cfa"));
+                captureMetadata(handle, null, root.optString("uniqueCameraModel",
+                        root.optString("UniqueCameraModel", null)), dateFromName, 0, 0);
+                return -1;
+            }
+            JSONObject s = root.getJSONObject("sensor");
             if (root.getInt("photon_burst_version") != 1) throw new IOException("Not a supported still CRAW");
             JSONObject camera = root.optJSONObject("camera"), lens = root.optJSONObject("lens");
             if (camera != null && !camera.isNull("camera_id")) cameraId = camera.optString("camera_id", null);
@@ -203,16 +223,53 @@ public final class BurstReprocessor {
                     array(s,"black_level",4), root.getJSONObject("video").getInt("rotation"),
                     array(s,"white_point",3), array(s,"sensor_to_intermediate",9), array(s,"intermediate_to_srgb",9),
                     noise, mw, mh, gain);
+            return 0;
         } catch (JSONException e) { throw new IOException("Invalid CRAW calibration: " + e.getMessage(), e); }
     }
-    private double[] readFrameMeta(byte[] bytes) throws IOException {
+
+    private void calibrateRawLens(long handle, JSONObject frame) throws IOException, JSONException {
+        JSONObject s = sensor;
+        JSONObject reference = RawLensBurst.reference(frame);
+        CrawColor color = CrawColor.read(s, reference);
+        int mw = 1, mh = 1;
+        float[] gain = {1,1,1,1};
+        hasGainMap = !frame.isNull("lensShadingMap");
+        if (hasGainMap) {
+            mw = frame.getInt("lensShadingMapWidth"); mh = frame.getInt("lensShadingMapHeight");
+            gain = RawLensBurst.gains(frame, mw, mh);
+        }
+        float[] noise = CrawNoise.camera2(s, reference, cfa, false);
+        calibrate(handle, s.getInt("width"), s.getInt("height"), cfa, s.getInt("white_level"),
+                array(s,"black_level",4), rotation,
+                color.neutral(), color.matrix(), color.display(),
+                noise, mw, mh, gain);
+    }
+
+    private double[] readFrameMeta(long handle, byte[] bytes) throws IOException {
         try {
             JSONObject frame = json(bytes);
-            return new double[]{frame.getInt("iso"), frame.getDouble("layer_mpy"),
-                    frame.optLong("exposure_ns", 0) * 1e-9,
+            // A late result has no trustworthy exposure. Don't borrow another frame's ISO.
+            if (rawLens && !frame.optBoolean("metadataMatched", true)) return null;
+            int iso = frame.getInt("iso");
+            long ns = frame.optLong(rawLens ? "exposureTime" : "exposure_ns", 0);
+            double layer;
+            int index;
+            if (!rawLens) {
+                layer = frame.getDouble("layer_mpy");
+                index = frame.optInt("photon_merge_index", -1);
+            } else {
+                if (iso <= 0 || ns <= 0) throw new IOException("Invalid CRAW exposure");
+                layer = (double) ns * iso;
+                index = layer < minExposure ? 0 : -1;
+                if (index == 0) {
+                    // A new lowest exposure replaces the provisional calibration and EXIF anchor.
+                    calibrateRawLens(handle, frame);
+                    minExposure = layer;
+                }
+            }
+            return new double[]{iso, layer, ns * 1e-9,
                     lensForDng(frame.optString("aperture", null)),
-                    lensForDng(frame.optString("focal_length", null)),
-                    frame.optInt("photon_merge_index", -1)};
+                    lensForDng(frame.optString(rawLens ? "focalLengthMm" : "focal_length", null)), index};
         } catch (JSONException e) { throw new IOException("Invalid CRAW exposure metadata", e); }
     }
     private static double lensValue(JSONObject lens, String selected, String available) {

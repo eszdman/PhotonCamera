@@ -129,6 +129,49 @@ public class CrawBurstReprocessorDeviceTest {
         }
     }
 
+    @Test public void rawLensUsesLowestMatchedExposureAndItsCalibration() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        PreferenceManager.setDefaultValues(context, R.xml.preferences, false);
+        PreferenceKeys.setDefaults(context);
+        File dir = Files.createTempDirectory(context.getCacheDir().toPath(), "rawlens-").toFile();
+        File input = new File(dir, "IMG_20261216_105601_856_BURST.craw");
+        File merged = new File(dir, "merged.dng");
+        String meta = "{\"encoder\":\"RawLens-Burst\",\"extraData\":{\"recordingType\":\"BURST\"},"
+                + "\"uniqueCameraModel\":\"Test camera\",\"width\":512,\"height\":384,\"sensorArrangment\":\"gbrg\","
+                + "\"exifOrientation\":6,\"blackLevel\":[64,64,64,64],\"whiteLevel\":4095,"
+                + "\"colorMatrix1\":[1,0,0,0,1,0,0,0,1]}";
+        String frame = "{\"asShotNeutral\":[0.5,1,0.65],\"exposureTime\":891000,\"aperture\":1.7,\"iso\":";
+        try {
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(input,
+                    ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE);
+                 CrawWriter writer = CrawWriter.open(fd, meta, 0, 0)) {
+                ByteBuffer raw = ByteBuffer.allocateDirect(512 * 384 * 2).order(ByteOrder.nativeOrder());
+                for (int i = 0; i < 512 * 384; i++) raw.putShort((short)(256 + i % 512));
+                raw.rewind();
+                writer.writeRaw16Frame(raw, 512, 384, 2, 0, "{\"metadataMatched\":false}");
+                writer.writeRaw16Frame(raw, 512, 384, 2, 10000000, frame + "100,\"focalLengthMm\":4.1}");
+                writer.writeRaw16Frame(raw, 512, 384, 2, 20000000, frame + "50,\"focalLengthMm\":6.06,"
+                        + "\"lensShadingMapWidth\":2,\"lensShadingMapHeight\":2,"
+                        + "\"lensShadingMap\":[[1.1,1,1,1],[1,1,1,1],[1,1,1,1],[1,1,1,1]]}");
+            }
+            BurstReprocessor.mergeToDng(input, dir, input.getName(), merged);
+            ExifInterface exif = new ExifInterface(merged);
+            assertEquals("2", descriptionField(description(exif), "FrameCount"));
+            assertEquals("true", descriptionField(description(exif), "hasGainMap"));
+            assertEquals(6, exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1));
+            ParseExif.ExifData capture = ParseExif.fromReprocessedDng(merged);
+            assertEquals("Test camera", capture.MODEL);
+            assertEquals("2026:12:16 10:56:01", capture.DATETIME);
+            assertEquals("50", capture.PHOTOGRAPHIC_SENSITIVITY);
+            assertEquals(6.06, android.util.Rational.parseRational(capture.FOCAL_LENGTH).doubleValue(), 1e-5);
+            assertEquals(.000891, Double.parseDouble(capture.EXPOSURE_TIME), 1e-6);
+        } finally {
+            Files.deleteIfExists(merged.toPath());
+            Files.deleteIfExists(input.toPath());
+            Files.delete(dir.toPath());
+        }
+    }
+
     private void checkGalleryOutputs(boolean requestHeic, ReprocessOutput output) throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         var preferences = PreferenceManager.getDefaultSharedPreferences(context);

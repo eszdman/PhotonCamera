@@ -7,6 +7,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.particlesdevs.photoncamera.gallery.files.RawInputType;
 import com.particlesdevs.photoncamera.processing.ImagePath;
+import com.particlesdevs.photoncamera.util.CrawMetadata;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
@@ -75,13 +76,18 @@ final class BurstArchiveMetadata {
         byte[] meta = readJsonBytes(in, size, MAX_CRAW_JSON_BYTES);
         if (unsignedInt(in) != crc32c(meta)) throw new IOException("Invalid CRAW META checksum");
         JsonObject root = parseJson(meta);
-        if (integer(root, "photon_burst_version") != 1) throw new IOException("Not a PhotonCamera still burst");
+        boolean photonStill = root.has("photon_burst_version");
+        boolean rawLens = !photonStill && CrawMetadata.isRawLensBurst(text(root, "encoder"),
+                text(object(root.get("extraData")), "recordingType"));
+        if (!rawLens && integer(root, "photon_burst_version") != 1)
+            throw new IOException("Not a supported CRAW archive");
 
         BurstArchiveMetadata result = new BurstArchiveMetadata();
         JsonObject camera = object(root.get("camera"));
         result.make = text(camera, "make");
-        result.model = text(camera, "model");
-        JsonObject sensor = object(root.get("sensor"));
+        result.model = rawLens ? text(root, "uniqueCameraModel") : text(camera, "model");
+        if (rawLens && result.model == null) result.model = text(root, "UniqueCameraModel");
+        JsonObject sensor = rawLens ? root : object(root.get("sensor"));
         result.width = integer(sensor, "width");
         result.height = integer(sensor, "height");
         result.date = text(root, "capture_datetime");
@@ -119,10 +125,11 @@ final class BurstArchiveMetadata {
             // Incomplete optional frame metadata does not hide valid container details.
         }
         result.iso = integer(frame, "iso");
-        result.exposure = number(frame, "exposure_ns") * 1e-9;
+        result.exposure = number(frame, rawLens ? "exposureTime" : "exposure_ns") * 1e-9;
         JsonObject lens = object(root.get("lens"));
         result.aperture = lensValue(lens, frame, "aperture", "apertures");
-        result.focalLength = lensValue(lens, frame, "focal_length", "focal_lengths");
+        result.focalLength = rawLens ? number(frame, "focalLengthMm")
+                : lensValue(lens, frame, "focal_length", "focal_lengths");
         return result;
     }
 
