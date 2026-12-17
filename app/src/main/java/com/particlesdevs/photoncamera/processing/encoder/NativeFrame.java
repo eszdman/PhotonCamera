@@ -23,7 +23,7 @@ public final class NativeFrame implements AutoCloseable {
     private int width, height;
     private int gainWidth, gainHeight;
     private String replayDescription, replayStages;
-    private boolean tenBit;
+    private boolean tenBit, displayP3;
 
     /** Attach facts about this render, not the processing timings of the source DNG. */
     public void setReplayProcessing(String description, String stages) {
@@ -35,13 +35,14 @@ public final class NativeFrame implements AutoCloseable {
         if (exif != null && replayDescription != null) exif.setReplayProcessing(replayDescription, replayStages);
     }
 
-    private synchronized void adopt(long frame, int w, int h, int gw, int gh, boolean tenBit) {
+    private synchronized void adopt(long frame, int w, int h, int gw, int gh, boolean tenBit, boolean displayP3) {
         if (handle != 0) throw new IllegalStateException("Capture already owns a rendered frame");
         width = w;
         height = h;
         gainWidth = gw;
         gainHeight = gh;
         this.tenBit = tenBit;
+        this.displayP3 = displayP3;
         handle = frame;
     }
 
@@ -49,6 +50,7 @@ public final class NativeFrame implements AutoCloseable {
     public int height() { return height; }
     public boolean hasGainMap() { return gainWidth > 0 && gainHeight > 0; }
     public boolean isTenBit() { return tenBit; }
+    public boolean isDisplayP3() { return displayP3; }
 
     private void requireOpen() {
         if (handle == 0) throw new IllegalStateException("Missing capture frame");
@@ -76,7 +78,7 @@ public final class NativeFrame implements AutoCloseable {
     }
 
     synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr) throws Exception {
-        saveHeic(dest, exif, hdr, false, tenBit);
+        saveHeic(dest, exif, hdr, displayP3, tenBit);
     }
 
     synchronized void saveHeic(Path dest, ParseExif.ExifData exif, boolean hdr,

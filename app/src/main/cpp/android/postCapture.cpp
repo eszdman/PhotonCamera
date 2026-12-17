@@ -183,6 +183,7 @@ static void render(
         jlong bytes = 0;
         const uint16_t* input = nullptr;
         auto p = captureSettings(shot, false);
+        const auto replayDisplay = p.tone.intermediateToSRGB;
         DngInput decoded;
         if (archive) {
             auto cache = stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
@@ -211,6 +212,16 @@ static void render(
             if (!input || (!p.mergedRgb && bytes != pixels * 2))
                 throw std::invalid_argument("Invalid FP16 capture buffer");
             p.denoiseSupport = photon::kernelSupportFor(input);
+        }
+        if ((archive || dng) && p.tone.displayP3) {
+            // File calibration targets sRGB. Convert only the render, after any merged DNG was written.
+            const auto srgb = p.tone.intermediateToSRGB;
+            for (int row = 0; row < 9; row += 3) {
+                for (int col = 0; col < 3; ++col) {
+                    p.tone.intermediateToSRGB[row + col] = replayDisplay[row] * srgb[col]
+                            + replayDisplay[row + 1] * srgb[col + 3] + replayDisplay[row + 2] * srgb[col + 6];
+                }
+            }
         }
         if (kernels) {
             p.kernelMap.size = {shot.integer("kernelWidth"), shot.integer("kernelHeight")};
@@ -258,11 +269,11 @@ static void render(
                             readback.size.x, readback.size.y, !gain.pixels.empty());
         auto frame = std::make_unique<photon::android::NativeFrame>(
                 std::move(ctx), std::move(readback), std::move(gain), gainScale);
-        auto adopt = env->GetMethodID(env->GetObjectClass(output), "adopt", "(JIIIIZ)V");
+        auto adopt = env->GetMethodID(env->GetObjectClass(output), "adopt", "(JIIIIZZ)V");
         check(env);
         env->CallVoidMethod(output, adopt, reinterpret_cast<jlong>(frame.get()), frame->base.size.x,
                             frame->base.size.y, frame->gain.size.x, frame->gain.size.y,
-                            jboolean(frame->tenBit()));
+                            jboolean(frame->tenBit()), jboolean(p.tone.displayP3));
         check(env);
         frame.release();
     } catch (const std::exception &e) {

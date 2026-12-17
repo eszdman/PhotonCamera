@@ -7,6 +7,7 @@ import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ProcessingDescription;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
 import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
+import com.particlesdevs.photoncamera.processing.render.Converter;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
@@ -80,8 +81,7 @@ final class NativePost {
                 && com.particlesdevs.photoncamera.processing.encoder.HeicSupport
                         .isHeic10BitSupported();
         displayMatrix = displayP3
-                ? com.particlesdevs.photoncamera.processing.render.Converter
-                        .toDisplayP3(p.CCT.matrixFor(whitePoint))
+                ? Converter.toDisplayP3(p.CCT.matrixFor(whitePoint))
                 : p.CCT.matrixFor(whitePoint);
         hsv = p.HSVMap;
         if (hsv != null) {
@@ -137,7 +137,8 @@ final class NativePost {
         blackLevel = new float[4];
         gainMap = new float[]{1, 1, 1, 1};
         sensorMatrix = new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1};
-        displayMatrix = sensorMatrix.clone();
+        // Replay gets its intermediate-to-sRGB matrix from the file, not the live camera.
+        displayMatrix = displayP3 ? Converter.sRGBtoDisplayP3.clone() : sensorMatrix.clone();
         ArrayList<String> prefs = new ArrayList<>();
         for (Map.Entry<String, ?> entry : PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll().entrySet()) {
             if (entry.getKey().startsWith("pref_tunable_")) {

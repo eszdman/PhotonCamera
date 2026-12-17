@@ -62,8 +62,8 @@ public final class StillEncoder {
     }
 
     public static Result encodeStill(Path dest, NativeFrame frame, ParseExif.ExifData exif, boolean heic) {
-        return encodeStill(dest, frame, exif, heic,
-                PhotonCamera.getSettings() != null && PhotonCamera.getSettings().isDisplayP3());
+        // A replay may use different settings from the live camera, or finish after a settings change.
+        return encodeStill(dest, frame, exif, heic, frame.isDisplayP3());
     }
 
     public static Result encodeStill(Path dest, NativeFrame frame, ParseExif.ExifData exif,
