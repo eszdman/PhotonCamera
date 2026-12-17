@@ -27,7 +27,7 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument(
             "post_replay sdr|gainmap WIDTH HEIGHT TILE merged.f16 out.rgba8 [noiseS noiseO] [--tone "
             "curve|new|off] [--rotation degrees] [--matrix csv] [--pipeline-cache dir]\n"
-            "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]");
+            "post_replay tca3fast|amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]");
     const std::string mode = argv[1];
     Size size{std::stoi(argv[2]), std::stoi(argv[3])};
     if (size.x <= 0 || size.y <= 0)
@@ -100,7 +100,11 @@ int main(int argc, char** argv) try {
             checkpoint.demosaicing = Demosaicing::quad;
         else if (mode == "legacy")
             checkpoint.demosaicing = Demosaicing::legacy;
-        else if (mode != "amaze")
+        else if (mode == "amaze")
+            checkpoint.demosaicing = Demosaicing::amaze;
+        else if (mode == "tca3fast")
+            checkpoint.demosaicing = Demosaicing::tca3fast;
+        else
             throw std::invalid_argument("Unknown mode: " + mode);
         photon::gpu::ComputeContext context(pipelineCache);
         pixels = renderLinear(context, size, readImage<float>(argv[5], count), checkpoint);

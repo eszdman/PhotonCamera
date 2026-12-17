@@ -108,7 +108,7 @@ function(build_post_shader shader_type block script)
         DEPENDS "${spv}" "${header}" "${reflect}" VERBATIM)
 endfunction()
 
-foreach(pass gradcd bound hvwt nyq2 area green nyqref rbpm pmrbint gcorr chroma final)
+foreach(pass gradcd bound hvwt nyq2 area green nyqref rbpm pmrbint gcorr chroma final tca_axes tca_guide tca3fast)
     set(source "${post_shader_dir}/amaze/${pass}.glsl")
     set(comp "${out}/amaze_${pass}.comp")
     set(header "${out}/amaze_${pass}.hpp")

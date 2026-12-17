@@ -36,12 +36,25 @@ public class TunableSettingsManager {
         return value;
     }
 
+    private static final String DEMOSAIC_KEY = "pref_tunable_postpipeline_demosaicingmethod";
+
     private static String migrateOption(String key, String value) {
+        // Old backups serialized the numeric slider as a floating-point value.
+        if (DEMOSAIC_KEY.equals(key)) {
+            if ("0.0".equals(value)) return "0";
+            if ("1.0".equals(value)) return "1";
+        }
         return MERGE_TYPE_KEY.equals(key) ? canonicalMergeType(value) : value;
     }
 
     public static void migrateTunables(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        if (prefs.contains(DEMOSAIC_KEY)) {
+            Object method = prefs.getAll().get(DEMOSAIC_KEY);
+            if (method instanceof Number) {
+                prefs.edit().putString(DEMOSAIC_KEY, migrateOption(DEMOSAIC_KEY, method.toString())).apply();
+            }
+        }
         String mergeType = prefs.getString(MERGE_TYPE_KEY, null);
         String migrated = migrateOption(MERGE_TYPE_KEY, mergeType);
         if (mergeType != null && !mergeType.equals(migrated)) {

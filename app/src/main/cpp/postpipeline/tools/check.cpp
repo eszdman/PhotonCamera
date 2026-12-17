@@ -211,11 +211,18 @@ void checkTunables() {
     shot.loadTunables({{"pref_tunable_postpipeline_tonepipeline", "sky"}});
     require(shot.graph.tonePipeline == Graph::TonePipeline::curve, "retired tone preference");
     require(shot.linear.esd3d.luma == ESD3D2{}.luma && shot.bayer.hlInpaintOpposed &&
-            shot.linearSettings().demosaicing == Demosaicing::amaze, "reload annotation defaults");
+            shot.linearSettings().demosaicing == Demosaicing::tca3fast, "reload annotation defaults");
     require(shot.graph.denoiser == Graph{}.denoiser && shot.kernelDenoise.colorScale == 0,
             "denoiser defaults");
-    shot.graph.demosaicingMethod = 0;
-    require(shot.linearSettings().demosaicing == Demosaicing::legacy, "Bayer demosaicing preference");
+    constexpr auto method = "pref_tunable_postpipeline_demosaicingmethod";
+    shot.loadTunables({{method, "0"}});
+    require(shot.linearSettings().demosaicing == Demosaicing::legacy, "legacy demosaicing preference");
+    shot.loadTunables({{method, "1"}});
+    require(shot.linearSettings().demosaicing == Demosaicing::amaze, "AMaZE preference");
+    shot.loadTunables({{method, "retired"}});
+    require(shot.linearSettings().demosaicing == Demosaicing::tca3fast, "unknown demosaicing preference");
+    shot.loadTunables({{method, "tca3fast"}});
+    require(shot.linearSettings().demosaicing == Demosaicing::tca3fast, "TCA3Fast selector");
     shot.mergedRgb = true;
     require(shot.linearSettings().demosaicing == Demosaicing::mergedRgb, "merged RGB input");
     shot.sensorMode = -2;
@@ -274,6 +281,51 @@ int main(int argc, char** argv) try {
     require(halfValue(edgeRgb[site]) > .1f && halfValue(edgeRgb[site + 1]) > .1f, "AMaZE FP16 edge weights");
     require(renderMergedLinear(context, image, raw, sensor, s) == reference,
             "calibration or tile seam changed AMaZE");
+    s.tileSize = 64;
+    s.demosaicing = Demosaicing::tca3fast;
+    auto tca = renderLinear(context, image, cfa, s);
+    checkFinite(tca);
+    require(tca != reference, "TCA3Fast did not change chroma");
+    s.tileSize = 1024;
+    require(tca == renderLinear(context, image, cfa, s), "TCA tile seam");
+    for (int y = 0; y < image.y; ++y) for (int x = 0; x < image.x; ++x) {
+        int i = y * image.x + x, channel = (x & 1) + (y & 1);
+        require(uint16_t(tca[2 * i + channel / 2] >> (16 * (channel & 1))) == raw[i],
+                "TCA changed a measured CFA sample");
+    }
+    // A red or blue diagonal over constant G must not stamp a checkerboard
+    // into G. Cross the tile boundary and test both even and odd centers.
+    s.tileSize = 64;
+    s.demosaicing = Demosaicing::tca3fast;
+    for (int color : {0, 2}) for (int phase : {0, 1}) {
+        auto line = cfa;
+        for (int y = 0; y < image.y; ++y) for (int x = 0; x < image.x; ++x) {
+            float coverage = std::clamp(3.5f - std::abs(x - y + phase), 0.f, 1.f);
+            line[y * image.x + x] = .0625f + ((x & 1) + (y & 1) == color ? .09375f * coverage : 0.f);
+        }
+        auto rgb = renderLinear(context, image, line, s);
+        for (int y = 16; y < image.y - 16; ++y) for (int x = y - 8; x <= y + 8; ++x) {
+            float green = halfValue(uint16_t(rgb[2 * (y * image.x + x)] >> 16));
+            require(std::abs(green - .0625f) < .001f, "TCA3Fast false green on a chromatic diagonal");
+        }
+    }
+    // A smooth color wave over flat green must have the same contrast on
+    // sampled rows and interpolated rows. A G-only check misses 2x2 color.
+    for (int color : {0, 2}) for (bool vertical : {false, true}) {
+        auto wave = [&](int x, int y) {
+            float u = float(vertical ? y : x) + .3f;
+            float value = .33f + .07f * std::cos(.392699082f * u); // 16 pixels
+            return value * value - .0004f;
+        };
+        auto input = cfa;
+        for (int y = 0; y < image.y; ++y) for (int x = 0; x < image.x; ++x)
+            input[y * image.x + x] = (x & 1) + (y & 1) == color ? wave(x, y) : .0625f;
+        auto rgb = renderLinear(context, image, input, s);
+        for (int y = 16; y < image.y - 16; ++y) for (int x = 16; x < image.x - 16; ++x) {
+            float value = halfValue(uint16_t(rgb[2 * (y * image.x + x) + color / 2]));
+            require(std::abs(value - wave(x, y)) < .0032f, "TCA3Fast phase-dependent color ripple");
+        }
+    }
     s.demosaicing = Demosaicing::monochrome;
     auto mono = renderLinear(context, image, cfa, s);
     for (size_t i = 0; i < raw.size(); ++i)
@@ -305,6 +357,7 @@ int main(int argc, char** argv) try {
     require(repaired != renderMergedLinear(context, image, raw, sensor, s),
             "opposed highlight switch had no effect");
     PostPipelineSettings options;
+    require(options.linearSettings().demosaicing == Demosaicing::tca3fast, "default Bayer demosaicing");
     options.linear.noiseS = .0001f;
     options.linear.noiseO = .000001f;
     options.linear.denoise = true;

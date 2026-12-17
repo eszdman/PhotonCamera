@@ -87,7 +87,7 @@ using namespace shaders;
 
 bool ESD3D2::enabledFor(const LinearSettings& settings) const {
     return settings.denoise && enable &&
-           (settings.demosaicing == Demosaicing::amaze || settings.demosaicing == Demosaicing::legacy ||
+           (usesBayerTiles(settings.demosaicing) || settings.demosaicing == Demosaicing::legacy ||
             settings.demosaicing == Demosaicing::mergedRgb);
 }
 

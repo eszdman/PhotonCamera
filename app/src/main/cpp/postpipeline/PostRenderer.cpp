@@ -10,7 +10,7 @@
 
 namespace photon::post {
 Size amazeWindow(Size image, const LinearSettings& settings) {
-    if (settings.demosaicing != Demosaicing::amaze) return {};
+    if (!usesBayerTiles(settings.demosaicing)) return {};
     // Balance even-width tiles so a short last tile doesn't execute an entire
     // full-sized scratch window. Every tile origin keeps the same Bayer phase.
     auto extent = [&](int length) {
@@ -25,8 +25,8 @@ namespace {
 Size validateInput(Size image, size_t count, const LinearSettings& settings) {
     if (image.x <= 0 || image.y <= 0 || image.x % 2 || image.y % 2 || count != uint64_t(image.x) * image.y)
         throw std::invalid_argument("Expected an even image with one CFA sample per pixel");
-    if (settings.demosaicing == Demosaicing::amaze && (settings.tileSize <= 0 || settings.tileSize % 2))
-        throw std::invalid_argument("AMaZE tile size must be positive and even");
+    if (usesBayerTiles(settings.demosaicing) && (settings.tileSize <= 0 || settings.tileSize % 2))
+        throw std::invalid_argument("Bayer tile size must be positive and even");
     if (!std::isfinite(settings.noiseS) || !std::isfinite(settings.noiseO) || settings.noiseS < 0 ||
         settings.noiseO < 0)
         throw std::invalid_argument("Invalid post noise model");

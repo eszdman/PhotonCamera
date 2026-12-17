@@ -20,7 +20,11 @@ namespace photon::post {
 struct Size {
     std::int32_t x, y;
 };
-enum class Demosaicing { amaze, legacy, quad, monochrome, mergedRgb };
+enum class Demosaicing { amaze, legacy, quad, monochrome, mergedRgb, tca3fast };
+// TCA3Fast shares the AMaZE tile and denoising contract, but builds its own guide.
+inline constexpr bool usesBayerTiles(Demosaicing method) {
+    return method == Demosaicing::amaze || method == Demosaicing::tca3fast;
+}
 
 struct LinearParameters {
     settings::ABLC blackLevels;

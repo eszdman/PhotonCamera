@@ -39,7 +39,7 @@ def compile_pass(source, root, interface, glsl, header):
     resources = [(key, 'rg16f' if key in paired else fmt, output) for key, fmt, output in resources]
 
     name = source.stem
-    if name == 'gradcd':
+    if name in ('gradcd', 'tca_axes', 'tca_guide'):
         resources = [(key, 'r16f' if key == 'u_cfa' else fmt, out) for key, fmt, out in resources]
     local_x, local_y = 16, 8
     declarations = ['#version 450',

@@ -8,10 +8,16 @@
 
 namespace photon::post::settings {
 struct PostPipeline {
-    TUNABLE("Demosaic", "Demosaicing Method",
-            "0 = Demosaic (compatibility mode), 1 = New demosaicing (better quality)",
-            0.0f, 1.0f, 1.0f)
-    int demosaicingMethod = 1;
+    // Keep the original preference key and numeric values for existing profiles.
+    enum class BayerMethod {
+        tca3fast TUNABLE_LABEL("TCA3Fast"),
+        amaze TUNABLE_VALUE("1") TUNABLE_LABEL("AMaZE"),
+        legacy TUNABLE_VALUE("0") TUNABLE_LABEL("Legacy (compatibility)")
+    };
+
+    TUNABLE_OPTION("Demosaic", "Demosaicing Method",
+            "Choose how to reconstruct color from Bayer RAW. TCA3Fast uses a three-pass directional filter.")
+    BayerMethod demosaicingMethod = BayerMethod::tca3fast;
 
     enum class Denoiser {
         // Keep the default first: retired preference values resolve to the first choice.
@@ -71,7 +77,10 @@ LinearSettings PostPipelineSettings::linearSettings() const {
     if (sensorMode == -2) return {linear, Demosaicing::quad};
     if (sensorMode == 4) return {linear, Demosaicing::monochrome};
     if (mergedRgb) return {linear, Demosaicing::mergedRgb};
-    return {linear, graph.demosaicingMethod == 0 ? Demosaicing::legacy : Demosaicing::amaze};
+    using Method = settings::PostPipeline::BayerMethod;
+    if (graph.demosaicingMethod == Method::tca3fast) return {linear, Demosaicing::tca3fast};
+    if (graph.demosaicingMethod == Method::legacy) return {linear, Demosaicing::legacy};
+    return {linear, Demosaicing::amaze};
 }
 
 namespace {
@@ -79,7 +88,7 @@ using Graph = settings::PostPipeline;
 
 bool usesDenoiser(const LinearSettings& linear, const CaptureStages* capture, Graph::Denoiser denoiser) {
     return capture && linear.denoise && capture->settings.graph.denoiser == denoiser &&
-        (linear.demosaicing == Demosaicing::amaze || linear.demosaicing == Demosaicing::legacy ||
+        (usesBayerTiles(linear.demosaicing) || linear.demosaicing == Demosaicing::legacy ||
          linear.demosaicing == Demosaicing::mergedRgb);
 }
 
@@ -112,6 +121,7 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         if (linear->bayer) nodes.add(node::Bayer2Float, *linear->bayer, linear->offset);
 
         switch (settings.demosaicing) {
+        case Demosaicing::tca3fast:
         case Demosaicing::amaze:      nodes.add(node::Amaze); break;
         case Demosaicing::legacy:     nodes.add(node::Demosaic); break;
         case Demosaicing::quad:       nodes.add(node::DemosaicQuad); break;
