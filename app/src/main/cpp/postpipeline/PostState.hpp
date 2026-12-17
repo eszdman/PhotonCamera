@@ -9,6 +9,7 @@ namespace photon { class GpuTimings; }
 namespace photon::post {
 using Scalar = Plane<Format::r16f>;
 using Sdr = Plane<Format::rgba8>;
+using Sdr10 = Plane<Format::rgba10>;
 
 // The longest AMaZE stencil chain reaches at most 30 pixels into the tile
 // border. The gradient pass mirrors whole-image CFA coordinates within this skirt.
@@ -33,6 +34,8 @@ struct PostState {
     Rgba destination;
     Scalar mergedBayer{};
     Rgba alternate{};
+    Sdr display8{};
+    Sdr10 display10{};
     FramePasses passes{gpu, sequence};
 
     RgbaImage freshKernelMap{};
@@ -60,6 +63,7 @@ struct PostState {
     }
     Scalar uploadCalibrated(const std::vector<float>& values, Size size) const;
     Sdr sdr(Size size) const;
+    Sdr10 sdr10(Size size) const;
     Sdr uploadSdr(const SdrImage& image) const;
     Plane<Format::r32f> uploadR32f(const std::vector<float>& values, Size size) const;
     Plane<Format::rgba32f> uploadRgba32f(const std::vector<float>& values, Size size) const;
@@ -69,6 +73,7 @@ struct PostState {
     SampledR16f uploadLinearR16f(const std::vector<uint16_t>& texels, Size size) const;
     void download(const Resources& buffers, bool resumeStage = true);
     std::shared_ptr<kp::TensorT<uint32_t>> readbackSdr(const Sdr& plane, bool resumeStage = true);
+    std::shared_ptr<kp::TensorT<uint32_t>> readbackSdr10(const Sdr10& plane, bool resumeStage = true);
     std::vector<uint32_t> readbackRgba(const Rgba& plane);
 
     Sdr displayOutput{};

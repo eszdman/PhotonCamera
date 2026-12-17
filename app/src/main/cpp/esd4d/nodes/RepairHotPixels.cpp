@@ -66,8 +66,8 @@ struct Samples : std::vector<const BurstFrame*> {
     }
     int lane(size_t site) const { return int(2 * ((site / width) & 1) + (site & 1)); }
     float read(const BurstFrame& frame, size_t i, int channel) const {
-        if (frame.packedRaw10.empty()) return halfValue(frame.pixels[i]);
-        const auto* bytes = frame.packedRaw10.data() + i + i / 4;
+        if (!frame.hasPacked()) return halfValue(frame.pixels[i]);
+        const auto* bytes = frame.packedData() + i + i / 4;
         const auto raw = ((bytes[0] | (unsigned(bytes[1]) << 8)) >> ((i & 3) * 2)) & 1023;
         return normalized[channel][raw];
     }
@@ -229,7 +229,7 @@ std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, 
     const unsigned planeWords = unsigned((pixels + 31) / 32);
     const auto& alternate = *samples[samples.size() / 2];
     const bool shadows = useShadowVotes(samples, noise);
-    const bool packed = !alternate.packedRaw10.empty();
+    const bool packed = alternate.hasPacked();
     const size_t bytes = packed ? (pixels * 10 + 7) / 8 : pixels * 2;
     const size_t probeWords = shadows ? (bytes + 3) / 4 : 1;
     const auto maxRange = gpu.getDeviceProperties().limits.maxStorageBufferRange;
@@ -251,7 +251,7 @@ std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, 
     auto probe = gpu.tensorT<uint32_t>(probeWords, memory);
     probe->data()[probeWords - 1] = 0;
     if (shadows) {
-        if (packed) std::memcpy(probe->data(), alternate.packedRaw10.data(), bytes);
+        if (packed) std::memcpy(probe->data(), alternate.packedData(), bytes);
         else std::memcpy(probe->data(), alternate.pixels.data(), bytes);
     }
     auto candidates = gpu.tensorT<uint32_t>(countIndex + 1 + listCapacity, Memory::eHost);

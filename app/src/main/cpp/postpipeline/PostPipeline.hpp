@@ -82,6 +82,8 @@ struct ToneSettings {
     settings::AutoExposureCurve exposure;
     settings::Initial initial;
     settings::ModernInitial modern;
+    // Render and tag the display signal in Display P3 instead of sRGB.
+    bool displayP3 = false;
     // Row-major camera color transforms.
     std::array<float, 9> sensorToIntermediate{1, 0, 0, 0, 1, 0, 0, 0, 1};
     std::array<float, 9> intermediateToSRGB{1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -103,6 +105,8 @@ struct PostPipelineSettings {
     ToneSettings tone;
     settings::DeconvolutionSharpening sharpening;
     DisplaySettings display;
+    // Request a packed RGBA1010102 display sink instead of RGBA8.
+    bool tenBitOutput = false;
     // Set wideAspect only when the capture controller has not already zoom-cropped the sensor.
     bool wideAspect = false;
     using Preferences = std::unordered_map<std::string, std::string>;
@@ -127,6 +131,7 @@ SdrImage renderPostPipeline(gpu::ComputeContext&, Size image, const std::vector<
 struct SdrReadback {
     Size size;
     std::shared_ptr<const uint32_t> pixels;
+    bool tenBit = false;
 };
 SdrReadback renderPostReadback(gpu::ComputeContext&, Size image, const uint16_t* merged,
                                std::size_t sampleCount, const PostPipelineSettings&, SdrImage* ultraHdrGainMap,

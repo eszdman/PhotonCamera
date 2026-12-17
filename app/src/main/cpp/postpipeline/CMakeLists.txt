@@ -196,7 +196,9 @@ post_fragment(correctingflow "${post_shader_dir}/CorrectingFlow/correctingflow.g
 post_fragment(lsharpening3 "${post_shader_dir}/sharpening/lsharpening3.glsl")
 foreach(watermark RANGE 0 1)
     post_fragment(rotate${watermark} "${post_shader_dir}/RotateWatermark/addwatermark_rotate.glsl" --zero-border InputBuffer --unorm-output --define WATERMARK=${watermark})
+    post_fragment(rotate${watermark}_10 "${post_shader_dir}/RotateWatermark/addwatermark_rotate.glsl" --zero-border InputBuffer --unorm10-output --define WATERMARK=${watermark})
 endforeach()
+post_fragment(quantize10 "${post_shader_dir}/quantize10.glsl" --unorm10 InputBuffer --unorm-output)
 set(initial_args --large --define EXPOCURVE=1
     --scalar ExposureCurve)
 foreach(hsv RANGE 0 1)
@@ -225,7 +227,7 @@ set(histogram_gather "${post_shader_dir}/histogram_gather.glsl")
 post_fragment(gather_rgba16f "${histogram_gather}" --compute 16 8 --define PIXEL_BITS=64)
 post_fragment(gather_rgba8 "${histogram_gather}" --compute 16 8 --define PIXEL_BITS=32 --unorm InputBuffer)
 post_fragment(gather_r16f "${histogram_gather}" --compute 16 8 --define PIXEL_BITS=16 --scalar InputBuffer)
-post_fragment(scene_luma "${post_shader_dir}/ultrahdr/sceneluma.glsl" --zero-border InputBuffer --scalar Output)
+post_fragment(scene_luma "${post_shader_dir}/ultrahdr/sceneluma.glsl" --large --zero-border InputBuffer --scalar Output)
 post_fragment(hdr_gainmap "${post_shader_dir}/ultrahdr/gainmap.glsl" --scalar LBuffer --unorm InputBuffer --unorm-output)
 # Visit exactly the shader types whose modules are embedded below.
 set(post_catalog_includes "")

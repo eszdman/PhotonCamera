@@ -22,13 +22,15 @@ import java.nio.charset.StandardCharsets;
 public final class UltraHdrGalleryUtil {
 
     private static final String TAG = "UltraHdrGalleryUtil";
-    private static final int SCAN_BYTES = 64 * 1024;
+    private static final int SCAN_BYTES = 256 * 1024;
     private static final byte[] XMP_NS = "http://ns.adobe.com/xap/1.0/\0"
             .getBytes(StandardCharsets.US_ASCII);
     private static final byte[] HDRGM_NS = "hdr-gain-map".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] MPF_SIG = new byte[]{'M', 'P', 'F', 0};
     private static final byte[] ISO_NS = "urn:iso:std:iso:ts:21496:-1"
             .getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ICC_SIG =
+            {'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0};
 
     private UltraHdrGalleryUtil() {
     }
@@ -70,9 +72,33 @@ public final class UltraHdrGalleryUtil {
      * {@code hdr-gain-map} namespace). Never decodes image data.
      */
     public static boolean isUltraHdrImage(Context context, Uri uri) {
+        return scanHeader(context, uri).ultraHdr;
+    }
+
+    /** Cheap wide-gamut detection used by the viewer's window color mode. */
+    public static boolean isWideGamutImage(Context context, Uri uri) {
+        return scanHeader(context, uri).wideGamut;
+    }
+
+    /** Result of one 256 KB header scan. */
+    public static final class HeaderState {
+        public final boolean ultraHdr;
+        public final boolean wideGamut;
+
+        HeaderState(boolean ultraHdr, boolean wideGamut) {
+            this.ultraHdr = ultraHdr;
+            this.wideGamut = wideGamut;
+        }
+    }
+
+    /**
+     * Reads one header window and returns both Ultra HDR and wide-gamut state,
+     * so a viewer page does not read the same file twice before it binds.
+     */
+    public static HeaderState scanHeader(Context context, Uri uri) {
         try (InputStream in = context.getContentResolver().openInputStream(uri)) {
             if (in == null) {
-                return false;
+                return new HeaderState(false, false);
             }
             byte[] buffer = new byte[SCAN_BYTES];
             int total = 0;
@@ -82,11 +108,13 @@ public final class UltraHdrGalleryUtil {
                 total += read;
             }
             if (isHeifHeader(buffer, total)) {
-                return containsHeifGainMapMarkers(buffer, total);
+                return new HeaderState(containsHeifGainMapMarkers(buffer, total),
+                        containsHeifWideGamut(buffer, total));
             }
-            return containsUltraHdrMarkers(buffer, total);
+            return new HeaderState(containsUltraHdrMarkers(buffer, total),
+                    containsWideGamutJpegMarkers(buffer, total));
         } catch (IOException e) {
-            return false;
+            return new HeaderState(false, false);
         }
     }
 
@@ -152,6 +180,92 @@ public final class UltraHdrGalleryUtil {
                 || indexOf(data, 0, length, ISO_NS) >= 0;
     }
 
+    /**
+     * Scans JPEG APP2 ICC_PROFILE segments. An embedded RGB profile that is
+     * not profiled as sRGB means the pixels are wide gamut (the app writes a
+     * Display P3 profile containing the compact profile's {@code sP3C}
+     * description).
+     */
+    public static boolean containsWideGamutJpegMarkers(byte[] data, int length) {
+        if (data == null || length < 4) {
+            return false;
+        }
+        int pos = 0;
+        while (pos + 4 <= length) {
+            if ((data[pos] & 0xFF) != 0xFF) {
+                pos++;
+                continue;
+            }
+            int marker = data[pos + 1] & 0xFF;
+            if (marker == 0xD8 || marker == 0xD9) {
+                pos += 2;
+                continue;
+            }
+            if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+                pos += 2;
+                continue;
+            }
+            int segmentLength = ((data[pos + 2] & 0xFF) << 8) | (data[pos + 3] & 0xFF);
+            if (segmentLength < 2 || pos + 2 + segmentLength > length) {
+                break;
+            }
+            int start = pos + 4;
+            int end = pos + 2 + segmentLength;
+            if (marker == 0xE2 && startsWith(data, start, end, ICC_SIG)) {
+                int profileStart = start + ICC_SIG.length + 2;
+                if (profileStart + 132 < end) {
+                    // ICC header: model at +12, tag count at +128.
+                    boolean rgb = data[profileStart + 16] == 'R'
+                            && data[profileStart + 17] == 'G'
+                            && data[profileStart + 18] == 'B'
+                            && data[profileStart + 19] == ' ';
+                    int tagCount = ((data[profileStart + 128] & 0xFF) << 24)
+                            | ((data[profileStart + 129] & 0xFF) << 16)
+                            | ((data[profileStart + 130] & 0xFF) << 8)
+                            | (data[profileStart + 131] & 0xFF);
+                    if (rgb && tagCount > 0 && tagCount < 256) {
+                        String desc = new String(data, profileStart, end - profileStart,
+                                StandardCharsets.ISO_8859_1);
+                        if (!desc.contains("sRGB")) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            pos += 2 + segmentLength;
+        }
+        return false;
+    }
+
+    /**
+     * Finds a HEIF {@code colr} property with Display P3 primaries (12) or an
+     * embedded ICC profile. A simple byte scan is enough for the header window:
+     * the property box carries {@code colr} + {@code nclx}/{@code prof}.
+     */
+    public static boolean containsHeifWideGamut(byte[] data, int length) {
+        if (data == null || length < 16) {
+            return false;
+        }
+        for (int i = 0; i + 12 <= length; i++) {
+            if (data[i] != 'c' || data[i + 1] != 'o' || data[i + 2] != 'l'
+                    || data[i + 3] != 'r') {
+                continue;
+            }
+            if (data[i + 4] == 'p' && data[i + 5] == 'r' && data[i + 6] == 'o'
+                    && data[i + 7] == 'f') {
+                return true;
+            }
+            if (data[i + 4] == 'n' && data[i + 5] == 'c' && data[i + 6] == 'l'
+                    && data[i + 7] == 'x' && i + 10 < length) {
+                int primaries = ((data[i + 8] & 0xFF) << 8) | (data[i + 9] & 0xFF);
+                if (primaries == 12 || primaries == 11) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static boolean isHeifHeader(byte[] data, int length) {
         if (data == null || length < 12) {
             return false;
@@ -166,12 +280,21 @@ public final class UltraHdrGalleryUtil {
      * {@link ActivityInfo#COLOR_MODE_HDR} window.
      */
     public static void setWindowHdr(Activity activity, boolean enabled) {
+        setWindowColorMode(activity,
+                enabled ? ActivityInfo.COLOR_MODE_HDR : ActivityInfo.COLOR_MODE_DEFAULT);
+    }
+
+    /**
+     * Sets the window color mode. HDR lets HWUI apply a bitmap gain map on a
+     * hardware canvas; WIDE_COLOR_GAMUT lets SDR Display P3 surfaces show
+     * their full gamut on capable panels.
+     */
+    public static void setWindowColorMode(Activity activity, int colorMode) {
         if (activity == null) {
             return;
         }
         try {
-            activity.getWindow().setColorMode(
-                    enabled ? ActivityInfo.COLOR_MODE_HDR : ActivityInfo.COLOR_MODE_DEFAULT);
+            activity.getWindow().setColorMode(colorMode);
         } catch (Exception e) {
             Log.d(TAG, "Failed to set window color mode: " + e);
         }

@@ -108,6 +108,18 @@ def generate(args):
         cpp.append('    static_assert(sizeof(Parameters) <= 128);')
     gl += ['};','const int yOffset = 0;']
     bindings = []
+    if args.unorm10 or args.unorm10_output:
+        gl.append('''
+vec4 unpackRGBA1010102(uint v) {
+    return vec4(float(v & 1023u), float((v >> 10) & 1023u),
+                float((v >> 20) & 1023u), float((v >> 30) & 3u))
+            / vec4(1023.0, 1023.0, 1023.0, 3.0);
+}
+uint packRGBA1010102(vec4 v) {
+    uvec4 q = uvec4(round(clamp(v, 0.0, 1.0) * vec4(1023.0, 1023.0, 1023.0, 3.0)));
+    return q.r | (q.g << 10) | (q.b << 20) | (q.a << 30);
+}
+''')
     fetch = []
     linear = []
     word_images = dict(item.split(':') for item in args.word_image)
@@ -138,7 +150,8 @@ def generate(args):
             bindings.append(binding)
             continue
         unorm = (args.unorm_output and key == output) or key in args.unorm
-        fmt = ('rgba32f' if key in args.float_image else 'rgba8' if unorm else 'r32f' if key in args.r32f else
+        unorm10 = key in args.unorm10 or (args.unorm10_output and key == output)
+        fmt = ('rgba32f' if key in args.float_image else 'rgba10' if unorm10 else 'rgba8' if unorm else 'r32f' if key in args.r32f else
                'r16f' if key in args.scalar else 'rg16f' if key in args.rg16f else 'rgba16f')
         writable = key == output or key in images
         cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}, {str(writable).lower()}> {key}{{}};')
@@ -151,7 +164,8 @@ def generate(args):
                 raise ValueError(f"{key}: linear filtering requires a sampled half image")
             linear.append(f'if (id == {i}) return textureLod({name}, uv, 0.0);')
         if writable:
-            value = 'uvec4(packUnorm4x8(v), 0u, 0u, 0u)' if fmt == 'rgba8' else 'v'
+            value = ('uvec4(packUnorm4x8(v), 0u, 0u, 0u)' if fmt == 'rgba8' else
+                     'uvec4(packRGBA1010102(v), 0u, 0u, 0u)' if fmt == 'rgba10' else 'v')
             writer = f'store_{key}' if key in images else 'postWriteOutput'
             gl.append(f'void {writer}(ivec2 p, vec4 v) {{ imageStore({name}, p, {value}); }}')
             if key != output:
@@ -161,6 +175,8 @@ def generate(args):
             value = f'texelFetch({name}, p, 0)'
             if fmt == 'rgba8':
                 value = f'unpackUnorm4x8({value}.r)'
+            elif fmt == 'rgba10':
+                value = f'unpackRGBA1010102({value}.r)'
             fetch.append(f'case {i}: return {value};')
     cpp.append(binding_list(bindings))
     zero_border = [f'if (id == {resources.index(name)} && (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,s)))) return vec4(0);'
@@ -192,6 +208,7 @@ def generate(args):
     else:
         as_rgba = {'float':f'vec4({output},0,0,1)', 'vec2':f'vec4({output},0,1)',
                    'vec3':f'vec4({output},1)', 'vec4':output}[kind]
+
         gl += [body, f'void main() {{ ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = sizes[{n-1}];',
                'if(any(greaterThanEqual(p,s))) return;', f'runFragment(); postWriteOutput(p, {as_rgba}); }}']
     write_if_changed(args.comp, '\n'.join(gl)+'\n')
@@ -212,6 +229,8 @@ if __name__ == '__main__':
     parser.add_argument('--word-image', action='append', default=[])
     parser.add_argument('--zero-border', action='append', default=[])
     parser.add_argument('--unorm-output', action='store_true')
+    parser.add_argument('--unorm10', action='append', default=[])
+    parser.add_argument('--unorm10-output', action='store_true')
     parser.add_argument('--large', action='store_true')
     parser.add_argument('--compute', nargs=2, type=int)
     generate(parser.parse_args())

@@ -7,6 +7,7 @@ import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.PointF;
@@ -48,7 +49,9 @@ import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestManager;
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView;
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.circularbarlib.util.Motion;
+import com.particlesdevs.photoncamera.control.Vibration;
 import com.particlesdevs.photoncamera.databinding.FragmentGalleryImageViewerBinding;
 import com.particlesdevs.photoncamera.gallery.adapters.ImageAdapter;
 import com.particlesdevs.photoncamera.gallery.adapters.ImageGridAdapter;
@@ -75,7 +78,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrStateListener {
+public class ImageViewerFragment extends Fragment
+        implements ImageAdapter.HdrStateListener, ImageAdapter.P3StateListener {
     private List<GalleryItem> galleryItems=new ArrayList<>(0);
     private ExifDialogViewModel exifDialogViewModel;
     private ViewPager2 viewPager;
@@ -152,6 +156,9 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     private SSIVListener ssivListener = new SSIVListener() {
         @Override public void onScaleChanged(float newScale, int origin) {
             updateScaleText();
+            if (origin == SubsamplingScaleImageView.ORIGIN_DOUBLE_TAP_ZOOM && vibration != null) {
+                vibration.zoomDetent();
+            }
             if (viewPager != null) {
                 CustomSSIV cur = getCurrentSSIV();
                 if (cur != null && cur.isReady()) {
@@ -182,7 +189,14 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         bubble.animate().alpha(0f).setDuration(Motion.durationShort2(bubble.getContext()))
                 .withEndAction(() -> bubble.setVisibility(View.GONE)).start();
     };
+    /**
+     * Gallery chrome (top/bottom controls) state for photo pages. Video pages
+     * always hide it so only the player controls show; swiping back to a
+     * photo restores this value.
+     */
+    private boolean galleryChromeVisible;
     private GalleryViewModel viewModel;
+    private Vibration vibration;
     private ViewPager2.OnPageChangeCallback pageCallback;
     // Wait for a swipe to settle before starting histogram analysis.
     private final Runnable histogramUpdate = () -> {
@@ -251,6 +265,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (viewPager != null) {
             viewPager.removeCallbacks(histogramUpdate);
         }
+        if (adapter != null) adapter.releaseVideoPlayer();
         if (descriptionBlurClock != null) {
             ValueAnimator clock = descriptionBlurClock;
             descriptionBlurClock = null;
@@ -346,8 +361,10 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             }
             adapter = new ImageAdapter(this.galleryItems);
             adapter.setImageLoader(requireContext(), imageRequests);
+            adapter.setVideoPlaybackListener(ImageViewerFragment.this::onVideoPlayingChanged);
             adapter.setImageViewClickListener(ImageViewerFragment.this::onImageViewClicked);
             adapter.setHdrStateListener(this);
+            adapter.setP3StateListener(this);
             if (ssivListener != null) adapter.setSsivListener(ssivListener);
             adapter.setImageEventListener(new SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 @Override public void onReady() {
@@ -379,6 +396,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             initLinearRecyclerAdapter(galleryItems);
             viewPager.setCurrentItem(seek_position, false);
             rememberTransitionImage(seek_position);
+            viewPager.post(() -> updateChromeForPosition(seek_position));
             // Eagerly preload previews for the window so neighbor pages show a placeholder (no black).
             adapter.preloadPreviews(seek_position);
             linearRecyclerView.post(() -> linearRecyclerView.scrollToPosition(seek_position));
@@ -428,6 +446,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     public void onViewCreated(@NonNull View view, Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         deleteFeedback = view.findViewById(R.id.viewer_delete_feedback);
+        vibration = PhotonCamera.getVibration();
         // Keep bottom controls above the transparent navigation bar.
         // The photo pager itself stays full-bleed behind it.
         View bottomControls = view.findViewById(R.id.bottom_controls_container);
@@ -460,7 +479,17 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 // Updating only thumbnail clicks leaves system Back targeting the
                 // originally opened tile while the snapshot shows a different image.
                 rememberTransitionImage(position);
-                updateScaleText();
+                if (vibration != null) vibration.pageSnap();
+                updateChromeForPosition(position);
+                boolean isVideo = adapter != null && adapter.isVideoPosition(position);
+                if (isVideo) {
+                    resetScaleText();
+                    if (adapter != null) adapter.prepareVideoAt(position);
+                } else {
+                    if (adapter != null) adapter.stopVideo();
+                    updateScaleText();
+                }
+                updateFileActions();
                 if (isCompareMode() && ssivListener != null) ssivListener.onPageSwitched();
                 linearRecyclerView.smoothScrollToPosition(position);
                 onPageHdrSelected(position);
@@ -475,7 +504,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                     if (prev == null) prev = getSsivAt(deferredReleasePos);
                     if (adapter != null) adapter.releaseHdrForPosition(prev, deferredReleasePos);
                     deferredReleasePos = -1;
-                    updateWindowHdrForVisible();
+                    updateWindowColorMode();
                 }
             }
         };
@@ -487,18 +516,26 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         super.onResume();
         if (fragmentGalleryImageViewerBinding != null)
             updateMiniExifVisibility();
+        if (fragmentGalleryImageViewerBinding != null && viewPager != null) {
+            updateChromeForPosition(viewPager.getCurrentItem());
+            updateFileActions();
+        }
+        if (adapter != null && viewPager != null
+                && isVideoPosition(viewPager.getCurrentItem())) {
+            adapter.prepareVideoAt(viewPager.getCurrentItem());
+        }
         if (adapter != null && viewPager != null) {
             int position = viewPager.getCurrentItem();
             seek_position = position;
             if (adapter.isHdrActive(position)) {
-                updateWindowHdrForVisible();
+                updateWindowColorMode();
                 updateHdrToggleUi(adapter.isHdrAvailable(position), true);
             } else {
                 CustomSSIV ssiv = getSsivAt(position);
                 if (ssiv != null) adapter.loadHdrForPosition(ssiv, position);
                 else viewPager.post(() -> adapter.loadHdrForPosition(getSsivAt(position), position));
                 updateHdrToggleUi(adapter.isHdrAvailable(position), false);
-                updateWindowHdrForVisible();
+                updateWindowColorMode();
             }
         }
     }
@@ -506,7 +543,9 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     @Override public void onPause() {
         super.onPause();
         if (viewPager != null) seek_position = viewPager.getCurrentItem();
-        UltraHdrGalleryUtil.setWindowHdr(getActivity(), false);
+        if (adapter != null) adapter.pauseVideo();
+        UltraHdrGalleryUtil.setWindowColorMode(
+                getActivity(), ActivityInfo.COLOR_MODE_DEFAULT);
         if (adapter != null && viewPager != null) {
             int position = viewPager.getCurrentItem();
             updateHdrToggleUi(adapter.isHdrAvailable(position), false);
@@ -534,24 +573,40 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (cur == null) cur = getSsivAt(position);
         if (cur != null) adapter.loadHdrForPosition(cur, position);
         else viewPager.post(() -> adapter.loadHdrForPosition(getSsivAt(position), position));
-        updateWindowHdrForVisible();
+        updateWindowColorMode();
     }
 
-    private void updateWindowHdrForVisible() {
+    private void updateWindowColorMode() {
         if (getActivity() == null || adapter == null || viewPager == null || !isResumed()) return;
-        if (isCompareMode()) {
-            UltraHdrGalleryUtil.setWindowHdr(getActivity(), adapter.isHdrActive(viewPager.getCurrentItem()));
+        int current = viewPager.getCurrentItem();
+        boolean needHdr = adapter.isHdrActive(current);
+        boolean needWide = adapter.isWideGamut(current);
+        if (!isCompareMode() && deferredReleasePos != -1) {
+            needHdr |= adapter.isHdrActive(deferredReleasePos);
+            needWide |= adapter.isWideGamut(deferredReleasePos);
+        }
+        if (needHdr) {
+            UltraHdrGalleryUtil.setWindowColorMode(
+                    getActivity(), ActivityInfo.COLOR_MODE_HDR);
             return;
         }
-        boolean needHdr = adapter.isHdrActive(viewPager.getCurrentItem());
-        if (!needHdr && deferredReleasePos != -1) needHdr = adapter.isHdrActive(deferredReleasePos);
-        UltraHdrGalleryUtil.setWindowHdr(getActivity(), needHdr);
+        UltraHdrGalleryUtil.setWindowColorMode(getActivity(), needWide
+                ? ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+                : ActivityInfo.COLOR_MODE_DEFAULT);
     }
 
     @Override public void onHdrStateChanged(int position, boolean isHdr) {
         if (getActivity() != null && viewPager != null && position == viewPager.getCurrentItem()) {
-            updateWindowHdrForVisible();
+            updateWindowColorMode();
             updateHdrToggleUi(adapter != null && adapter.isHdrAvailable(position), isHdr);
+        }
+    }
+
+    @Override public void onP3StateChanged(int position, boolean wideGamut) {
+        if (!isResumed()) return;
+        if (getActivity() != null && viewPager != null
+                && position == viewPager.getCurrentItem()) {
+            updateWindowColorMode();
         }
     }
 
@@ -559,10 +614,12 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (adapter == null || viewPager == null) return;
         int position = viewPager.getCurrentItem();
         if (!adapter.isHdrAvailable(position)) return;
+        if (vibration != null) vibration.toggle(!adapter.isHdrActive(position));
         CustomSSIV ssiv = getSsivAt(position);
         if (adapter.isHdrActive(position)) {
             adapter.releaseHdrForPosition(ssiv, position);
-            UltraHdrGalleryUtil.setWindowHdr(getActivity(), false);
+            // An active P3 base may still need WIDE_COLOR_GAMUT after HDR off.
+            updateWindowColorMode();
             updateHdrToggleUi(true, false);
         } else {
             adapter.loadHdrForPosition(ssiv, position);
@@ -578,7 +635,9 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void updateHdrToggleUi(boolean isUltraHdr, boolean isHdr) {
         if (fragmentGalleryImageViewerBinding == null || fragmentGalleryImageViewerBinding.hdrToggleText == null) return;
-        if (!isUltraHdr || !fragmentGalleryImageViewerBinding.getButtonsVisible()) {
+        boolean capable = getContext() != null
+                && UltraHdrGalleryUtil.isDeviceHdrCapable(getContext());
+        if (!isUltraHdr || !capable || !fragmentGalleryImageViewerBinding.getButtonsVisible()) {
             fragmentGalleryImageViewerBinding.hdrToggleText.setVisibility(View.GONE);
             return;
         }
@@ -611,28 +670,44 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     }
 
     private void onBack(View view) {
+        if (vibration != null) vibration.confirm();
         // Match system back: pop the nav graph; only finish when launched externally.
         if (navController != null && navController.navigateUp()) return;
         if (getActivity() != null) getActivity().finish();
     }
 
+    private boolean isVideoPosition(int position) {
+        return galleryItems != null && position >= 0 && position < galleryItems.size()
+                && galleryItems.get(position).isVideo();
+    }
+
     private void onQuickCompare(View view) {
+        if (isVideoPosition(viewPager.getCurrentItem())) {
+            if (vibration != null) vibration.reject();
+            Toast.makeText(getContext(), "Compare is available for photos only", Toast.LENGTH_SHORT).show();
+            return;
+        }
         int otherPosition = comparisonPosition();
         if (otherPosition >= 0) {
+            if (vibration != null) vibration.confirm();
             NavController navController = Navigation.findNavController(view);
             Bundle b = new Bundle(2);
             b.putInt(Constants.IMAGE1_KEY, viewPager.getCurrentItem());
             b.putInt(Constants.IMAGE2_KEY, otherPosition);
             navController.navigate(R.id.action_imageViewerFragment_to_imageCompareFragment, b);
-        } else Toast.makeText(getContext(), "No images to compare!", Toast.LENGTH_SHORT).show();
+        } else {
+            if (vibration != null) vibration.reject();
+            Toast.makeText(getContext(), "No images to compare!", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private int comparisonPosition() {
         if (isCurrentArchive() || galleryItems == null || galleryItems.size() < 2) return -1;
         int current = viewPager.getCurrentItem();
+        if (isVideoPosition(current)) return -1;
         for (int offset = 1; offset < galleryItems.size(); offset++) {
             int candidate = (current + offset) % galleryItems.size();
-            if (!galleryItems.get(candidate).getFile().isBurstArchive()) return candidate;
+            if (!galleryItems.get(candidate).getFile().isBurstArchive() && !isVideoPosition(candidate)) return candidate;
         }
         return -1;
     }
@@ -645,11 +720,23 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void updateFileActions() {
         if (fragmentGalleryImageViewerBinding == null) return;
+        int position = viewPager == null ? seek_position : viewPager.getCurrentItem();
         boolean archive = isCurrentArchive();
-        fragmentGalleryImageViewerBinding.bottomControlsContainer.edit.setVisibility(archive ? View.INVISIBLE : View.VISIBLE);
+        boolean video = isVideoPosition(position);
+        boolean mediaActionsHidden = archive || video;
+        fragmentGalleryImageViewerBinding.bottomControlsContainer.edit.setVisibility(mediaActionsHidden ? View.INVISIBLE : View.VISIBLE);
+        fragmentGalleryImageViewerBinding.bottomControlsContainer.exif.setVisibility(mediaActionsHidden ? View.INVISIBLE : View.VISIBLE);
         fragmentGalleryImageViewerBinding.topControlsContainer.galleryQuickCompareButton
-                .setVisibility(comparisonPosition() < 0 ? View.INVISIBLE : View.VISIBLE);
-        updateMiniExifVisibility();
+                .setVisibility(video || comparisonPosition() < 0 ? View.INVISIBLE : View.VISIBLE);
+        if (video) {
+            fragmentGalleryImageViewerBinding.setMiniExifVisible(false);
+            isExifVisible = false;
+            fragmentGalleryImageViewerBinding.setExifDialogVisible(false);
+            resetScaleText();
+            clearExifBlur();
+        } else {
+            updateMiniExifVisibility();
+        }
     }
 
     private void updateMiniExifVisibility() {
@@ -666,6 +753,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     }
 
     private void onGalleryButtonClick(View view) {
+        if (vibration != null) vibration.confirm();
         rememberTransitionImage(viewPager.getCurrentItem());
         Long id = viewModel.getTransitionImageId();
         androidx.navigation.fragment.FragmentNavigator.Extras extras = id == null ? null
@@ -676,7 +764,12 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void onEditButtonClick(View view) {
         if (isCurrentArchive()) return;
+        if (vibration != null) vibration.confirm();
         int position = viewPager.getCurrentItem();
+        if (isVideoPosition(position)) {
+            Toast.makeText(getContext(), "Video editing is not supported", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (galleryItems != null && getContext() != null) {
             GalleryItem galleryItem = galleryItems.get(position);
             String fileName = galleryItem.getFile().getDisplayName();
@@ -697,12 +790,16 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         if (requestCode == Constants.REQUEST_EDIT_IMAGE) {
             if (resultCode == Activity.RESULT_OK) exifDialogViewModel.invalidateAfterEdit();
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                if (vibration != null) vibration.confirm();
                 String savedFilePath = data.getData().getPath();
                 Toast.makeText(getContext(), "Saved : " + savedFilePath, Toast.LENGTH_LONG).show();
-                viewModel.fetchAllMedia();
-                initImageAdapter(viewModel.getCurrentFolderImages().getValue());
-                refreshLinearGridAdapter(viewModel.getCurrentFolderImages().getValue());
-                updateExif();
+                // Re-enumerate in the background, then rebuild the adapter with
+                // the fresh list on the main thread.
+                viewModel.fetchAllMedia(() -> {
+                    initImageAdapter(viewModel.getCurrentFolderImages().getValue());
+                    refreshLinearGridAdapter(viewModel.getCurrentFolderImages().getValue());
+                    updateExif();
+                });
             }
         }
     }
@@ -716,6 +813,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(getContext());
         builder.setMessage(R.string.sure_delete).setTitle(android.R.string.dialog_alert_title).setIcon(R.drawable.ic_delete).setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
                 .setPositiveButton(R.string.yes, (dialog, which) -> {
+                    if (vibration != null) vibration.confirm();
                     ImageFile file = (ImageFile) galleryItems.get(viewPager.getCurrentItem()).getFile();
                     pendingDeleteUri = file.getFileUri().toString();
                     GalleryFileOperations.deleteImageFiles(getActivity(), Collections.singletonList(file), this::handleImagesDeletedCallback);
@@ -724,6 +822,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
     }
 
     private void onShareButtonClick(View view) {
+        if (vibration != null) vibration.confirm();
         int position = viewPager.getCurrentItem();
         GalleryItem galleryItem = galleryItems.get(position);
         Intent intent = GalleryShare.createIntent(Collections.singletonList(galleryItem.getFile()));
@@ -732,6 +831,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void onExifButtonClick(View view) {
         isExifVisible = !isExifVisible;
+        if (vibration != null) vibration.toggle(isExifVisible);
         fragmentGalleryImageViewerBinding.setExifDialogVisible(isExifVisible);
         updateExif();
     }
@@ -741,6 +841,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         View panel = fragmentGalleryImageViewerBinding.exifLayout.getRoot();
         Context context = view.getContext();
         isDescriptionExpanded = !isDescriptionExpanded;
+        if (vibration != null) vibration.toggle(isDescriptionExpanded);
         int duration = Motion.durationMedium1(context);
         TimeInterpolator interpolator = Motion.emphasized(context);
         // Animate the panel's bounds so the description is revealed downwards;
@@ -804,6 +905,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
 
     private void onImageViewClicked(int position, float tapFraction) {
         if (getView() == null || position != viewPager.getCurrentItem()) return;
+        if (vibration != null) vibration.chromeToggle();
         if (isCompareMode()) {
             onExifButtonClick(null);
             fragmentGalleryImageViewerBinding.setMiniExifVisible(!isExifVisible);
@@ -817,6 +919,7 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 }
             }
             fragmentGalleryImageViewerBinding.setButtonsVisible(!fragmentGalleryImageViewerBinding.getButtonsVisible());
+            galleryChromeVisible = fragmentGalleryImageViewerBinding.getButtonsVisible();
             updateHdrToggleUi(adapter != null && adapter.isHdrAvailable(position), adapter != null && adapter.isHdrActive(position));
             updateMiniExifVisibility();
             if (isExifVisible) {
@@ -824,6 +927,62 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 updateExif();
             }
         }
+    }
+
+    /**
+     * Gallery chrome follows the last state the user left it in, on photo and
+     * video pages alike. Video pages additionally shift the player controller
+     * above the bottom controls while chrome is shown.
+     */
+    private void updateChromeForPosition(int position) {
+        if (fragmentGalleryImageViewerBinding == null) return;
+        fragmentGalleryImageViewerBinding.setButtonsVisible(galleryChromeVisible);
+        updateMiniExifVisibility();
+        if (isVideoPosition(position)) {
+            resetScaleText();
+            updateHdrToggleUi(false, false);
+            if (viewPager != null) viewPager.post(this::updateVideoControllerInsets);
+        }
+    }
+
+    /**
+     * Follows video playback: while playing, gallery chrome hides and the
+     * controller drops back to the bottom edge; on pause/end the chrome
+     * returns. The stored photo chrome state is left untouched so swiping
+     * back and forth never loses it. The controller's own tap show/hide is
+     * untouched.
+     */
+    private void onVideoPlayingChanged(int position, boolean playing) {
+        if (!isAdded() || fragmentGalleryImageViewerBinding == null || viewPager == null) return;
+        if (position != viewPager.getCurrentItem() || !isVideoPosition(position)) return;
+        if (playing) {
+            isExifVisible = false;
+            fragmentGalleryImageViewerBinding.setExifDialogVisible(false);
+            fragmentGalleryImageViewerBinding.setButtonsVisible(false);
+            fragmentGalleryImageViewerBinding.setMiniExifVisible(false);
+            resetScaleText();
+            updateHdrToggleUi(false, false);
+            updateVideoControllerInsets();
+        } else {
+            updateChromeForPosition(position);
+        }
+    }
+
+    /**
+     * Moves the player controller above the gallery bottom controls while
+     * chrome is shown; back to the bottom edge once chrome is hidden.
+     */
+    private void updateVideoControllerInsets() {
+        if (adapter == null || viewPager == null || fragmentGalleryImageViewerBinding == null) return;
+        int position = viewPager.getCurrentItem();
+        if (!adapter.isVideoPosition(position)) return;
+        int bottomInset = 0;
+        if (fragmentGalleryImageViewerBinding.getButtonsVisible()
+                && fragmentGalleryImageViewerBinding.bottomControlsContainer != null) {
+            View bottomControls = fragmentGalleryImageViewerBinding.bottomControlsContainer.getRoot();
+            if (bottomControls != null) bottomInset = Math.max(0, bottomControls.getHeight());
+        }
+        adapter.setVideoControllerBottomInset(position, bottomInset);
     }
 
     private void onEmptyViewClicked(View view) {
@@ -862,7 +1021,10 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
             }
             boolean archive = galleryItem.getFile().isBurstArchive();
             boolean detailsVisible = Boolean.TRUE.equals(fragmentGalleryImageViewerBinding.getExifDialogVisible());
-            if (archive && !detailsVisible) {
+            if (galleryItem.isVideo()) {
+                exifDialogViewModel.updateVideoModel(galleryItem, this::updateDescriptionToggleUi);
+                exifDialogViewModel.invalidatePendingHistogram();
+            } else if (archive && !detailsVisible) {
                 // An older ZIP can require streaming past its first RAW strip. Do not do
                 // that for a swipe or preview unless the details panel is actually open.
                 exifDialogViewModel.cancelPendingMetadata();
@@ -870,7 +1032,8 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
                 CustomSSIV page = archive ? null : getCurrentSSIV();
                 android.graphics.Point dimensions = page != null && page.isReady()
                         ? new android.graphics.Point(page.getSWidth(), page.getSHeight()) : null;
-                exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem, dimensions);
+                exifDialogViewModel.updateModel(requireContext().getContentResolver(), galleryItem,
+                        dimensions, this::updateDescriptionToggleUi);
                 if (!archive) {
                     exifDialogViewModel.preloadNeighbors(position > 0 ? galleryItems.get(position - 1) : null,
                             position + 1 < galleryItems.size() ? galleryItems.get(position + 1) : null);
@@ -1234,9 +1397,11 @@ public class ImageViewerFragment extends Fragment implements ImageAdapter.HdrSta
         String deletedUri = pendingDeleteUri;
         pendingDeleteUri = null;
         if (!isDeleted) {
+            if (vibration != null) vibration.reject();
             showDeleteFeedback(getString(R.string.gallery_delete_failed));
             return;
         }
+        if (vibration != null) vibration.confirm();
         // A refresh while MediaStore asks for confirmation may reorder the folder.
         for (int i = 0; i < galleryItems.size(); i++) {
             if (deletedUri.equals(galleryItems.get(i).getFile().getFileUri().toString())) {

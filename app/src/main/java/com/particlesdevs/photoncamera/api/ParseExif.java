@@ -1,15 +1,19 @@
 package com.particlesdevs.photoncamera.api;
 
+import android.content.Context;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
+import android.location.Location;
 import android.os.Build;
 import com.particlesdevs.photoncamera.util.Log;
 import androidx.exifinterface.media.ExifInterface;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ImagePath;
+import com.particlesdevs.photoncamera.control.LocationProvider;
 import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
+import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -100,6 +104,7 @@ public class ParseExif {
             data.WHITE_BALANCE = (awbMode == CONTROL_AWB_MODE_AUTO) ? "0" : "1";
         }
         data.DATETIME = sFormatter.format(new Date(System.currentTimeMillis()));
+        data.GPS_LOCATION = currentLocation();
         /*
         //saving for later use
         float sensorWidth = CameraFragment.mCameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE).getWidth();
@@ -191,6 +196,26 @@ public class ParseExif {
         return tags;
     }
 
+    /**
+     * Current fix for EXIF geotagging, or null when "Save location" is off,
+     * the permission is missing, or no fresh fix is available.
+     */
+    private static Location currentLocation() {
+        try {
+            if (!PreferenceKeys.isSaveLocationOn()) {
+                return null;
+            }
+            Context context = PhotonCamera.getAppContext();
+            if (context == null || !LocationProvider.hasPermission(context)) {
+                return null;
+            }
+            LocationProvider provider = PhotonCamera.getLocationProvider();
+            return provider != null ? provider.getLastLocation() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public static void syncWithParameters(ExifData data, Parameters parameters) {
         data.PHOTOGRAPHIC_SENSITIVITY = String.valueOf(parameters.iso);
         data.FOCAL_LENGTH = ((int) (100 * parameters.focalLength)) + "/100";
@@ -231,10 +256,11 @@ public class ParseExif {
         inter.setAttribute(TAG_ORIENTATION, Integer.toString(ORIENTATION_NORMAL));
         inter.setAttribute(TAG_COMPRESSION, null);
         inter.setAttribute(TAG_LIGHT_SOURCE, null); // Drop the synthetic unknown default from the stub.
-        inter.setAttribute(TAG_COLOR_SPACE, "1"); // sRGB
+        inter.setAttribute(TAG_COLOR_SPACE, data.COLOR_SPACE != null ? data.COLOR_SPACE : "1"); // sRGB unless overridden (e.g. P3 stills)
         inter.setAttribute(TAG_EXIF_VERSION, "0231");
         inter.setAttribute(TAG_IMAGE_DESCRIPTION, data.IMAGE_DESCRIPTION);
         if (data.WHITE_BALANCE != null) inter.setAttribute(TAG_WHITE_BALANCE, data.WHITE_BALANCE);
+        if (data.GPS_LOCATION != null) inter.setGpsInfo(data.GPS_LOCATION);
         // JPEG gets dimensions from SOF + ExifIFD; HEIC also uses the TIFF fields.
         inter.setAttribute(TAG_IMAGE_WIDTH, jpeg ? null : data.IMAGE_WIDTH);
         inter.setAttribute(TAG_IMAGE_LENGTH, jpeg ? null : data.IMAGE_LENGTH);
@@ -391,5 +417,9 @@ public class ParseExif {
         /** Rendered still dimensions in pixels; null = do not write. */
         public String IMAGE_WIDTH;
         public String IMAGE_LENGTH;
+        /** GPS fix for geotagging; null = no location tags written. */
+        public Location GPS_LOCATION;
+        /** EXIF ColorSpace tag value; null writes the sRGB default ("1"). */
+        public String COLOR_SPACE;
     }
 }

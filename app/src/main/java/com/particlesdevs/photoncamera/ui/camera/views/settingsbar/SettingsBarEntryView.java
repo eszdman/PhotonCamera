@@ -21,7 +21,6 @@
 package com.particlesdevs.photoncamera.ui.camera.views.settingsbar;
 
 import android.content.Context;
-import android.graphics.drawable.InsetDrawable;
 import android.util.TypedValue;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
@@ -35,6 +34,7 @@ import androidx.appcompat.content.res.AppCompatResources;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.ui.camera.model.SettingsBarButtonModel;
 import com.particlesdevs.photoncamera.ui.camera.model.SettingsBarEntryModel;
+import com.particlesdevs.photoncamera.ui.camera.views.SelectorPillLayout;
 
 import static android.view.Gravity.CENTER_VERTICAL;
 
@@ -42,7 +42,7 @@ public class SettingsBarEntryView extends LinearLayout {
     private final TextView titleTextView;
     private final TextView stateTextView;
     private final LinearLayout textContainer;
-    private final LinearLayout buttonStrip;
+    private final SelectorPillLayout buttonStrip;
     private final Context context;
 
     public SettingsBarEntryView(Context context) {
@@ -78,7 +78,9 @@ public class SettingsBarEntryView extends LinearLayout {
 
         addView(textContainer);
 
-        buttonStrip = new LinearLayout(context);
+        buttonStrip = new SelectorPillLayout(context);
+        buttonStrip.setOrientation(HORIZONTAL);
+        buttonStrip.setGravity(CENTER_VERTICAL);
         HorizontalScrollView options = new HorizontalScrollView(context);
         options.addView(buttonStrip);
         addView(options, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
@@ -111,26 +113,53 @@ public class SettingsBarEntryView extends LinearLayout {
             stateTextView.setText(entryModel.getStateTextStringId());
         }
 
-        buttonStrip.removeAllViews();
-        if (entryModel.getSettingsBarButtonModels() != null) {
-            for (SettingsBarButtonModel buttonModel : entryModel.getSettingsBarButtonModels()) {
-                ImageButton button = new ImageButton(context);
-                button.setId(buttonModel.getId());
-                button.setImageResource(buttonModel.getButtonDrawableId());
-                button.setImageTintList(AppCompatResources.getColorStateList(context, R.color.cam_icon_tint));
-                // CENTER_INSIDE preserves each drawable's native size, including icons larger than 24dp.
-                int visualInset = dp(4);
-                button.setBackground(new InsetDrawable(
-                        AppCompatResources.getDrawable(context, R.drawable.aux_button_background), visualInset));
-                button.setContentDescription(context.getText(buttonModel.getButtonStateNameStringId()));
-                button.setPadding(visualInset, visualInset, visualInset, visualInset);
-                button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-                button.setOnClickListener(buttonModel.getButtonClickListener());
-                button.setSelected(buttonModel.isSelected());
-                LayoutParams buttonParam = new LayoutParams(dp(48), dp(48));
-                buttonStrip.addView(button, buttonParam);
-            }
+        SettingsBarButtonModel[] buttonModels = entryModel.getSettingsBarButtonModels();
+        int count = buttonModels == null ? 0 : buttonModels.length;
+        // Reuse the option buttons instead of recreating them: the strip's
+        // selection pill keeps its placement and slides to a new selection,
+        // where a rebuilt row could only snap.
+        while (buttonStrip.getChildCount() > count) {
+            buttonStrip.removeViewAt(buttonStrip.getChildCount() - 1);
         }
+        while (buttonStrip.getChildCount() < count) {
+            buttonStrip.addView(newOptionButton(), optionButtonParams());
+        }
+        for (int i = 0; i < count; i++) {
+            SettingsBarButtonModel buttonModel = buttonModels[i];
+            ImageButton button = (ImageButton) buttonStrip.getChildAt(i);
+            button.setId(buttonModel.getId());
+            button.setImageResource(buttonModel.getButtonDrawableId());
+            button.setContentDescription(context.getText(buttonModel.getButtonStateNameStringId()));
+            button.setOnClickListener(buttonModel.getButtonClickListener());
+            button.setSelected(buttonModel.isSelected());
+        }
+        refreshSelection();
+    }
+
+    /**
+     * Re-syncs the selection pill after in-place selected-state updates (an
+     * option tap updates the models without rebuilding the views).
+     */
+    public void refreshSelection() {
+        buttonStrip.refreshSelection();
+    }
+
+    /** One option button, styled once; id, icon and state follow the model. */
+    private ImageButton newOptionButton() {
+        ImageButton button = new ImageButton(context);
+        button.setImageTintList(AppCompatResources.getColorStateList(context, R.color.cam_icon_tint));
+        // No per-button highlight: the strip's sliding pill is the selection and
+        // the icon tint follows the selected state. CENTER_INSIDE preserves
+        // each drawable's native size, including icons larger than 24dp.
+        button.setBackground(null);
+        button.setPadding(0, 0, 0, 0);
+        button.setCropToPadding(false);
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        return button;
+    }
+
+    private LayoutParams optionButtonParams() {
+        return new LayoutParams(dp(48), dp(48));
     }
 
     private int dp(float f) {

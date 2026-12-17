@@ -38,7 +38,7 @@ public class CameraControlsLayout extends ConstraintLayout {
         boolean compact = slack < 0 || slack / 2 + shutterRow.topMargin < toggleSpace;
         int strip = compact ? Math.min(height, Math.max(preferredStrip, rowsHeight + toggleSpace))
                 : preferredStrip;
-        int toggleAnchor = compact ? R.id.bottom_controls_boundary : R.id.layout_viewfinder;
+        int toggleAnchor = R.id.bottom_controls_boundary;
         float rowsBias = compact ? 1f : 0.5f;
 
         boolean changed = false;

@@ -1,7 +1,7 @@
 // Ultra HDR gain-map comparison shader (final stage of the scene-anchored
 // pass).
 //
-// InputBuffer: stored SDR base rendition (display-encoded sRGB, RGBA8)
+// InputBuffer: stored SDR base rendition (display-encoded sRGB or P3, RGBA8)
 // LBuffer:     scene-luma plane - linear luminance of the pre-local-tone-map
 //              scene buffer (ultrahdr/sceneluma.glsl), pixel-aligned with the
 //              base image. Fusion LTM compresses clipped highlights below
@@ -28,12 +28,13 @@ uniform float uScale;
 uniform float uEps;
 // Only the SDR input fetch is relative to the input window's origin.
 uniform ivec2 uInOrigin;
+// Luminance coefficients of the base image's primaries (Rec.709 or P3).
+uniform vec3 uLuma;
 
 out vec4 Output;
 
 #define GAINSHADOWFLOOR_LO 0.03
 #define GAINSHADOWFLOOR_HI 0.50
-#define lum709(x) dot(x, vec3(0.2126, 0.7152, 0.0722))
 
 float srgbToLinear(float c) {
     c = clamp(c, 0.0, 1.0);
@@ -58,11 +59,12 @@ void main() {
             ivec2 p = ivec2(sx + dx, sy + dy);
             vec3 s = texelFetch(InputBuffer, p - uInOrigin, 0).rgb;
             // Scene plane is scalar gray (vec4(l,l,l,1)) whether stored RGBA16F
-            // or single-channel R16F: .r is exactly lum709 either way.
+            // or single-channel R16F: .r holds linear luminance either way.
             float hL = max(texelFetch(LBuffer, ivec2(p.x, p.y + yOffset), 0).r, 0.0) * uAnchor;
 
-            // SDR luminance in linear light.
-            float sL = lum709(srgbToLinear(s));
+            // SDR luminance in linear light, measured in the base image's
+            // primaries (ISO 21496-1).
+            float sL = dot(srgbToLinear(s), uLuma);
             // Scene luminance is already linear; anchored to the render's top.
 
             // Decode applies (SDR + OffsetSDR) * 2^gain - OffsetHDR, so the

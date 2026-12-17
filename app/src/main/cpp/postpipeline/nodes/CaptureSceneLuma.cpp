@@ -3,6 +3,7 @@
 //
 
 #include "postpipeline/PostGraph.hpp"
+#include "nodes/PostNodes.hpp"
 #include "bicubic.hpp"
 #include "scene_luma.hpp"
 #include <utility>
@@ -13,12 +14,14 @@ using namespace shaders;
 namespace {
 class CaptureSceneLuma final : public PostNode {
   public:
-    CaptureSceneLuma(Size target, const DisplaySettings& display) : target_(target), display_(display) {}
+    CaptureSceneLuma(Size target, const DisplaySettings& display, const ToneSettings& tone)
+        : target_(target), display_(display), tone_(tone) {}
     void run(PostState&) override;
 
   private:
     Size target_;
     const DisplaySettings& display_;
+    const ToneSettings& tone_;
 };
 } // namespace
 
@@ -42,8 +45,14 @@ void CaptureSceneLuma::run(PostState& s) {
     program.setVar(scene_luma::uLinFullSize, oriented);
     program.setVar(scene_luma::uLinGridSize, oriented);
     program.setVar(scene_luma::uInFull, input.size);
+    program.setVar(scene_luma::OUTPUT_P3, tone_.displayP3 ? 1 : 0);
+    program.setVar(scene_luma::sensorToIntermediate,
+                   ToneNode::shaderMatrix(tone_.sensorToIntermediate));
+    program.setVar(scene_luma::intermediateToDisplay,
+                   ToneNode::shaderMatrix(tone_.intermediateToSRGB));
+    program.setVar(scene_luma::neutralPoint, s.settings.whitePoint);
     program.bindInputs(scene_luma::InputBuffer(input), scene_luma::GainMap(s.gainMap)).writeTo(s.sceneLuma);
 }
 
-PHOTON_NODE(CaptureSceneLuma, (Size, const DisplaySettings&));
+PHOTON_NODE(CaptureSceneLuma, (Size, const DisplaySettings&, const ToneSettings&));
 } // namespace photon::post
