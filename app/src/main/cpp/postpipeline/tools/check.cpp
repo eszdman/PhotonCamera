@@ -287,6 +287,8 @@ int main(int argc, char** argv) try {
     std::vector<float> cfa(raw.size());
     std::transform(raw.begin(), raw.end(), cfa.begin(), halfValue);
     LinearSettings s;
+    require(s.demosaicing == Demosaicing::tca3fast, "default linear demosaicing");
+    s.demosaicing = Demosaicing::amaze;
     s.blackLevels.enable = false;
     BayerSettings sensor;
     auto reference = renderLinear(context, image, cfa, s);

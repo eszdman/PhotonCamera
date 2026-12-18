@@ -296,24 +296,7 @@ public class TunablePreferenceGenerator {
         listPref.setEntries(info.entries);
         listPref.setEntryValues(info.entryValues);
 
-        // Resolve default from annotation defaultValue: numeric match first, then index
-        String defaultValue = null;
-        float def = (float) info.defaultValue;
-        if (def != -999999f) {
-            for (String val : info.entryValues) {
-                try {
-                    if (Float.parseFloat(val) == def) {
-                        defaultValue = val;
-                        break;
-                    }
-                } catch (NumberFormatException ignored) {
-                }
-            }
-            if (defaultValue == null && def >= 0 && def < info.entryValues.length) {
-                defaultValue = info.entryValues[(int) def];
-            }
-        }
-        if (defaultValue == null) defaultValue = info.entryValues[0];
+        String defaultValue = info.defaultEntryValue();
         listPref.setDefaultValue(defaultValue);
         listPref.setSummaryProvider(ListPreference.SimpleSummaryProvider.getInstance());
 

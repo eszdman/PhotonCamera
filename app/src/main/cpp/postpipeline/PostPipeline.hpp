@@ -48,7 +48,7 @@ struct LinearParameters {
     std::array<float, 3> sensorGains() const;
 };
 struct LinearSettings : LinearParameters {
-    Demosaicing demosaicing = Demosaicing::amaze;
+    Demosaicing demosaicing = Demosaicing::tca3fast;
 };
 
 struct RgbaImage {

@@ -91,6 +91,24 @@ public final class TunableSettingsAdapter {
             return defaultValue;
         }
 
+        // Native choice defaults are enum indices, not the serialized preference values.
+        String defaultEntryValue() {
+            int index = (int) defaultValue;
+            return entryValues[index >= 0 && index < entryValues.length ? index : 0];
+        }
+
+        // Only Java @Tunable annotations permit a numeric entry value before an index.
+        private int javaChoiceIndex() {
+            for (int i = 0; i < entryValues.length; i++) {
+                try {
+                    if (Float.parseFloat(entryValues[i]) == defaultValue) return i;
+                } catch (NumberFormatException ignored) {
+                    // Text choices are selected by index.
+                }
+            }
+            return (int) defaultValue;
+        }
+
         static Setting fromJava(Field field, Tunable annotation) {
             Setting setting = new Setting();
             setting.name = field.getName();
@@ -104,6 +122,7 @@ public final class TunableSettingsAdapter {
             setting.defaultValue = annotation.defaultValue() == -999999f ? setting.min : annotation.defaultValue();
             setting.entries = annotation.entries();
             setting.entryValues = annotation.entryValues();
+            if (setting.type == Type.CHOICE) setting.defaultValue = setting.javaChoiceIndex();
             setting.allowedPngSizes = annotation.allowedPngSizes();
             setting.setGroup(field.getDeclaringClass().getSimpleName());
             return setting;
