@@ -1,7 +1,7 @@
 #define ANCHORS 24
 
 uniform sampler2D InputBuffer; // downscaled luma Gaussian (level S)
-uniform sampler2D RemapLut;
+#include "remap.glsl"
 uniform ivec2 columnSize; // one column's (w, h)
 
 out float Output;
@@ -19,5 +19,5 @@ void main() {
     float g = clamp(texelFetch(InputBuffer, q, 0).r, 0.0, 1.0);
     // the anchor sits exactly on a LUT row centre, so bilinear filtering
     // returns that row's curve
-    Output = texture(RemapLut, vec2(g, (float(k) + 0.5) / float(ANCHORS))).r;
+    Output = remap(g, (float(k) + 0.5) / float(ANCHORS));
 }

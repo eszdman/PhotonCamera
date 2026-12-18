@@ -191,6 +191,11 @@ post_fragment(recon_luma "${llf}/reconstruct.glsl" --scalar FineBuffer --scalar 
     --scalar ReconstructedBuffer --gather-sampler RemapLut --scalar Output)
 post_fragment(recon_rgb "${llf}/reconstruct.glsl" --define FINE_RGB=1 --define FINAL_OUTPUT=1
     --scalar CoarseBuffer --scalar ReconstructedBuffer --gather-sampler RemapLut)
+post_fragment(llf_luma "${llf}/luma.glsl" --scalar Output)
+post_fragment(exact_luma "${llf}/exact.glsl" --scalar FineBuffer --scalar CoarseBuffer
+    --scalar ReconstructedBuffer --scalar Output)
+post_fragment(exact_rgb "${llf}/exact.glsl" --define FINAL_OUTPUT=1 --scalar FineBuffer
+    --scalar CoarseBuffer --scalar ReconstructedBuffer)
 post_fragment(capturesharpening "${post_shader_dir}/CaptureSharpening/capturesharpening.glsl")
 post_fragment(correctingflow "${post_shader_dir}/CorrectingFlow/correctingflow.glsl")
 post_fragment(lsharpening3 "${post_shader_dir}/sharpening/lsharpening3.glsl")

@@ -11,10 +11,33 @@ struct LocalLaplacian2 {
     TUNABLE_OPTION("LLF", "Enable", "Enable Local Laplacian Filter")
     bool enabled = true;
 
+    enum class Algorithm {
+        original TUNABLE_VALUE("0") TUNABLE_LABEL("Classic"),
+        vv TUNABLE_VALUE("1") TUNABLE_LABEL("Low Halo + Color Protection"),
+        exact TUNABLE_VALUE("2") TUNABLE_LABEL("Low Halo"),
+        color TUNABLE_VALUE("3") TUNABLE_LABEL("Classic + Color Protection")
+    };
+    TUNABLE_OPTION("LLF", "LLF Mode",
+                   "Low Halo reduces halos at a processing cost. Color Protection limits shadow color noise and clipping.")
+    Algorithm algorithm = Algorithm::original;
+
+    TUNABLE("LLF", "Exact Radius Full-res", "Full-resolution window radius for Low Halo modes", 1, 4, 1)
+    int exactRadiusFull = 2;
+
+    TUNABLE("LLF", "Exact Radius Lower Levels", "Downsampled window radius for Low Halo modes", 1, 4, 1)
+    int exactRadiusLower = 4;
+
+    TUNABLE("LLF", "Chroma Gain Cap", "Limit color amplification when brightening with Color Protection", 1.f, 8.f, .1f)
+    float chromaGainCap = 4.f;
+
+    TUNABLE("LLF", "Chroma Fade Luma", "With Color Protection, fade color amplification below this luminance",
+            .001f, .1f, .001f)
+    float chromaFadeLuma = .02f;
+
     TUNABLE("LLF", "Detail",
             "Local contrast amplification near the local average; 0 is neutral",
-            -1.0f, 1.0f, 0.01f)
-    float detail = 0.2f;
+            -1.0f, 4.0f, 0.01f)
+    float detail = 0.20f;
 
     TUNABLE("LLF", "Highlights",
             "Slope for details darker than the local average; below 1 compresses",
@@ -43,6 +66,9 @@ struct LocalLaplacian2 {
 #include "coarse_recon.hpp"
 #include "recon_luma.hpp"
 #include "recon_rgb.hpp"
+#include "llf_luma.hpp"
+#include "exact_luma.hpp"
+#include "exact_rgb.hpp"
 #include "halfConvert.h"
 #include <algorithm>
 #include <cmath>
@@ -81,20 +107,52 @@ template <class Pass, Format F> Scalar down(PostState& s, Plane<F> input) {
     program.bindInputs(Pass::InputBuffer(input)).writeTo(out);
     return out;
 }
+using Settings = settings::LocalLaplacian2;
+using Algorithm = Settings::Algorithm;
+
+template <class Params> void setColor(Params& params, const Settings& t) {
+    params.preserveLuma = t.algorithm == Algorithm::vv || t.algorithm == Algorithm::color;
+    params.chromaGainCap = std::clamp(t.chromaGainCap, 1.f, 8.f);
+    params.chromaFadeLuma = std::clamp(t.chromaFadeLuma, .001f, .1f);
+}
+
 template <class Pass, Format F>
-void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, const SampledR16f& lut, Plane<F> out) {
-    FramePasses::Program<Pass> program({s.passes});
-    program.setVar(Pass::coarseSize, coarse.size);
-    program
-        .bindInputs(Pass::FineBuffer(fine), Pass::CoarseBuffer(coarse), Pass::ReconstructedBuffer(previous),
-                    Pass::RemapLut(lut))
-        .writeTo(out);
+void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, const SampledR16f& lut,
+                 const Settings& t, Plane<F> out) {
+    typename Pass::Parameters params;
+    params.coarseSize = coarse.size;
+    params.lutTexel = 1.f / lut.size.x;
+    if constexpr (F == Format::rgba16f) setColor(params, t);
+    s.passes.dispatch(params, Pass::FineBuffer(fine), Pass::CoarseBuffer(coarse), Pass::ReconstructedBuffer(previous),
+                      Pass::RemapLut(lut), Pass::Output(out));
+}
+
+template <class Pass, Format F>
+void reconstructExact(PostState& s, Scalar fine, Scalar coarse, Scalar previous, bool deltaIn,
+                      const Settings& t, Plane<F> out) {
+    typename Pass::Parameters params;
+    params.deltaIn = deltaIn;
+    params.radius = std::clamp(F == Format::rgba16f ? t.exactRadiusFull : t.exactRadiusLower, 1, 4);
+    params.sigma = std::clamp(t.midtone, .001f, 1.f);
+    params.highlights = t.highlights;
+    params.shadows = t.shadows;
+    params.detail = t.detail;
+    if constexpr (F == Format::rgba16f) {
+        setColor(params, t);
+        s.passes.dispatch(params, Pass::FineBuffer(fine), Pass::CoarseBuffer(coarse), Pass::ReconstructedBuffer(previous),
+                          Pass::Source(s.rgb), Pass::Output(out));
+    } else {
+        s.passes.dispatch(params, Pass::FineBuffer(fine), Pass::CoarseBuffer(coarse), Pass::ReconstructedBuffer(previous),
+                          Pass::Output(out));
+    }
 }
 } // namespace
 
 void LocalLaplacian2::run(PostState& s) {
     if (s.image.x < 8 || s.image.y < 8) return;
-    auto lut = remapLut(s, display.localContrast);
+    const auto& t = display.localContrast;
+    const bool exact = t.algorithm == Algorithm::vv || t.algorithm == Algorithm::exact;
+    auto lut = remapLut(s, t);
     std::vector<Scalar> gaussian{down<down_rgb>(s, s.rgb)};
     while (gaussian.size() < maxLevels && std::max(gaussian.back().size.x, gaussian.back().size.y) > 2)
         gaussian.push_back(down<down_luma>(s, gaussian.back()));
@@ -106,6 +164,7 @@ void LocalLaplacian2::run(PostState& s) {
     packed[start] = packedPlane(gaussian[start].size);
     auto program = s.passes.useProgram<remap_packed>();
     program.setVar(remap_packed::columnSize, gaussian[start].size);
+    program.setVar(remap_packed::lutTexel, 1.f / lut.size.x);
     program.bindInputs(remap_packed::InputBuffer(gaussian[start]), remap_packed::RemapLut(lut))
         .writeTo(packed[start]);
     for (int i = start + 1; i <= last; ++i) {
@@ -129,11 +188,20 @@ void LocalLaplacian2::run(PostState& s) {
     }
     for (int i = start - 1; i >= 0; --i) {
         auto out = s.scalar(gaussian[i].size);
-        reconstruct<recon_luma>(s, gaussian[i], gaussian[i + 1], current, lut, out);
+        if (exact)
+            reconstructExact<exact_luma>(s, gaussian[i], gaussian[i + 1], current, i + 1 < start, t, out);
+        else
+            reconstruct<recon_luma>(s, gaussian[i], gaussian[i + 1], current, lut, t, out);
         current = out;
     }
     auto out = s.nextRgb();
-    reconstruct<recon_rgb>(s, s.rgb, gaussian.front(), current, lut, out);
+    if (exact) {
+        auto luma = s.scalar(s.image);
+        s.passes.useProgram<llf_luma>().bindInputs(llf_luma::InputBuffer(s.rgb)).writeTo(luma);
+        reconstructExact<exact_rgb>(s, luma, gaussian.front(), current, start > 0, t, out);
+    } else {
+        reconstruct<recon_rgb>(s, s.rgb, gaussian.front(), current, lut, t, out);
+    }
     s.rgb = out;
 }
 

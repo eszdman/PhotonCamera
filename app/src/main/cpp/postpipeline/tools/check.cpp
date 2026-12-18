@@ -74,6 +74,7 @@ void checkRemapSampler(photon::gpu::ComputeContext& context) {
     using Pass = shaders::remap_packed;
     Pass::Parameters params;
     params.columnSize = size;
+    params.lutTexel = 1.f / lutSize.x;
     state.passes.dispatch(params, Pass::InputBuffer(src), Pass::RemapLut(image), Pass::Output(dst));
     auto host = gpu.tensorT<uint16_t>(dst.size.x, kp::Memory::MemoryTypes::eHost);
     seq->record<kp::OpMemoryBarrier>(Resources{dst.memory}, vk::AccessFlagBits::eShaderWrite,
@@ -83,7 +84,7 @@ void checkRemapSampler(photon::gpu::ComputeContext& context) {
         vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
     for (int row = 0; row < lutSize.y; ++row)
         for (int x = 0; x < size.x; ++x) {
-            float tap = std::clamp(input[x] * lutSize.x - .5f, 0.f, float(lutSize.x - 1));
+            float tap = input[x] * (lutSize.x - 1);
             float expected = row / 16.f + tap / 8.f;
             // A row center (row + 0.5) / 24 may round in normalized coordinates.
             const float value = halfValue(host->data()[row * size.x + x]);
@@ -260,6 +261,78 @@ void checkFinite(const std::vector<uint32_t>& output) {
         require((output[i + 1] >> 16) == 0x3c00, "invalid alpha");
     }
 }
+
+void checkLocalLaplacian(photon::gpu::ComputeContext& context) {
+    using Algorithm = settings::LocalLaplacian2::Algorithm;
+    PostPipelineSettings shot;
+    auto& t = shot.display.localContrast;
+    const auto classicDefaults = [&] {
+        return t.enabled && t.algorithm == Algorithm::original && t.detail == .20f;
+    };
+    require(classicDefaults(), "LLF Classic defaults");
+    constexpr auto modeKey = "pref_tunable_locallaplacian2_algorithm";
+    shot.loadTunables({{modeKey, "1"}, {"pref_tunable_locallaplacian2_detail", "0.15"}});
+    require(t.algorithm == Algorithm::vv && t.detail == .15f &&
+            t.exactRadiusFull == 2 && t.exactRadiusLower == 4, "LLF experimental settings");
+    shot.loadTunables({});
+    require(classicDefaults(), "LLF reset to Classic");
+
+    // Odd frame with two fine levels below full resolution. Include pure black
+    // and saturated red next to a bright field to exercise both color paths.
+    constexpr Size size{259, 31};
+    RgbaImage input{size, {}};
+    for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x) {
+        float v = x < 128 ? .125f : .875f;
+        if (x >= 220) v = 0.f;
+        uint32_t g = f32ToF16(v);
+        uint32_t r = x >= 240 ? f32ToF16(1.f) : g;
+        input.pixels.push_back(r | (g << 16));
+        input.pixels.push_back(g | 0x3c000000u);
+    }
+    auto render = [&] {
+        auto& gpu = context.device();
+        auto seq = gpu.sequence();
+        const auto linear = shot.linearSettings();
+        PostState state{gpu, *seq, size, linear, {}, {}, {}};
+        state.rgb = state.uploadRgba(input);
+        state.destination = state.rgba(size);
+        PostGraph graph;
+        graph.add(node::LocalLaplacian2, shot.display);
+        graph.runAll(state);
+        auto pixels = state.readbackRgba(state.rgb);
+        checkFinite(pixels);
+        return pixels;
+    };
+    auto red = [](const auto& pixels, int x) { return halfValue(pixels[2 * (15 * size.x + x)]); };
+    const auto defaults = render();
+    constexpr Algorithm modes[] = {Algorithm::original, Algorithm::vv, Algorithm::exact, Algorithm::color};
+    int value = 0;
+    for (auto mode : modes) {
+        shot.loadTunables({{modeKey, std::to_string(value++)}});
+        require(t.algorithm == mode, "LLF saved mode mapping");
+        auto pixels = render();
+        if (mode == Algorithm::original) require(pixels == defaults, "LLF default output differs from Classic");
+        bool color = mode == Algorithm::color || mode == Algorithm::vv;
+        require(color ? red(pixels, 220) > .001f : red(pixels, 220) == 0.f, "LLF black lift");
+        if (color) for (auto word : pixels)
+            require(halfValue(word) >= 0 && halfValue(word) <= 1 && halfValue(word >> 16) >= 0 &&
+                    halfValue(word >> 16) <= 1, "LLF color outside gamut");
+    }
+
+    // Changing only the final radius cancels the coarse reconstruction.
+    // Across this step, |dev| = .75² / (4 sigma); the crossing mass depends on parity.
+    t.algorithm = Algorithm::vv;
+    t.detail = 0;
+    t.exactRadiusFull = 1;
+    auto narrow = render();
+    t.exactRadiusFull = 4;
+    auto wide = render();
+    constexpr float dev = .75f * .75f / 2.f;
+    require(std::abs(red(wide, 127) - red(narrow, 127) - dev * (12.f/32 - 7.f/22)) < .001f,
+            "LLF odd kernel");
+    require(std::abs(red(narrow, 128) - red(wide, 128) - dev * (45.f/128 - 28.f/94)) < .001f,
+            "LLF even kernel");
+}
 } // namespace
 int main(int argc, char** argv) try {
     checkStorageLimits();
@@ -271,6 +344,7 @@ int main(int argc, char** argv) try {
     photon::gpu::ComputeContext context;
     checkHostReadback(context);
     checkRemapSampler(context);
+    checkLocalLaplacian(context);
     checkHistogram(context, {101, 103}); // Partial workgroups, even sample width.
     checkHistogram(context, {103, 101}); // Odd sample width: ignore the last half-word of each row.
     checkHistogram(context, {1, 1});

@@ -8,13 +8,11 @@ uniform sampler2D ReconstructedBuffer;
 // intensity.  Bilinear filtering linearly blends the two neighbouring anchor
 // curves, which is exactly the interpolation between discrete-anchor
 // remapped pyramids of the paper.
-uniform sampler2D RemapLut;
+#include "remap.glsl"
 uniform ivec2 coarseSize;
-// Tiled rendering origin (output coords of this tile's row 0). (0,0) on the
-// legacy path: identical.
-uniform ivec2 u_tileOrigin;
 
 #if FINAL_OUTPUT == 1
+#include "color.glsl"
 out vec4 Output;
 #else
 out float Output;
@@ -29,7 +27,7 @@ const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 float remappedCoarse(ivec2 q, float anchor) {
     float g = texelFetch(CoarseBuffer, clamp(q, ivec2(0), coarseSize - ivec2(1)), 0).r;
-    return texture(RemapLut, vec2(clamp(g, 0.0, 1.0), anchor)).r;
+    return remap(clamp(g, 0.0, 1.0), anchor);
 }
 
 float reconstructedCoarse(ivec2 q) {
@@ -87,7 +85,7 @@ void expandPair(ivec2 p, float anchor, out float rebuiltBase, out float remapped
 }
 
 void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy) + u_tileOrigin;
+    ivec2 p = ivec2(gl_FragCoord.xy);
 #if FINE_RGB == 1
     vec4 source = texelFetch(FineBuffer, p, 0);
     float luma = dot(source.rgb, LUMA);
@@ -101,15 +99,11 @@ void main() {
     float remappedCoarseSum;
     expandPair(p, anchor, rebuiltBase, remappedCoarseSum);
 
-    float fineRemapped = texture(RemapLut, vec2(g, anchor)).r;
+    float fineRemapped = remap(g, anchor);
     float rebuilt = rebuiltBase + fineRemapped - remappedCoarseSum;
 
 #if FINAL_OUTPUT == 1
-    // Luma ratio carries the local contrast into chroma; the epsilon keeps
-    // the gain bounded on near-black pixels instead of amplifying noise.
-    const float eps = 1.0 / 4096.0;
-    float gain = (rebuilt + eps) / (luma + eps);
-    Output = vec4(max(source.rgb * gain, vec3(0.0)), source.a);
+    Output = transferColor(source, luma, rebuilt);
 #else
     Output = rebuilt;
 #endif
