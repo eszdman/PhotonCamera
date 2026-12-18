@@ -2091,6 +2091,14 @@ public class CameraFragment extends Fragment {
         }
 
         @Override
+        public void onZslCaptureReleased() {
+            CameraUIView ui = mCameraUIView;
+            if (ui == null) return;
+            ui.setProcessingProgressBarIndeterminate(false);
+            ui.activateShutterButton(true);
+        }
+
+        @Override
         public void onProcessingChanged(Object obj) {
             if (PhotonCamera.getSettings().selectedMode == CameraMode.RAWVIDEO
                     && obj instanceof com.particlesdevs.photoncamera.processing.processor.RawVideoProcessor.RawVideoStats) {
@@ -2167,8 +2175,11 @@ public class CameraFragment extends Fragment {
         @Override
         public void onProcessingFinished(Object obj) {
             logD("onProcessingFinished: " + obj);
-            mCameraUIView.setProcessingProgressBarIndeterminate(false);
-            mCameraUIView.activateShutterButton(true);
+            // ZSL still has to encode and save. Keep the ring visible until release.
+            if (captureController == null || !captureController.isZslCapturing()) {
+                mCameraUIView.setProcessingProgressBarIndeterminate(false);
+                mCameraUIView.activateShutterButton(true);
+            }
             mCameraUIView.lockUIForBurst(false);
             stopNotification();
 

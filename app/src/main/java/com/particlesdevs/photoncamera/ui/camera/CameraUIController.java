@@ -48,6 +48,9 @@ final class CameraUIController implements CameraUIEventsListener,
     public void onClick(View view) {
         switch (view.getId()) {
             case R.id.shutter_button:
+                // A click queued before the view was disabled can still be delivered.
+                if (cameraFragment.captureController == null
+                        || cameraFragment.captureController.isZslCapturing()) return;
                 shutterButton = view;
                 if (haptics != null) haptics.shutterPress();
                 switch (PhotonCamera.getSettings().selectedMode) {

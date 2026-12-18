@@ -4012,6 +4012,16 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         ImageFrame.packBurstAtArrival(frame, whiteLevel, PhotonCamera.DEBUG);
     }
 
+    public boolean isZslCapturing() {
+        return mZslCapturing;
+    }
+
+    private void releaseZslCapture() {
+        mZslCapturing = false;
+        CameraEventsListener listener = cameraEventsListener;
+        if (listener != null) listener.onZslCaptureReleased();
+    }
+
     private void triggerZslCapture() {
         if (mZslCapturing || CaptureController.isProcessing) {
             Log.w(TAG, "ZSL: capture already in progress, ignoring");
@@ -4047,8 +4057,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     private void startZslOnDemandBurst() {
         if (mCameraDevice == null || mCaptureSession == null || mImageReaderRaw == null) {
             Log.w(TAG, "on-demand ZSL: camera not ready");
-            mZslCapturing = false;
             burst = false;
+            releaseZslCapture();
             return;
         }
         int frameCount = FrameNumberSelector.getFrames();
@@ -4074,8 +4084,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
         } catch (Exception e) {
             Log.e(TAG, "on-demand ZSL: request build failed", e);
-            mZslCapturing = false;
             burst = false;
+            releaseZslCapture();
             return;
         }
         mZslOnDemandBurst = true;
@@ -4086,8 +4096,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         } catch (Exception e) {
             Log.e(TAG, "on-demand ZSL burst failed", e);
             mZslOnDemandBurst = false;
-            mZslCapturing = false;
             burst = false;
+            releaseZslCapture();
             return;
         }
         // Watchdog: if no callbacks arrive at all, release the capture lock.
@@ -4195,8 +4205,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         if (mZslOnDemandResultCount <= 0) {
             Log.w(TAG, "on-demand ZSL: no capture results, aborting");
             mZslOnDemandBurst = false;
-            mZslCapturing = false;
             burst = false;
+            releaseZslCapture();
             return;
         }
         finishZslOnDemandBurst();
@@ -4250,8 +4260,19 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         // Keep the shutter (tap) thread responsive: it only hands the drained
         // burst to the process executor. Copying/packing frames and running
         // the saver happen there, serialized per shot by mZslCapturing.
-        processExecutor.execute(() -> processZslFramesInternal(rawImages, captureResult,
-                captureRequest, exposuresFromPreview));
+        processExecutor.execute(() -> {
+            try {
+                processZslFramesInternal(rawImages, captureResult, captureRequest, exposuresFromPreview);
+            } catch (Exception e) {
+                Log.e(TAG, "ZSL processing: " + Log.getStackTraceString(e));
+                CameraEventsListener listener = cameraEventsListener;
+                if (listener != null) listener.onProcessingError(e.getLocalizedMessage());
+            } finally {
+                // HDRX signals processing finished before encoding. Only runRaw returning
+                // (or an abort) releases the shared saver for the next shutter press.
+                releaseZslCapture();
+            }
+        });
     }
 
     private ImageFrame copyZslFrame(Image img, ZoomController.CropRegion cropRegion,
@@ -4367,7 +4388,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 } catch (Exception ignored) {
                 }
             }
-            mZslCapturing = false;
             if (interrupted) Thread.currentThread().interrupt();
             if (failure instanceof RuntimeException) throw (RuntimeException) failure;
             throw new IllegalStateException("ZSL frame copy failed", failure);
@@ -4423,27 +4443,17 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             IsoExpoSelector.fullpairs.add(IsoExpoSelector.GenerateExpoPair(i, this));
         }
 
-        final int capturedCount = actualCount;
-        processExecutor.execute(() -> {
-            try {
-                PhotonCamera.getGyro().CompleteSequence();
-                mBackgroundHandler.post(this::unlockFocus);
-                if (capturedCount == 0) {
-                    Log.w(TAG, "ZSL ring buffer was empty, no frames to process");
-                    cameraEventsListener.onProcessingFinished("ZSL buffer empty");
-                    return;
-                }
-                mImageSaver.implementation.bufferLock = false;
-                mImageSaver.updateFrameCount(capturedCount);
-                mImageSaver.runRaw(mCameraCharacteristics, captureResult, captureRequest,
-                        new ArrayList<>(BurstShakiness), cameraRotation, mExposures);
-            } catch (Exception e) {
-                Log.e(TAG, "ZSL runRaw: " + Log.getStackTraceString(e));
-                cameraEventsListener.onProcessingError(e.getLocalizedMessage());
-            } finally {
-                mZslCapturing = false;
-            }
-        });
+        PhotonCamera.getGyro().CompleteSequence();
+        mBackgroundHandler.post(this::unlockFocus);
+        if (actualCount == 0) {
+            Log.w(TAG, "ZSL ring buffer was empty, no frames to process");
+            cameraEventsListener.onProcessingFinished("ZSL buffer empty");
+            return;
+        }
+        mImageSaver.implementation.bufferLock = false;
+        mImageSaver.updateFrameCount(actualCount);
+        mImageSaver.runRaw(mCameraCharacteristics, captureResult, captureRequest,
+                new ArrayList<>(BurstShakiness), cameraRotation, mExposures);
     }
     private void captureStillPicture() {
         try {

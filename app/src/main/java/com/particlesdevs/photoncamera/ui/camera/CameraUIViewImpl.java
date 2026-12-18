@@ -34,6 +34,7 @@ import com.particlesdevs.photoncamera.util.Utilities;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 import static androidx.constraintlayout.widget.ConstraintSet.GONE;
 
@@ -184,9 +185,17 @@ public class CameraUIViewImpl implements CameraUIView {
 
     @Override
     public void activateShutterButton(boolean status) {
-        this.mShutterButton.post(() -> {
-            this.mShutterButton.setActivated(status);
-            this.mShutterButton.setClickable(status);
+        postShutterState(mShutterButton, status, () -> cameraFragment.captureController != null
+                && cameraFragment.captureController.isZslCapturing());
+    }
+
+    static void postShutterState(View shutter, boolean requested, BooleanSupplier zslBusy) {
+        shutter.post(() -> {
+            // Processing callbacks can request activation before the ZSL saver returns.
+            // Recheck on the UI thread so a queued refresh can't unlock a newer shot.
+            boolean ready = requested && !zslBusy.getAsBoolean();
+            shutter.setActivated(ready);
+            shutter.setClickable(ready);
         });
     }
 
