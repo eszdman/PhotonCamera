@@ -127,7 +127,7 @@ SampledR16f PostState::uploadLinearR16f(const std::vector<uint16_t>& texels, Siz
 template <class T>
 std::shared_ptr<kp::TensorT<T>> PostState::readbackImage(const std::shared_ptr<kp::Image>& image,
                                                        size_t elements, bool resumeStage) {
-    auto host = gpu.tensorT<T>(elements, MemoryType::eHost);
+    auto host = gpu.tensorT<T>(elements, MemoryType::eHostRead);
     sequence.record(std::make_shared<CopyTextureToHost>(image, host));
     submitReadback(resumeStage);
     return host;
@@ -150,15 +150,22 @@ std::vector<uint32_t> PostState::readbackRgba(const Rgba& plane) {
 }
 
 void PostState::finishGather(const HistogramSamples& samples) {
-    sequence.record<kp::OpMemoryBarrier>(Resources{samples.words}, vk::AccessFlagBits::eShaderWrite,
-        vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eHost);
+    using Access = vk::AccessFlagBits;
+    using Stage = vk::PipelineStageFlagBits;
+    // The shader writes storage; the cached host buffer is a transfer destination only.
+    auto host = gpu.tensorT<uint32_t>(samples.words->size(), MemoryType::eHostRead);
+    sequence.record<kp::OpMemoryBarrier>(Resources{samples.words}, Access::eShaderWrite,
+                                         Access::eTransferRead, Stage::eComputeShader, Stage::eTransfer);
+    sequence.record<kp::OpCopy>(Resources{samples.words, host});
+    sequence.record<kp::OpMemoryBarrier>(Resources{host}, Access::eTransferWrite,
+                                         Access::eHostRead, Stage::eTransfer, Stage::eHost);
     if (samples.source == HistogramSource::gainMap) {
         // The base uses every pixel. Copy it once, alongside scene samples, and retain it for delivery.
         outputReadback = readbackSdr(displayOutput, false);
     } else {
         submitReadback(false);
     }
-    histogramSamples = samples;
+    histogramSamples = {samples.source, samples.size, samples.rowBytes, std::move(host)};
 }
 
 HistogramSamples PostState::takeHistogramSamples(HistogramSource source) {

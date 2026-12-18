@@ -41,7 +41,7 @@ class GatherHistogram final : public PostNode {
         const uint64_t count = uint64_t(rowWords) * size.y;
         if (count * 4 > s.gpu.getDeviceProperties().limits.maxStorageBufferRange || count * 4 > INT32_MAX)
             throw std::length_error("Histogram samples exceed storage buffer limits");
-        auto words = s.gpu.tensorT<uint32_t>(count, kp::Memory::MemoryTypes::eHost);
+        auto words = s.gpu.tensorT<uint32_t>(count, kp::Memory::MemoryTypes::eStorage);
         // R16F packs two adjacent samples per invocation; the binding keeps the logical extent.
         const Size grid{bits == 16 ? rowWords : size.x, size.y};
         auto program = s.passes.useProgram<Shader>(grid);

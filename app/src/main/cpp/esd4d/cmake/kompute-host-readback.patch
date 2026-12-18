@@ -1,0 +1,164 @@
+--- a/src/include/kompute/Memory.hpp
++++ b/src/include/kompute/Memory.hpp
+@@ -32,4 +32,5 @@
+         eDeviceAndHost =
+           3, ///< Type is host-visible and host-coherent device memory
++        eHostRead = 4, ///< Single-use transfer destination. Map only after GPU completion.
+     };
+
+@@ -319,4 +320,5 @@
+     vk::DescriptorType mDescriptorType;
+     bool mUnmapMemory = false;
++    bool mInvalidateOnMap = false;
+     uint32_t mX;
+     uint32_t mY;
+--- a/src/Memory.cpp
++++ b/src/Memory.cpp
+@@ -44,4 +44,6 @@
+         case MemoryTypes::eStorage:
+             return "eStorage";
++        case MemoryTypes::eHostRead:
++            return "eHostRead";
+         default:
+             return "unknown";
+@@ -145,4 +147,6 @@
+ Memory::setData(const void* data, size_t size)
+ {
++    if (this->mMemoryType == MemoryTypes::eHostRead)
++        throw std::logic_error("Cannot upload data to a readback buffer");
+     if (size != this->memorySize()) {
+         throw std::runtime_error(
+@@ -164,4 +168,5 @@
+
+     if (this->mMemoryType == MemoryTypes::eHost ||
++        this->mMemoryType == MemoryTypes::eHostRead ||
+         this->mMemoryType == MemoryTypes::eDeviceAndHost) {
+         hostVisibleMemory = this->mPrimaryMemory;
+@@ -174,12 +179,14 @@
+     }
+
+-    vk::DeviceSize size = this->memorySize();
+-
+-    // Given we request coherent host memory we don't need to invalidate /
+-    // flush
++    // Map the entire allocation for non-coherent reads: the logical size
++    // need not be a multiple of nonCoherentAtomSize.
++    const vk::DeviceSize size = this->mInvalidateOnMap ? VK_WHOLE_SIZE : this->memorySize();
+     this->mRawData = this->mDevice->mapMemory(
+       *hostVisibleMemory, 0, size, vk::MemoryMapFlags());
+-
+     this->mUnmapMemory = true;
++    if (this->mInvalidateOnMap) {
++        vk::MappedMemoryRange range(*hostVisibleMemory, 0, VK_WHOLE_SIZE);
++        this->mDevice->invalidateMappedMemoryRanges(range);
++    }
+ }
+
+@@ -195,4 +202,5 @@
+
+     if (this->mMemoryType == MemoryTypes::eHost ||
++        this->mMemoryType == MemoryTypes::eHostRead ||
+         this->mMemoryType == MemoryTypes::eDeviceAndHost) {
+         hostVisibleMemory = this->mPrimaryMemory;
+@@ -205,7 +213,9 @@
+     }
+
+-    vk::DeviceSize size = this->memorySize();
+-    vk::MappedMemoryRange mappedRange(*hostVisibleMemory, 0, size);
+-    this->mDevice->flushMappedMemoryRanges(1, &mappedRange);
++    if (this->mMemoryType != MemoryTypes::eHostRead) {
++        vk::DeviceSize size = this->memorySize();
++        vk::MappedMemoryRange mappedRange(*hostVisibleMemory, 0, size);
++        this->mDevice->flushMappedMemoryRanges(1, &mappedRange);
++    }
+     this->mDevice->unmapMemory(*hostVisibleMemory);
+
+@@ -230,4 +240,6 @@
+             return vk::MemoryPropertyFlagBits::eDeviceLocal;
+             break;
++        case MemoryTypes::eHostRead:
++            return vk::MemoryPropertyFlagBits::eHostVisible;
+         case MemoryTypes::eHost:
+             return vk::MemoryPropertyFlagBits::eHostVisible |
+--- a/src/Tensor.cpp
++++ b/src/Tensor.cpp
+@@ -25,4 +25,7 @@
+                  Memory::toString(memoryType));
+
++    if (memoryType == MemoryTypes::eHostRead)
++        throw std::invalid_argument("Readback tensors require a size, not initial data");
++
+     this->mDescriptorType = uniformBuffer ? vk::DescriptorType::eUniformBuffer
+                                           : vk::DescriptorType::eStorageBuffer;
+@@ -256,4 +259,6 @@
+ Tensor::constructDescriptorBufferInfo()
+ {
++    if (this->mMemoryType == MemoryTypes::eHostRead)
++        throw std::logic_error("Cannot bind a readback buffer to a shader");
+     KP_LOG_DEBUG("Kompute Tensor construct descriptor buffer info size {}",
+                  this->memorySize());
+@@ -295,4 +300,6 @@
+
+     switch (this->mMemoryType) {
++        case MemoryTypes::eHostRead:
++            return vk::BufferUsageFlagBits::eTransferDst;
+         case MemoryTypes::eDevice:
+         case MemoryTypes::eHost:
+@@ -414,17 +421,29 @@
+       this->mDevice->getBufferMemoryRequirements(*buffer);
+
+-    uint32_t memoryTypeIndex = -1;
+-    bool memoryTypeIndexFound = false;
++    using Flag = vk::MemoryPropertyFlagBits;
++    const bool readback = this->mMemoryType == MemoryTypes::eHostRead;
++    uint32_t memoryTypeIndex = memoryProperties.memoryTypeCount;
++    int bestScore = -1;
+     for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; i++) {
+-        if (memoryRequirements.memoryTypeBits & (1 << i)) {
+-            if (((memoryProperties.memoryTypes[i]).propertyFlags &
+-                 memoryPropertyFlags) == memoryPropertyFlags) {
+-                memoryTypeIndex = i;
+-                memoryTypeIndexFound = true;
+-                break;
+-            }
++        const auto flags = memoryProperties.memoryTypes[i].propertyFlags;
++        if (!(memoryRequirements.memoryTypeBits & (1u << i)) ||
++            (flags & memoryPropertyFlags) != memoryPropertyFlags)
++            continue;
++        if (!readback) {
++            memoryTypeIndex = i;
++            break;
+         }
+-    }
+-    if (!memoryTypeIndexFound) {
++        // Prefer cached readback with explicit invalidation, then cached
++        // coherent memory. Keep uncached host-visible types as a fallback.
++        const bool cached = bool(flags & Flag::eHostCached);
++        const bool coherent = bool(flags & Flag::eHostCoherent);
++        const int score = cached ? (coherent ? 2 : 3) : (coherent ? 1 : 0);
++        if (score > bestScore) {
++            bestScore = score;
++            memoryTypeIndex = i;
++            this->mInvalidateOnMap = !coherent;
++        }
++    }
++    if (memoryTypeIndex == memoryProperties.memoryTypeCount) {
+         throw std::runtime_error(
+           "Memory type index for buffer creation not found");
+--- a/src/OpCopy.cpp
++++ b/src/OpCopy.cpp
+@@ -16,4 +16,6 @@
+     }
+
++    if (memObjects.front()->memoryType() == Memory::MemoryTypes::eHostRead)
++        throw std::invalid_argument("Cannot copy from a readback buffer");
+     this->mMemObjects = memObjects;
+ }
+@@ -57,4 +59,7 @@
+     // Copy the data from the first memory object into all the memory objects
+     for (size_t i = 1; i < this->mMemObjects.size(); i++) {
++        // A readback already contains the GPU result, not a CPU shadow copy.
++        if (this->mMemObjects[i]->memoryType() == Memory::MemoryTypes::eHostRead)
++            continue;
+         if (this->mMemObjects[i]->memoryType() ==
+             kp::Memory::MemoryTypes::eStorage) {

@@ -54,7 +54,7 @@ class StagedImageCopy final : public kp::OpBase {
 
 template <typename T>
 auto stageRead(kp::Manager& gpu, kp::Sequence& sequence, const MergeImage& image) {
-    auto staging = gpu.tensorT<T>(image->memorySize() / sizeof(T), host);
+    auto staging = gpu.tensorT<T>(image->memorySize() / sizeof(T), kp::Memory::MemoryTypes::eHostRead);
     sequence.record(std::make_shared<StagedImageCopy>(image, staging, StagedImageCopy::download));
     return staging;
 }

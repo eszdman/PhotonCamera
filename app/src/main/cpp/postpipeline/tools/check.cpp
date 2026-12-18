@@ -35,6 +35,27 @@ void checkStorageLimits() {
     require(!fitsPostImage(limits, {0, 1}), "Empty image extent accepted");
 }
 
+void checkHostReadback(photon::gpu::ComputeContext& context) {
+    using Memory = kp::Memory::MemoryTypes;
+    using Access = vk::AccessFlagBits;
+    using Stage = vk::PipelineStageFlagBits;
+    auto& gpu = context.device();
+    // Odd length exercises non-coherent allocations with a partial final atom.
+    const std::vector<uint32_t> expected(257, 0x1234abcdu);
+    auto src = gpu.tensorT<uint32_t>(expected, Memory::eDevice);
+    auto dst = gpu.tensorT<uint32_t>(expected.size(), Memory::eHostRead);
+    gpu.sequence()->record<kp::OpSyncDevice>(Resources{src})->eval();
+    // OpCopy must not replace the GPU result with the now-stale staging data.
+    src->data()[0] = 0;
+    auto seq = gpu.sequence();
+    seq->record<kp::OpMemoryBarrier>(Resources{src}, Access::eTransferWrite, Access::eTransferRead,
+                                    Stage::eTransfer, Stage::eTransfer);
+    seq->record<kp::OpCopy>(Resources{src, dst});
+    seq->record<kp::OpMemoryBarrier>(Resources{dst}, Access::eTransferWrite, Access::eHostRead,
+                                    Stage::eTransfer, Stage::eHost)->eval();
+    require(dst->vector() == expected, "Readback did not preserve the GPU result");
+}
+
 void checkRemapSampler(photon::gpu::ComputeContext& context) {
     constexpr Size lutSize{4, 24};
     const std::vector<float> input{0.f, .125f, .25f, .375f, .5f, .875f, 1.f};
@@ -248,6 +269,7 @@ int main(int argc, char** argv) try {
     }
     checkTunables();
     photon::gpu::ComputeContext context;
+    checkHostReadback(context);
     checkRemapSampler(context);
     checkHistogram(context, {101, 103}); // Partial workgroups, even sample width.
     checkHistogram(context, {103, 101}); // Odd sample width: ignore the last half-word of each row.
