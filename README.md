@@ -8,8 +8,8 @@ Android Camera that uses Enhanced Image Processing
 - En Telegram · [t.me/PhotonCameraEN](https://t.me/PhotonCameraEN)
 - Ru Telegram · [t.me/PhotonCamera](https://t.me/PhotonCamera)
 
-[<img height="80px" src="https://play.google.com/intl/en_us/badges/images/generic/en-play-badge.png" alt="Get it on Google Play">](https://play.google.com/store/apps/details?id=com.particlesdevs.photoncamera)
-[<img height="80" src="https://gitlab.com/IzzyOnDroid/repo/-/raw/master/assets/IzzyOnDroid.png" alt="Get it at IzzyOnDroid">](https://apt.izzysoft.de/packages/com.particlesdevs.photoncamera)
+[<img height="80px" src="https://play.google.com/intl/en_us/badges/images/generic/en-play-badge.png" alt="Get it on Google Play">](https://play.google.com/store/apps/details?id=com.particlesdevs.photoncamera.app)
+[<img height="80" src="https://gitlab.com/IzzyOnDroid/repo/-/raw/master/assets/IzzyOnDroid.png" alt="Get it at IzzyOnDroid">](https://apt.izzysoft.de/packages/com.particlesdevs.photoncamera.app)
 
 ## Screenshots
 
@@ -34,7 +34,7 @@ Android Camera that uses Enhanced Image Processing
 ## License
 
     PhotonCamera
-    Copyright (C) 2020-2022  Eszdman
+    Copyright (C) 2020-2026  Eszdman
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
