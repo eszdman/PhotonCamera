@@ -41,7 +41,7 @@ import static com.particlesdevs.photoncamera.gallery.helper.Constants.*;
  * Created by Vibhor Srivastava on 09-Jan-2021
  */
 public class ImageCompareFragment extends Fragment {
-    private static boolean toSync = true;
+    private boolean toSync = true;
     private final SSIVListenerImpl ssivListener = new SSIVListenerImpl();
     private final ImageViewerFragment fragment1 = new ImageViewerFragment();
     private final ImageViewerFragment fragment2 = new ImageViewerFragment();
@@ -162,30 +162,11 @@ public class ImageCompareFragment extends Fragment {
         binding = null;
     }
 
-    /**
-     * Mirrors zoom and pan gestures from the pane touched last onto the other
-     * pane. Only the gesture's *change* is copied: the zoom factor and the
-     * normalized center shift since the last processed event, measured on the
-     * master and converted to the other pane's own fit scale and dimensions so
-     * images with different resolutions move by the same relative amount
-     * (see {@link ScaleAndPan}). Because changes — not absolute states — are
-     * copied, enabling sync never moves a pane: an alignment set up with sync
-     * off is remembered and preserved while both panes move in lockstep.
-     */
     private class SSIVListenerImpl extends SSIVListener {
         private final Handler mainHandler = new Handler(Looper.getMainLooper());
-        private final Runnable syncRunnable = () -> {
-            if (toSync) syncDeltas();
-            fragment1.updateScaleText();
-            fragment2.updateScaleText();
-        };
-        /** Master state the current gesture's deltas are measured against. */
-        private final ScaleAndPan baseline = new ScaleAndPan();
-        private final ScaleAndPan current = new ScaleAndPan();
-        private int idTouched = 0;
+        private final Runnable syncRunnable = this::syncPanes;
+        private ScaleAndPan.Alignment alignment = ScaleAndPan.Alignment.MATCH;
         private boolean firstIsMaster = true;
-        /** Pane (0/1) the baseline belongs to; -1 = re-baseline on next event without syncing. */
-        private int baselinePane = -1;
 
         @Override
         public void onScaleChanged(float newScale, int origin) {
@@ -199,88 +180,44 @@ public class ImageCompareFragment extends Fragment {
 
         @Override
         public void onTouched(int id) {
-            idTouched = id;
-            scheduleSync();
+            CustomSSIV first = fragment1.getCurrentSSIV();
+            CustomSSIV second = fragment2.getCurrentSSIV();
+            if (first != null && first.getId() == id) firstIsMaster = true;
+            else if (second != null && second.getId() == id) firstIsMaster = false;
         }
 
         @Override
         public void onImageReady() {
-            // Image swap can jump a pane's state discontinuously — restart deltas.
-            baselinePane = -1;
+            // A late load or decoder swap must catch up without changing the alignment.
+            scheduleSync();
         }
 
         @Override
         public void onPageSwitched() {
-            // Freshly bound page starts at fit — restart deltas.
-            baselinePane = -1;
+            alignment = ScaleAndPan.Alignment.MATCH;
+            scheduleSync();
         }
 
-        /**
-         * Called when sync is enabled: adopts the current states as the
-         * baseline and moves nothing.
-         */
+        /** Keep the alignment the user chose with sync off, in either direction. */
         public void syncNow() {
-            baselinePane = -1;
+            alignment = ScaleAndPan.Alignment.between(ScaleAndPan.capture(fragment1.getCurrentSSIV()),
+                    ScaleAndPan.capture(fragment2.getCurrentSSIV()));
             fragment1.updateScaleText();
             fragment2.updateScaleText();
         }
 
         private void scheduleSync() {
-            resolveMaster(idTouched);
             mainHandler.removeCallbacks(syncRunnable);
             mainHandler.post(syncRunnable);
         }
 
-        private void syncDeltas() {
-            CustomSSIV master = masterView();
-            if (!capture(master, current)) return;
-            if (baselinePane == (firstIsMaster ? 0 : 1) && baseline.getZoomRatio() > 0f) {
-                float zoomFactor = current.getZoomRatio() / baseline.getZoomRatio();
-                float dcx = current.getCenter().x - baseline.getCenter().x;
-                float dcy = current.getCenter().y - baseline.getCenter().y;
-                applyDelta(slaveView(), zoomFactor, dcx, dcy);
-            }
-            baseline.set(current.getZoomRatio(), current.getCenter());
-            baselinePane = firstIsMaster ? 0 : 1;
-        }
-
-        private void applyDelta(CustomSSIV view, float zoomFactor, float dcx, float dcy) {
-            if (view == null || !view.isReady()) return;
-            int sWidth = view.getSWidth(), sHeight = view.getSHeight();
-            float minScale = view.getMinScale();
-            PointF center = view.getCenter();
-            if (sWidth <= 0 || sHeight <= 0 || minScale <= 0f || center == null) return;
-            float newRatio = (view.getScale() / minScale) * zoomFactor;
-            float newCx = center.x / sWidth + dcx;
-            float newCy = center.y / sHeight + dcy;
-            view.setScaleAndCenter(newRatio * minScale, new PointF(newCx * sWidth, newCy * sHeight));
-        }
-
-        private CustomSSIV masterView() {
-            return (firstIsMaster ? fragment1 : fragment2).getCurrentSSIV();
-        }
-
-        private CustomSSIV slaveView() {
-            return (firstIsMaster ? fragment2 : fragment1).getCurrentSSIV();
-        }
-
-        private void resolveMaster(int touchedId) {
-            CustomSSIV v1 = fragment1.getCurrentSSIV();
-            CustomSSIV v2 = fragment2.getCurrentSSIV();
-            // Touched ids go stale after pager swipes (views are re-bound with new ids),
-            // so an unmatched id keeps the previous master.
-            if (v1 != null && v1.getId() == touchedId) firstIsMaster = true;
-            else if (v2 != null && v2.getId() == touchedId) firstIsMaster = false;
-        }
-
-        private boolean capture(CustomSSIV view, ScaleAndPan out) {
-            if (view == null || !view.isReady()) return false;
-            int sWidth = view.getSWidth(), sHeight = view.getSHeight();
-            float minScale = view.getMinScale();
-            PointF center = view.getCenter();
-            if (sWidth <= 0 || sHeight <= 0 || minScale <= 0f || center == null) return false;
-            out.set(view.getScale() / minScale, new PointF(center.x / sWidth, center.y / sHeight));
-            return true;
+        private void syncPanes() {
+            ImageViewerFragment source = firstIsMaster ? fragment1 : fragment2;
+            ImageViewerFragment target = firstIsMaster ? fragment2 : fragment1;
+            source.updateScaleText();
+            float zoom = toSync ? alignment.sync(source.getCurrentSSIV(), target.getCurrentSSIV(), firstIsMaster) : 0f;
+            if (zoom > 0f) target.updateScaleText(zoom);
+            else target.updateScaleText();
         }
     }
 }

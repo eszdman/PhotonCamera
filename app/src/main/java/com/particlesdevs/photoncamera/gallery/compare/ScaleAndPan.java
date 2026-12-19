@@ -2,39 +2,69 @@ package com.particlesdevs.photoncamera.gallery.compare;
 
 import android.graphics.PointF;
 
-/**
- * Stores the shared zoom and pan state of the comparison panes in a
- * resolution-independent form so it can be exchanged between images of
- * different dimensions:
- * <ul>
- * <li>{@code zoomRatio} is the scale relative to the pane's fit scale
- * ({@code getScale() / getMinScale()}) — 1 means the whole image fits the view.</li>
- * <li>{@code center} is the view center in normalized image coordinates
- * ({@code center.x / sWidth}, {@code center.y / sHeight}), i.e. (0.5, 0.5) is
- * the image middle.</li>
- * </ul>
- * Two panes showing the same scene at different resolutions display the same
- * content at the same on-screen size when these values are equal.
- * <p>
- * Created by Vibhor Srivastava 18 Jan 2021
- */
-public class ScaleAndPan {
-    private float zoomRatio = 1f;
-    private final PointF center = new PointF(0.5f, 0.5f);
+import androidx.annotation.Nullable;
 
-    public ScaleAndPan() {
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView;
+
+/** Zoom relative to fit, and the viewport center as fractions of the upright image. */
+public record ScaleAndPan(float zoom, float x, float y) {
+    // SSIV centers are already oriented, but getSWidth/getSHeight are stored file dimensions.
+    private static boolean swapsAxes(SubsamplingScaleImageView view) {
+        int orientation = view.getAppliedOrientation();
+        return orientation == 90 || orientation == 270;
     }
 
-    public void set(float zoomRatio, PointF center) {
-        this.zoomRatio = zoomRatio;
-        this.center.set(center);
+    private static boolean ready(@Nullable SubsamplingScaleImageView view) {
+        return view != null && view.isReady() && view.getSWidth() > 0 && view.getSHeight() > 0
+                && view.getMinScale() > 0f;
     }
 
-    public float getZoomRatio() {
-        return zoomRatio;
+    @Nullable
+    public static ScaleAndPan capture(@Nullable SubsamplingScaleImageView view) {
+        if (!ready(view) || view.getScale() <= 0f) return null;
+        PointF center = view.getCenter();
+        if (center == null) return null;
+        boolean swap = swapsAxes(view);
+        return new ScaleAndPan(view.getScale() / view.getMinScale(),
+                center.x / (swap ? view.getSHeight() : view.getSWidth()),
+                center.y / (swap ? view.getSWidth() : view.getSHeight()));
     }
 
-    public PointF getCenter() {
-        return center;
+    /** Returns the queued zoom for the scale label, or zero if the pane isn't ready. */
+    public float applyTo(@Nullable SubsamplingScaleImageView view) {
+        if (!ready(view)) return 0f;
+        boolean swap = swapsAxes(view);
+        float fit = view.getMinScale();
+        // Clamp before SSIV computes the translation, not after, to retain the requested center.
+        float scale = Math.min(view.getMaxScale(), Math.max(fit, zoom * fit));
+        view.setScaleAndCenter(scale, new PointF(
+                x * (swap ? view.getSHeight() : view.getSWidth()),
+                y * (swap ? view.getSWidth() : view.getSHeight())));
+        return scale / fit;
+    }
+
+    /** Fixed first-to-second mapping. Only re-enabling sync establishes a manual offset. */
+    public record Alignment(float zoomFactor, float dx, float dy) {
+        public static final Alignment MATCH = new Alignment(1f, 0f, 0f);
+
+        public static Alignment between(@Nullable ScaleAndPan first, @Nullable ScaleAndPan second) {
+            if (first == null || second == null) return MATCH;
+            return new Alignment(second.zoom / first.zoom, second.x - first.x, second.y - first.y);
+        }
+
+        // SSIV commits queued changes on draw. Never add deltas to the target's
+        // last drawn state: several updates can arrive before a single draw.
+        public float sync(@Nullable SubsamplingScaleImageView source,
+                          @Nullable SubsamplingScaleImageView destination, boolean fromFirst) {
+            ScaleAndPan current = capture(source);
+            return current == null ? 0f : target(current, fromFirst).applyTo(destination);
+        }
+
+        ScaleAndPan target(ScaleAndPan source, boolean fromFirst) {
+            if (this == MATCH) return source;
+            return fromFirst
+                    ? new ScaleAndPan(source.zoom * zoomFactor, source.x + dx, source.y + dy)
+                    : new ScaleAndPan(source.zoom / zoomFactor, source.x - dx, source.y - dy);
+        }
     }
 }

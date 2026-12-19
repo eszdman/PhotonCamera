@@ -997,6 +997,12 @@ public class ImageViewerFragment extends Fragment
             // Compare panes and small embedded previews use fit-to-screen as 100%.
             float zoom = (isCompareMode() || isCurrentArchive()) && view.isReady() && minScale > 0f
                     ? view.getScale() / minScale : view.getScale();
+            updateScaleText(zoom);
+        }
+    }
+
+    void updateScaleText(float zoom) {
+        if (fragmentGalleryImageViewerBinding != null) {
             fragmentGalleryImageViewerBinding.setScale(String.format(Locale.ROOT, "%.0f%%", (zoom * 100)));
         }
     }
