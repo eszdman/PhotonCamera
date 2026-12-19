@@ -1299,7 +1299,13 @@ public class CameraFragment extends Fragment {
 
     @SuppressLint("DefaultLocale")
     private void updateScreenLog(CaptureResult result) {
-        surfaceView.post(() -> {
+        SurfaceViewOverViewfinder preview = surfaceView;
+        if (preview == null) return;
+        preview.post(() -> {
+            // A queued preview result can outlive the camera or its original view.
+            if (!isResumed() || getView() == null || preview != surfaceView || captureController == null) {
+                return;
+            }
             int orientation = getCameraFragmentViewModel().getCameraFragmentModel().getOrientation();
             if (mHorizonIndicatorView != null) {
                 mHorizonIndicatorView.updateDisplayRotation(orientation);

@@ -44,8 +44,8 @@ final class NativePost {
         this.wideAspect = wideAspect;
         width = p.rawSize.x;
         height = p.rawSize.y;
-        rotation = p.cameraRotation;
         mirror = p.mirror;
+        rotation = PostPipeline.renderRotation(p.cameraRotation, mirror);
         sensorMode = settings.cfaPattern;
         cfa = p.cfaPattern;
         denoise = settings.hdrxNR;

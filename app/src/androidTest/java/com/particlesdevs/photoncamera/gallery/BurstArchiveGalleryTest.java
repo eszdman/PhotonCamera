@@ -107,7 +107,7 @@ public class BurstArchiveGalleryTest {
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                 GalleryItem item = new GalleryItem(file);
                 ImageAdapter adapter = new ImageAdapter(Collections.singletonList(item));
-                ImageAdapter.Holder holder = adapter.onCreateViewHolder(new FrameLayout(context), adapter.getItemViewType(0));
+                var holder = (ImageAdapter.Holder) adapter.onCreateViewHolder(new FrameLayout(context), adapter.getItemViewType(0));
                 adapter.onBindViewHolder(holder, 0);
                 adapter.onViewAttachedToWindow(holder);
                 assertNull(holder.getSsiv());

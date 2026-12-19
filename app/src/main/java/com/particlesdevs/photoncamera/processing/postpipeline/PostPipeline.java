@@ -18,6 +18,12 @@ public final class PostPipeline implements AutoCloseable {
     /** Native allocation backing the kernel map transferred from burst merge. */
     public ByteBuffer kernelParamsBase;
 
+    static int renderRotation(int cameraRotation, boolean mirror) {
+        // Both Vulkan passes mirror sensor Y. For 0/180 this would flip the
+        // output vertically; a half turn converts it to a horizontal mirror.
+        return mirror && cameraRotation % 180 == 0 ? (cameraRotation + 180) % 360 : cameraRotation;
+    }
+
     /** Borrows the normalized FP16 input until the synchronous render returns. */
     public void runCapture(ByteBuffer input, Parameters parameters, NativeFrame frame) {
         java.util.Objects.requireNonNull(frame, "frame");

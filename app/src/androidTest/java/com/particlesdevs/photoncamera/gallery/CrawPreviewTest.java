@@ -134,7 +134,7 @@ public class CrawPreviewTest {
         ImageAdapter adapter = new ImageAdapter(Arrays.asList(new GalleryItem(file), new GalleryItem(zip)));
         instrumentation.runOnMainSync(() -> {
             adapter.setImageLoader(context, requests);
-            var holder = adapter.onCreateViewHolder(new FrameLayout(context), adapter.getItemViewType(0));
+            var holder = (ImageAdapter.Holder) adapter.onCreateViewHolder(new FrameLayout(context), adapter.getItemViewType(0));
             int size = View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY);
             holder.itemView.measure(size, size);
             holder.itemView.layout(0, 0, 960, 960);

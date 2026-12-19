@@ -270,12 +270,7 @@ public class Parameters {
         if (lensShadingBounds == null) lensShadingBounds = new Rect(sensorPix);
         lensShadingPixelArraySize = characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
         var facing = characteristics.get(CameraCharacteristics.LENS_FACING);
-        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
-            mirror = true;
-        }
-        if(disableMirror){
-            mirror = false;
-        }
+        mirror = !disableMirror && facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
         //hotPixels = PhotonCamera.getCameraFragment().mHotPixelMap;
     }
 
@@ -726,6 +721,7 @@ public class Parameters {
         params.hotPixels = hotPixels.clone();
         params.focalLength = focalLength;
         params.cameraRotation = cameraRotation;
+        params.mirror = mirror;
         params.gyroCalibration = gyroCalibration;
         params.CCT = CCT;
         params.mergeStages = mergeStages;

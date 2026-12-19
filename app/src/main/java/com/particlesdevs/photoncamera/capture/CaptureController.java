@@ -24,10 +24,8 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
-import android.graphics.Matrix;
 import android.graphics.Point;
 import android.graphics.Rect;
-import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -939,7 +937,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         @Override
         public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture texture, int width, int height) {
             Log.d(TAG, " CHANGED SIZE:" + width + ' ' + height);
-            configureTransform(width, height);
+            updatePreviewTransform();
         }
 
         @Override
@@ -1811,48 +1809,13 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         zoomDrivenLensSwitch = false;
     }
 
-    /**
-     * Configures the necessary {@link Matrix} transformation to `mTextureView`.
-     * This method should be called after the camera preview size is determined in
-     * setUpCameraOutputs and also the size of `mTextureView` is fixed.
-     *
-     * @param viewWidth  The width of `mTextureView`
-     * @param viewHeight The height of `mTextureView`
-     */
-    private void configureTransform(int viewWidth, int viewHeight) {
-        if (null == mTextureView || null == mPreviewSize) {
-            return;
-        }
-        int rotation = PhotonCamera.getGravity().getRotation();//activity.getWindowManager().getDefaultDisplay().getRotation();
-        Matrix matrix = new Matrix();
-        RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
-        RectF bufferRect = new RectF(0, 0, mPreviewSize.getHeight(), mPreviewSize.getWidth());
-        float centerX = viewRect.centerX();
-        float centerY = viewRect.centerY();
-        /*
-        if (Surface.ROTATION_90 == rotation || Surface.ROTATION_270 == rotation) {
-            bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY());
-            matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL);
-            float scale = Math.max(
-                    (float) viewHeight / mPreviewSize.getHeight(),
-                    (float) viewWidth / mPreviewSize.getWidth());
-            matrix.postScale(scale, scale, centerX, centerY);
-            matrix.postRotate(90 * (rotation - 2), centerX, centerY);
-        } else if (Surface.ROTATION_180 == rotation) {
-            matrix.postRotate(180, centerX, centerY);
-        }*/
-        //mTextureView.setTransform(matrix);
-        mTextureView.setOrientation(mSensorOrientation+90);
-        updatePreviewMirror();
-    }
-
-    private void updatePreviewMirror() {
-        if (mTextureView == null || mCameraCharacteristics == null) {
-            return;
-        }
-        Integer facing = mCameraCharacteristics.get(CameraCharacteristics.LENS_FACING);
-        boolean mirror = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
-        mTextureView.setMirror(mirror);
+    private void updatePreviewTransform() {
+        GLPreview preview = mTextureView;
+        if (preview == null || mCameraCharacteristics == null) return;
+        // On cold open the UI thread may not have assigned mPreviewSize yet.
+        // The first frame needs both parts of the transform regardless of size.
+        preview.setOrientation(mSensorOrientation + 90);
+        preview.setMirror(isActiveCameraFrontFacing());
     }
 
     private ArrayList<Size> getAllTargets(CameraCharacteristics characteristics, StreamConfigurationMap map,
@@ -2298,7 +2261,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
             Size optimal = getPreviewOutputSize(getSafeDisplay(), mCameraCharacteristics, CameraFragment.mSelectedMode);
             setUpCameraOutputs(optimal.getWidth(), optimal.getHeight());
-            configureTransform(optimal.getWidth(), optimal.getHeight());
+            updatePreviewTransform();
         } catch (Exception e) {
             Log.e(TAG, Log.getStackTraceString(e));
         }
@@ -2651,7 +2614,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             });
             cameraEventsListener.onOpenCamera(this.mCameraManager);
             setUpCameraOutputs(width, height);
-            configureTransform(width, height);
+            updatePreviewTransform();
             if (!isCameraResumed) {
                 // The app was backgrounded while outputs were being set up.
                 mCameraOpening.set(false);
@@ -2887,7 +2850,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             //Preview drawing size changing
             mPreviewSize = getTextureOutputSize(getSafeDisplay(), PhotonCamera.getSettings().selectedMode);
             applyPreviewAspect();
-            updatePreviewMirror();
+            updatePreviewTransform();
             cameraEventsListener.onCharacteristicsUpdated(characteristics);
             if (PhotonCamera.getSettings().DebugData)
                 showToast("preview:" + new Point(mPreviewWidth, mPreviewHeight));
@@ -4003,7 +3966,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         }
         mZslCapturing = true;
         burst = false;
-        cameraRotation = PhotonCamera.getGravity().getCameraRotation(mSensorOrientation);
+        cameraRotation = getCaptureRotation();
         BurstShakiness = new ArrayList<>();
         mExposures = new HashMap<>();
 
@@ -4465,7 +4428,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     captureBuilder.addTarget(surface);
                 }
             }
-            cameraRotation = PhotonCamera.getGravity().getCameraRotation(mSensorOrientation);
+            cameraRotation = getCaptureRotation();
 
             //captureBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
             //setCaptureAEMode(captureBuilder);
@@ -4514,8 +4477,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
             Log.d(TAG, "CaptureBuilderStarted!");
             //setAutoFlash(captureBuilder);
-            //int rotation = Interface.getGravity().getCameraRotation();//activity.getWindowManager().getDefaultDisplay().getRotation();
-            captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, PhotonCamera.getGravity().getCameraRotation(mSensorOrientation));
+            captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, cameraRotation);
             applyZoom(captureBuilder, false);
             if (mTouchFocus != null && mTouchFocus.isTouchFocus) {
                 captureBuilder.set(CaptureRequest.CONTROL_AE_REGIONS, mPreviewRequestBuilder.get(CaptureRequest.CONTROL_AE_REGIONS));
@@ -5020,10 +4982,10 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         createCameraPreviewSession(false);
     }
 
-    /**
-     * True when the currently open camera is front-facing, so video uses the
-     * separate selfie resolution.
-     */
+    private int getCaptureRotation() {
+        return PhotonCamera.getGravity().getCameraRotation(mSensorOrientation, isActiveCameraFrontFacing());
+    }
+
     private boolean isActiveCameraFrontFacing() {
         try {
             CameraCharacteristics chars = mCameraCharacteristics;
@@ -5485,7 +5447,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 + " channels=" + audioChannels + " bitrate=" + audioBitrateBps
                 + " rate=" + sampleRate);
         mMediaRecorder.setOnInfoListener(this);
-        mMediaRecorder.setOrientationHint(PhotonCamera.getGravity().getCameraRotation(mSensorOrientation));
+        mMediaRecorder.setOrientationHint(getCaptureRotation());
         if (vid == null) {
             String dateText = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
             File dir = new File(Environment.getExternalStorageDirectory(), "DCIM/Camera");

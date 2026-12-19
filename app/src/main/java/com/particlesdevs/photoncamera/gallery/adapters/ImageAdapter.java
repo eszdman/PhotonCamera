@@ -556,9 +556,8 @@ public class ImageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
     }
 
     /**
-     * Chooses the region decoder for a page. Wide-gamut and HDR sources need
-     * ImageDecoder's per-tile color-space preservation; ordinary SDR keeps
-     * the faster Skia/BitmapRegionDecoder path.
+     * Wide-gamut and HDR sources request the embedded color space and optional
+     * hardware tiles. Ordinary SDR keeps the pooled Skia decoder.
      */
     private void applyDecoder(CustomSSIV view, int position, boolean hdr) {
         if (!inBounds(position)) return;

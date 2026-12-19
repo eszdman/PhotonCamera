@@ -3,31 +3,29 @@ package com.particlesdevs.photoncamera.gallery.helper;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.ImageDecoder;
+import android.graphics.BitmapRegionDecoder;
+import android.graphics.ColorSpace;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.Uri;
-import android.os.Build;
-
-import java.io.IOException;
 
 import com.davemorrissey.labs.subscaleview.decoder.ImageRegionDecoder;
 
+import java.io.IOException;
 import java.io.InputStream;
 
 /**
- * Tiled decoder for wide-gamut and HDR images. ImageDecoder preserves the
- * embedded color space per tile, while BitmapRegionDecoder/Skia does not
- * reliably do so for Display P3 JPEG/HEIC. Keeps sWidth = native dimensions,
- * so SSIV pan range is the full image and memory stays O(viewport). Reuses one
- * ImageDecoder.Source so tile decode does not re-parse the header.
+ * SSIV requests rectangles in stored file coordinates and applies EXIF when drawing.
+ * Both sampled and native tiles must be unrotated. ImageDecoder auto-orients its
+ * output and crops in scaled output coordinates, unlike BitmapRegionDecoder.
  */
 public class P3TiledRegionDecoder implements ImageRegionDecoder {
 
     private Context context;
     private Uri uri;
     private Point dimensions;
-    private ImageDecoder.Source source;
+    private BitmapRegionDecoder regions;
+    private ColorSpace colorSpace;
     private final boolean useHardware;
 
     public P3TiledRegionDecoder() {
@@ -48,40 +46,31 @@ public class P3TiledRegionDecoder implements ImageRegionDecoder {
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeStream(is, null, opts);
             if (opts.outWidth <= 0 || opts.outHeight <= 0) throw new IOException("invalid bounds");
-            // Return stored dimensions unrotated – let SSIV ORIENTATION_USE_EXIF + ImageDecoder auto-rotate handle it.
-            // (Swapping here caused double-swap -> 3:4 displayed as 4:3 stretched.)
             dimensions = new Point(opts.outWidth, opts.outHeight);
+            // Request the embedded profile explicitly instead of defaulting P3 tiles to sRGB.
+            colorSpace = opts.outColorSpace;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            source = ImageDecoder.createSource(context.getContentResolver(), uri);
+        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+            if (input != null) regions = BitmapRegionDecoder.newInstance(input, false);
+        } catch (IOException unsupported) {
+            // Some codecs support BitmapFactory but not region decoding.
+            regions = null;
         }
         return dimensions;
     }
 
     @Override
     public Bitmap decodeRegion(Rect sRect, int sampleSize) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (regions != null) {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sampleSize;
+            opts.inPreferredConfig = useHardware ? Bitmap.Config.HARDWARE : Bitmap.Config.ARGB_8888;
+            opts.inPreferredColorSpace = colorSpace;
             try {
-                ImageDecoder.Source src = source != null ? source
-                        : ImageDecoder.createSource(context.getContentResolver(), uri);
-                return ImageDecoder.decodeBitmap(src, (decoder, info, source2) -> {
-                    // setCrop is part of ImageDecoder since API 28, so every P+
-                    // device decodes only the requested region (the old 28/29
-                    // branch returned the whole downscaled image, which is not
-                    // a valid tile).
-                    decoder.setCrop(sRect);
-                    if (sampleSize > 1) {
-                        // Ceil so tiles are never undersized, matching
-                        // BitmapRegionDecoder's rounding on the SDR path.
-                        int tw = Math.max(1, (sRect.width() + sampleSize - 1) / sampleSize);
-                        int th = Math.max(1, (sRect.height() + sampleSize - 1) / sampleSize);
-                        decoder.setTargetSize(tw, th);
-                    }
-                    decoder.setAllocator(useHardware ? ImageDecoder.ALLOCATOR_HARDWARE : ImageDecoder.ALLOCATOR_SOFTWARE);
-                    decoder.setUnpremultipliedRequired(false);
-                });
-            } catch (Exception e) {
-                return fallbackDecode(sRect, sampleSize);
+                Bitmap tile = regions.decodeRegion(sRect, opts);
+                if (tile != null) return tile;
+            } catch (IllegalArgumentException unsupported) {
+                // Older platforms can reject a source profile as a preferred color space.
             }
         }
         return fallbackDecode(sRect, sampleSize);
@@ -124,6 +113,8 @@ public class P3TiledRegionDecoder implements ImageRegionDecoder {
         dimensions = null;
         uri = null;
         context = null;
-        source = null;
+        if (regions != null) regions.recycle();
+        regions = null;
+        colorSpace = null;
     }
 }

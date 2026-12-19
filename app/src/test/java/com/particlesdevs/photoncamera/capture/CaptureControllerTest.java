@@ -1,7 +1,10 @@
 package com.particlesdevs.photoncamera.capture;
 
 
+import android.hardware.camera2.CameraCharacteristics;
 import android.util.Size;
+
+import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.GLPreview;
 
 import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
@@ -31,6 +34,30 @@ public class CaptureControllerTest {
         Field appField = PhotonCamera.class.getDeclaredField("sPhotonCamera");
         appField.setAccessible(true);
         appField.set(null, mockApp);
+    }
+
+    @Test public void frontPreviewDoesNotWaitForUiPreviewSize() throws Exception {
+        CaptureController controller = Mockito.mock(CaptureController.class, Mockito.CALLS_REAL_METHODS);
+        GLPreview preview = Mockito.mock(GLPreview.class);
+        Field texture = CaptureController.class.getDeclaredField("mTextureView");
+        texture.setAccessible(true);
+        texture.set(controller, preview);
+        controller.mSensorOrientation = 270;
+        assertNull(controller.mPreviewSize);
+        CameraCharacteristics original = CaptureController.mCameraCharacteristics;
+        try {
+            CameraCharacteristics front = Mockito.mock(CameraCharacteristics.class);
+            Mockito.when(front.get(CameraCharacteristics.LENS_FACING))
+                    .thenReturn(CameraCharacteristics.LENS_FACING_FRONT);
+            CaptureController.mCameraCharacteristics = front;
+            Method transform = CaptureController.class.getDeclaredMethod("updatePreviewTransform");
+            transform.setAccessible(true);
+            transform.invoke(controller);
+            Mockito.verify(preview).setOrientation(360);
+            Mockito.verify(preview).setMirror(true);
+        } finally {
+            CaptureController.mCameraCharacteristics = original;
+        }
     }
 
     /**

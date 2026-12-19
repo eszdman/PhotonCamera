@@ -57,7 +57,10 @@ public class Gravity {
         }
     }
 
-    public int getCameraRotation(int sensorOrientation) {
-        return (sensorOrientation + getRotation() + 270) % 360;
+    public int getCameraRotation(int sensorOrientation, boolean frontFacing) {
+        // Gravity reports portrait as 90. The same device turn is seen from
+        // opposite sides by the two sensors, before any optional mirroring.
+        int deviceRotation = getRotation() - 90;
+        return (sensorOrientation + (frontFacing ? -deviceRotation : deviceRotation) + 360) % 360;
     }
 }
