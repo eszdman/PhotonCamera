@@ -6,7 +6,7 @@ import android.hardware.camera2.CaptureResult;
 import android.media.Image;
 import android.media.ImageReader;
 
-import android.graphics.ImageFormat;
+import com.particlesdevs.photoncamera.util.RawFormat;
 import android.graphics.Rect;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.capture.CaptureController;
@@ -27,7 +27,11 @@ public class SaverImplementation {
     private int imageFormat;
     public final ProcessingEventsListener processingEventsListener;
 
-    public ImageFrame getFrame(Image image){
+    public ImageFrame getFrame(Image image) {
+        return getFrame(image, 0);
+    }
+
+    protected ImageFrame getFrame(Image image, int burstWhiteLevel) {
         try {
             image.getFormat();
         } catch (Exception e) {
@@ -40,7 +44,8 @@ public class SaverImplementation {
         int capacity = image.getPlanes()[0].getBuffer().capacity();
         int rowStride = image.getPlanes()[0].getRowStride();
         int pixelStride = image.getPlanes()[0].getPixelStride();
-        if (image.getFormat() == ImageFormat.RAW10 || image.getFormat() == ImageFormat.RAW_SENSOR) {
+        boolean raw = RawFormat.isRaw(image.getFormat());
+        if (raw) {
             width = image.getWidth();
             height = image.getHeight();
             capacity = Math.multiplyExact(rowStride, height);
@@ -53,7 +58,7 @@ public class SaverImplementation {
         // preview already reflects. This crops both the stored JPEG and RAW/DNG
         // because both derive from this single ImageFrame.
         CaptureController captureController = PhotonCamera.getCaptureController();
-        if (captureController != null && captureController.zoomController.isZoomed()) {
+        if (raw && captureController != null && captureController.zoomController.isZoomed()) {
             int logicalW = image.getWidth();
             int logicalH = image.getHeight();
             ZoomController.CropRegion cropRegion =
@@ -64,7 +69,7 @@ public class SaverImplementation {
                         image.getPlanes()[0].getBuffer(), image.getFormat(),
                         logicalW, logicalH, rowStride, pixelStride, cropRegion,
                         PhotonCamera.getSettings().binning,
-                        ImageFrame.cfaPatternFromSensor());
+                        ImageFrame.cfaPatternFromSensor(), burstWhiteLevel);
                 if (frame == null) return null;
                 frame.timestamp = image.getTimestamp();
                 return frame;
@@ -73,7 +78,8 @@ public class SaverImplementation {
 
         if(PhotonCamera.getSettings().aspect169){
             if(width > height){
-                height = width * 9 / 16;
+                height = Math.min(height, width * 9 / 16);
+                if (raw) height &= PhotonCamera.getSettings().binning ? ~3 : ~1;
                 int offsetH;
                 if (ImageSaver.SETTINGS.cropType) {
                     // Do nothing
@@ -90,18 +96,12 @@ public class SaverImplementation {
         synchronized (Allocator.class) {
             Allocator.binning = doBinning;
             frame = new ImageFrame(image.getPlanes()[0].getBuffer(), image.getFormat(), width, rowStride, offset, capacity,
-                    ImageFrame.cfaPatternFromSensor());
+                    ImageFrame.cfaPatternFromSensor(), doBinning, burstWhiteLevel);
         }
+        if (!raw) frame.height = doBinning ? height / 2 : height;
         frame.sourceWidth = image.getWidth();
         frame.sourceHeight = image.getHeight();
         frame.timestamp = image.getTimestamp();
-        if (doBinning) {
-            frame.width = width / 2;
-            frame.height = height / 2;
-        } else {
-            frame.width = width;
-            frame.height = height;
-        }
 
         return frame;
     }

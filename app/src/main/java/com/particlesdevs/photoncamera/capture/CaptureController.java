@@ -97,7 +97,9 @@ import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.parameters.ResolutionSolution;
 import com.particlesdevs.photoncamera.processing.parameters.ColorTemperatureConverter;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.RawStreamConfig;
 import com.particlesdevs.photoncamera.settings.SensorConfigInjector;
+import com.particlesdevs.photoncamera.settings.VendorStreamConfigurations;
 import com.particlesdevs.photoncamera.settings.annotations.SensorConfig;
 import com.particlesdevs.photoncamera.ui.camera.CameraFragment;
 import com.particlesdevs.photoncamera.ui.camera.data.CameraLensData;
@@ -105,6 +107,7 @@ import com.particlesdevs.photoncamera.ui.camera.viewmodel.TimerFrameCountViewMod
 import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.AutoFitPreviewView;
 import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.GLPreview;
 import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.ViewfinderFrameView;
+import com.particlesdevs.photoncamera.util.RawFormat;
 import com.particlesdevs.photoncamera.util.log.Logger;
 
 import org.jetbrains.annotations.NotNull;
@@ -1852,17 +1855,15 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         mTextureView.setMirror(mirror);
     }
 
-    private ArrayList<Size> getAllTargets(){
-        CameraCharacteristics characteristics =  this.mCameraCharacteristicsMap.get(physicalID);
-        StreamConfigurationMap map = characteristics.get(
-                CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+    private ArrayList<Size> getAllTargets(CameraCharacteristics characteristics, StreamConfigurationMap map,
+                                          VendorStreamConfigurations vendor) {
         ArrayList<Size> allTargets = new ArrayList<>();
 
         Size[] targetSizes = map.getOutputSizes(mTargetFormat);
         if(targetSizes != null)
             allTargets.addAll(Arrays.asList(targetSizes));
+        useMaximumResolutionKey = false;
         if(PhotonCamera.getSettings().QuadBayer) {
-            useMaximumResolutionKey = false;
             int[] capabilities = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
             for (int capability : capabilities) {
                 if (capability == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR) {
@@ -1889,42 +1890,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 if (highResSizes != null && highResSizes.length > 0) {
                     allTargets.addAll(Arrays.asList(highResSizes));
                 }
-                var keys = CameraReflectionApi.getCameraCharacteristicsKeys(characteristics, null, true);
-                for (Object keyObj : keys) {
-                    try {
-                        if (keyObj instanceof CameraCharacteristics.Key<?>) {
-                            CameraCharacteristics.Key<?> key = (CameraCharacteristics.Key<?>) keyObj;
-                            if (key.getName().contains("StreamConfigurations")) {
-                                Object res = characteristics.get(key);
-                                int[] vals = (int[]) res;
-                                for (int i = 0; i < vals.length; i += 4) {
-                                    int format = vals[i];
-                                    int width = vals[i + 1];
-                                    int height = vals[i + 2];
-                                    if (format == mTargetFormat) {
-                                        allTargets.add(new Size(width, height));
-                                        Log.d(TAG, "Added custom resolution(" + key.getName() + "):" + width + " " + height);
-                                    }
-                                }
-                            }
-                            if(key.getName().contains("raw.size")) {
-                                Object res = characteristics.get(key);
-                                if (res instanceof Size) {
-                                    allTargets.add((Size) res);
-                                    Log.d(TAG, "Added custom raw size(" + key.getName() + "):" + ((Size) res).getWidth() + " " + ((Size) res).getHeight());
-                                }
-                                if(res instanceof int[]) {
-                                    int[] arr = (int[]) res;
-                                    for(int i =0; i< arr.length; i+=2) {
-                                        allTargets.add(new Size(arr[i], arr[i+1]));
-                                        Log.d(TAG, "Added custom raw size(" + key.getName() + "):" + arr[i] + " " + arr[i+1]);
-                                    }
-                                }
-                            }
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
+                vendor.addQuadBayerSizes(mTargetFormat, allTargets);
             }
         }
         return allTargets;
@@ -2729,6 +2695,46 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
     });
     }
+
+    // Only change the wire layout. Resolution selection and processing still use RAW_FORMAT.
+    private ImageReader createTargetReader(CameraCharacteristics characteristics,
+                                           StreamConfigurationMap map, VendorStreamConfigurations vendor,
+                                           Size size, int maxImages,
+                                           int targetFormat, CameraMode mode) {
+        if (targetFormat == RAW_FORMAT && mode != CameraMode.RAWVIDEO && mode != CameraMode.VIDEO) {
+            try {
+                if (useMaximumResolutionKey && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION);
+                }
+                // Reader creation precedes the session's @SensorConfig injection.
+                Integer white = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+                int format = RawStreamConfig.select(PhotonCamera.getSettingsManagerStatic().getDefaultPreferences(),
+                        physicalID, map, vendor, size, white);
+                Log.d(TAG, "Sensor " + physicalID + " RAW stream at " + size + " (white " + white + "): "
+                        + (format == RAW_FORMAT ? "RAW_SENSOR" : "RAW" + RawFormat.packedBits(format)));
+                if (format != RAW_FORMAT) return newTargetReader(size, format, maxImages);
+            } catch (RuntimeException e) {
+                // Some frameworks advertise packed streams but reject them in ImageReader.
+                Log.w(TAG, "Packed RAW unavailable at " + size + "; using RAW_SENSOR", e);
+            }
+        }
+        return newTargetReader(size, targetFormat, maxImages);
+    }
+
+    private static ImageReader newTargetReader(Size size, int format, int maxImages) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && (PhotonCamera.getSettings().QuadBayer
+                || !(Build.BRAND.equalsIgnoreCase("oppo")
+                || Build.BRAND.equalsIgnoreCase("vivo")
+                || Build.BRAND.equalsIgnoreCase("oneplus")
+                || Build.BRAND.equalsIgnoreCase("realme")
+                || Build.BRAND.equalsIgnoreCase("iqoo")
+                || Build.BRAND.equalsIgnoreCase("nothing")
+                || Build.BRAND.equalsIgnoreCase("google")))) {
+            return ImageReader.newInstance(size.getWidth(), size.getHeight(), format, maxImages, 0x00100000);
+        }
+        return ImageReader.newInstance(size.getWidth(), size.getHeight(), format, maxImages);
+    }
+
     public void UpdateCameraCharacteristics(String cameraId) {
         if (isVideoLogicalActive() && mLogicalMemberPhysical != null
                 && !mLogicalMemberPhysical.isEmpty()) {
@@ -2762,7 +2768,8 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         if (map == null) {
             return;
         }
-        ArrayList<Size> allTargets = getAllTargets();
+        VendorStreamConfigurations vendor = new VendorStreamConfigurations(characteristics);
+        ArrayList<Size> allTargets = getAllTargets(characteristics, map, vendor);
 
         Size preview = getCameraOutputSize(map.getOutputSizes(mPreviewTargetFormat));
 
@@ -2792,22 +2799,9 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
 
         if(mImageReaderRaw != null)
             mImageReaderRaw.close();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && (PhotonCamera.getSettings().QuadBayer
-                || !(Build.BRAND.equalsIgnoreCase("oppo")
-                || Build.BRAND.equalsIgnoreCase("vivo")
-                || Build.BRAND.equalsIgnoreCase("oneplus")
-                || Build.BRAND.equalsIgnoreCase("realme")
-                || Build.BRAND.equalsIgnoreCase("iqoo")
-                || Build.BRAND.equalsIgnoreCase("nothing")
-                || Build.BRAND.equalsIgnoreCase("google")
-        ))
-        ) {
-            mImageReaderRaw = ImageReader.newInstance(target.getWidth(), target.getHeight(), mTargetFormat, maxjpg, 0x00100000);
-        } else {
-            mImageReaderRaw = ImageReader.newInstance(target.getWidth(), target.getHeight(), mTargetFormat, maxjpg);
-        }
-        mImageReaderRaw.setOnImageAvailableListener(mOnRawImageAvailableListener, mBackgroundHandler);
         CameraMode mode = PhotonCamera.getSettings().selectedMode;
+        mImageReaderRaw = createTargetReader(characteristics, map, vendor, target, maxjpg, mTargetFormat, mode);
+        mImageReaderRaw.setOnImageAvailableListener(mOnRawImageAvailableListener, mBackgroundHandler);
         if (mTargetFormat == RAW_FORMAT && PhotonCamera.getSettings().frameCount != 1
                 && (mode == CameraMode.PHOTO || mode == CameraMode.NIGHT || mode == CameraMode.MOTION)) {
             int cfa = PhotonCamera.getSettings().cfaPattern;
@@ -3992,26 +3986,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         return isZslMode() && !isZslOnDemand();
     }
 
-    /**
-     * Round 3 (ZSL): pack a shutter-copied burst frame immediately, so the
-     * copy loop's native peak drops from 8x24 MB to ~8x15.7 MB and ApplyHdrX
-     * finds nothing left to pack. Fail-safe: HdrxProcessor's loop still
-     * handles leftovers, and a failed pack keeps the 16-bit buffer. Only
-     * called when the burst holds >1 frame (single frames keep the 16-bit
-     * contract; the HdrxProcessor guard covers freak null-collapses).
-     */
-    private void packZslBurstFrame(ImageFrame frame) {
-        int whiteLevel = 0;
-        try {
-            if (mCameraCharacteristics != null) {
-                Integer wl = mCameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
-                if (wl != null) whiteLevel = wl;
-            }
-        } catch (Exception ignored) {
-        }
-        ImageFrame.packBurstAtArrival(frame, whiteLevel, PhotonCamera.DEBUG);
-    }
-
     public boolean isZslCapturing() {
         return mZslCapturing;
     }
@@ -4283,42 +4257,35 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         int height = img.getHeight();
         int bufCapacity = Math.multiplyExact(rowStride, height);
         int offset = 0;
+        int white = take > 1 ? ImageFrame.burstWhiteLevel(img.getFormat()) : 0;
         ImageFrame frame;
         if (doZoomCrop) {
             frame = ImageFrame.fromCrop(
                     img.getPlanes()[0].getBuffer(), img.getFormat(),
                     img.getWidth(), img.getHeight(), rowStride, pixelStride,
-                    cropRegion, PhotonCamera.getSettings().binning,
-                    ImageFrame.cfaPatternFromSensor());
+                    cropRegion, doBinning2, ImageFrame.cfaPatternFromSensor(), white);
             if (frame == null) {
                 img.close();
                 return null;
             }
             frame.timestamp = img.getTimestamp();
             img.close();
-            if (take > 1) packZslBurstFrame(frame);
             return frame;
         }
         if (PhotonCamera.getSettings().aspect169 && width > height) {
-            height = width * 9 / 16;
+            // Keep complete Bayer quads after optional binning; rowStride includes padding.
+            height = Math.min(height, width * 9 / 16) & (doBinning2 ? ~3 : ~1);
             int offsetH = (img.getHeight() - height) / 2;
             offsetH -= offsetH % 2;
             offset = rowStride * offsetH;
             bufCapacity = rowStride * height;
         }
         frame = new ImageFrame(img.getPlanes()[0].getBuffer(), img.getFormat(), width, rowStride, offset, bufCapacity,
-                ImageFrame.cfaPatternFromSensor(), doBinning2);
+                ImageFrame.cfaPatternFromSensor(), doBinning2, white);
         frame.sourceWidth = img.getWidth();
         frame.sourceHeight = img.getHeight();
         frame.timestamp = img.getTimestamp();
-        frame.width = width;
-        frame.height = height;
-        if (doBinning2) {
-            frame.width /= 2;
-            frame.height /= 2;
-        }
         img.close();
-        if (take > 1) packZslBurstFrame(frame);
         return frame;
     }
 

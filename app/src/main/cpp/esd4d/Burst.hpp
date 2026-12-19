@@ -21,40 +21,32 @@ struct BurstFrame {
     bool binned = false;
     // Column-major raw-pixel homography from reference to this frame.
     std::optional<std::array<float, 9>> homography;
-    // Owned until the first consumer needs a normalized Bayer plane.
-    std::vector<std::uint8_t> packedRaw10;
-    // Borrowed packed10 span into the caller's buffer (zero-copy collect).
+    // Tight Android RAW10/12/14 or LSB-first at other depths, owned or borrowed until decode.
+    unsigned packedBits = 0;
+    std::vector<std::uint8_t> packedRaw;
     // Valid only until a consumer decodes it; the caller must keep the
     // backing buffer alive until the burst finishes (KomputeBurst does).
     const std::uint8_t* packedSpan = nullptr;
     size_t packedSpanBytes = 0;
-    bool hasPacked() const { return packedSpan != nullptr || !packedRaw10.empty(); }
-    const std::uint8_t* packedData() const { return packedSpan != nullptr ? packedSpan : packedRaw10.data(); }
-    size_t packedSize() const { return packedSpan != nullptr ? packedSpanBytes : packedRaw10.size(); }
+    bool hasPacked() const { return packedBits != 0 || packedSpan != nullptr || !packedRaw.empty(); }
+    const std::uint8_t* packedData() const { return packedSpan != nullptr ? packedSpan : packedRaw.data(); }
+    size_t packedSize() const { return packedSpan != nullptr ? packedSpanBytes : packedRaw.size(); }
     std::int64_t exposureNs = 0; // Actual shutter time, not the relative merge weight.
     float exposure() const { return 1.f / layerMultiplier; }
-    std::vector<std::uint16_t> unpackRaw10(const Sensor& sensor) const {
-        return unpackNormalizedRaw10(sensor,
-                packedSpan != nullptr ? packedSpan : packedRaw10.data(),
-                packedSpan != nullptr ? packedSpanBytes : packedRaw10.size());
+    std::vector<std::uint16_t> unpackRaw(const Sensor& sensor, std::vector<std::uint16_t> output = {},
+                                         bool parallelRows = true) const {
+        return unpackNormalizedRaw(sensor, packedData(), packedSize(), packedBits, std::move(output), parallelRows);
     }
-    void useDecodedRaw10(std::vector<std::uint16_t> decoded) {
+    void useDecodedRaw(std::vector<std::uint16_t> decoded) {
         pixels = std::move(decoded);
+        packedBits = 0;
         packedSpan = nullptr;
         packedSpanBytes = 0;
         format = SampleFormat::NormalizedF16;
-        std::vector<std::uint8_t>().swap(packedRaw10);
+        std::vector<std::uint8_t>().swap(packedRaw);
     }
-    void decodeRaw10(const Sensor& sensor) {
-        if (packedSpan) {
-            pixels = unpackNormalizedRaw10(sensor, packedSpan, packedSpanBytes);
-            packedSpan = nullptr;
-            packedSpanBytes = 0;
-        } else {
-            pixels = unpackNormalizedRaw10(sensor, packedRaw10.data(), packedRaw10.size());
-        }
-        format = SampleFormat::NormalizedF16;
-        std::vector<std::uint8_t>().swap(packedRaw10);
+    void decodeRaw(const Sensor& sensor, bool parallelRows = true) {
+        useDecodedRaw(unpackRaw(sensor, std::move(pixels), parallelRows));
     }
 };
 struct NoiseModel {

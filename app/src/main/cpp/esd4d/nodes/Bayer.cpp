@@ -3,6 +3,7 @@
 //
 
 #include "Bayer.hpp"
+#include "RawTasks.hpp"
 #include "halfConvert.h"
 #include "normalizeRaw.hpp"
 #include "packedRaw.hpp"
@@ -40,6 +41,41 @@ std::uint32_t packPair(std::uint16_t left, std::uint16_t right) {
     return clampHalf(left) | (std::uint32_t(clampHalf(right)) << 16);
 }
 
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+// Stage 128 half samples (four cache lines) before writing each full block.
+constexpr int lineBytes = 64;
+constexpr int blockSamples = 128;
+constexpr int blockLines = blockSamples * sizeof(std::uint16_t) / lineBytes;
+int bytesToLine(const void* dst) {
+    return -reinterpret_cast<std::uintptr_t>(dst) & (lineBytes - 1);
+}
+
+void clampLine(uint16x8x4_t& line) {
+    const auto a = vmaxq_u16(line.val[0], line.val[1]);
+    const auto b = vmaxq_u16(line.val[2], line.val[3]);
+    if (vmaxvq_u16(vmaxq_u16(a, b)) <= 0x3c00) return;
+    // Match clampHalf, including negative zero and canonical NaNs, before storing.
+    for (auto& v : line.val) {
+        const auto magnitude = vandq_u16(v, vdupq_n_u16(0x7fff));
+        const auto negative = vcgtq_u16(v, vdupq_n_u16(0x8000));
+        auto value = vbicq_u16(vminq_u16(v, vdupq_n_u16(0x3c00)), negative);
+        value = vbslq_u16(vceqq_u16(v, vdupq_n_u16(0x8000)), v, value);
+        v = vbslq_u16(vcgtq_u16(magnitude, vdupq_n_u16(0x7c00)), vdupq_n_u16(f32ToF16(NAN)), value);
+    }
+}
+
+uint16x8x4_t unpackLine(uint16x8x4_t line, const std::uint32_t* next, int row) {
+    if (next) {
+        // Skip the replicated left edge and pull in one pixel from the next quad.
+        for (int i = 0; i < 3; ++i)
+            line.val[i] = vextq_u16(line.val[i], line.val[i + 1], 1);
+        line.val[3] = vextq_u16(line.val[3], vdupq_n_u16(std::uint16_t(next[row])), 1);
+    }
+    clampLine(line);
+    return line;
+}
+#endif
+
 void packUnitExposure(const Sensor& s, const Geometry& g, const std::uint16_t* pixels,
                       std::uint32_t* dst) {
     for (int y = 0; y < g.rawHalfHeight + g.shiftY; ++y) {
@@ -50,7 +86,38 @@ void packUnitExposure(const Sensor& s, const Geometry& g, const std::uint16_t* p
             *dst++ = packPair(top[0], top[0]);
             *dst++ = packPair(bottom[0], bottom[0]);
         }
-        for (int x = g.shiftX; x < s.width - g.shiftX; x += 2) {
+        int x = g.shiftX;
+        const int end = s.width - g.shiftX;
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+        // A quad occupies eight bytes. Peel whole quads to align the bulk stores.
+        const int prefix = std::min(end, x + bytesToLine(dst) / 8 * 2);
+        for (; x < prefix; x += 2) {
+            *dst++ = packPair(top[x], top[x + 1]);
+            *dst++ = packPair(bottom[x], bottom[x + 1]);
+        }
+        auto packLine = [&](int col) {
+            uint16x8x4_t samples{{vld1q_u16(top + col), vld1q_u16(bottom + col),
+                                  vld1q_u16(top + col + 8), vld1q_u16(bottom + col + 8)}};
+            clampLine(samples);
+            uint32x4x4_t line;
+            for (int i = 0; i < 4; i += 2) {
+                const auto a = vreinterpretq_u32_u16(samples.val[i]);
+                const auto b = vreinterpretq_u32_u16(samples.val[i + 1]);
+                line.val[i] = vzip1q_u32(a, b);
+                line.val[i + 1] = vzip2q_u32(a, b);
+            }
+            return line;
+        };
+        constexpr int cols = blockSamples / 2;
+        for (; x + cols <= end; x += cols, dst += cols) {
+            alignas(lineBytes) uint32x4x4_t block[blockLines];
+            for (int i = 0; i < blockLines; ++i) block[i] = packLine(x + i * 16);
+            for (int i = 0; i < blockLines; ++i) vst1q_u32_x4(dst + i * 16, block[i]);
+        }
+        for (; x + 16 <= end; x += 16, dst += 16)
+            vst1q_u32_x4(dst, packLine(x));
+#endif
+        for (; x < end; x += 2) {
             *dst++ = packPair(top[x], top[x + 1]);
             *dst++ = packPair(bottom[x], bottom[x + 1]);
         }
@@ -106,48 +173,106 @@ Geometry geometryFor(const Sensor& s) {
     return {s.width / 2, s.height / 2, x, y, 2 * ((w + 3) / 4), (h + 1) / 2};
 }
 
-std::vector<std::uint16_t> unpackSensorBits(const Sensor& s, const std::uint8_t* data, std::size_t bytes,
-                                            unsigned bits) {
+std::size_t checkedPackedSamples(const Sensor& s, const std::uint8_t* data, std::size_t bytes, unsigned bits) {
     geometryFor(s);
     const auto count = std::size_t(s.width) * s.height;
     if (bits < 1 || bits > 16 || !data || bytes < (std::uint64_t(count) * bits + 7) / 8)
         throw std::invalid_argument("Invalid packed RAW plane");
+    return count;
+}
+
+std::vector<std::uint16_t> unpackSensorBits(const Sensor& s, const std::uint8_t* data, std::size_t bytes,
+                                            unsigned bits) {
+    const auto count = checkedPackedSamples(s, data, bytes, bits);
     std::vector<std::uint16_t> output(count);
     photon::unpackSensorSamples(data, output.data(), int(count), bits);
     return output;
 }
 
-std::vector<std::uint16_t> unpackNormalizedRaw10(const Sensor& s, const std::uint8_t* data, std::size_t bytes) {
-    geometryFor(s);
-    const auto count = std::size_t(s.width) * s.height;
-    if (!data || bytes < (count * uint64_t(10) + 7) / 8)
-        throw std::invalid_argument("Invalid packed RAW10 plane");
-    std::vector<std::uint16_t> output(count);
+namespace {
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
-    // Four samples end at a byte boundary. Other even widths can start a row mid-byte.
-    if (s.width % 4 == 0) {
-        for (int y = 0; y < s.height; ++y) {
-            const auto* black = s.black.data() + 2 * (y & 1);
-            const float a = photon::inverseRawRange(s.white, black[0]);
-            const float b = photon::inverseRawRange(s.white, black[1]);
-            const float32x4_t pedestal = {black[0], black[1], black[0], black[1]};
-            const float32x4_t scale = {a, b, a, b};
-            auto* dst = output.data() + std::size_t(y) * s.width;
-            auto* src = data + std::size_t(y) * (s.width / 4) * 5;
-            const int bulk = s.width & ~15;
-            for (int x = 0; x < bulk; x += 16, src += 20) {
-                auto samples = photon::unpackRaw10x16(src);
-                vst1q_u16(dst + x, photon::normalizeRaw8(samples.val[0], pedestal, scale));
-                vst1q_u16(dst + x + 8, photon::normalizeRaw8(samples.val[1], pedestal, scale));
-            }
-            photon::unpackFast10(src, dst + bulk, s.width - bulk);
-            for (int x = bulk; x < s.width; ++x)
-                dst[x] = photon::normalizeSample(dst[x], black[x & 1], (x & 1) ? b : a);
+template<unsigned bits, bool fullRange>
+void decodeCameraNormalizedRow(const std::uint8_t* src, std::uint16_t* dst, int width, const float* black, float white) {
+    const float a = photon::inverseRawRange(white, black[0]);
+    const float b = photon::inverseRawRange(white, black[1]);
+    const float32x4_t pedestal = {black[0], black[1], black[0], black[1]};
+    const float32x4_t scale = {a, b, a, b};
+    auto normalize = [&](uint16x8_t raw) {
+        if constexpr (fullRange) {
+            // Integral black and white >= every code: saturating subtraction
+            // is exact and neither FP clamp is needed before rounding to half.
+            const auto bl = vmovn_u32(vcvtq_u32_f32(pedestal));
+            const auto delta = vqsubq_u16(raw, vcombine_u16(bl, bl));
+            auto half = [&](uint16x4_t v) {
+                return f32x4ToF16x4(vmulq_f32(vcvtq_f32_u32(vmovl_u16(v)), scale));
+            };
+            return vcombine_u16(half(vget_low_u16(delta)), half(vget_high_u16(delta)));
         }
+        return photon::normalizeRaw8(raw, pedestal, scale);
+    };
+    // All three formats have complete groups at four-pixel boundaries.
+    constexpr int lineInput = 32 * bits / 8;
+    auto edge = [&](int count) {
+        alignas(lineBytes) std::uint16_t samples[32];
+        photon::decodeCameraRow<bits>(src, samples, count);
+        for (int i = 0; i < count; ++i)
+            dst[i] = photon::normalizeSample(samples[i], black[i & 1], (i & 1) ? b : a);
+        src += count * bits / 8;
+        dst += count;
+    };
+    const int prefix = std::min(width, bytesToLine(dst) / 8 * 4);
+    if (prefix) edge(prefix);
+    int remaining = width - prefix;
+    auto decodeLine = [&](const std::uint8_t* p) {
+        const auto lo = photon::unpackCamera16<bits>(p);
+        const auto hi = photon::unpackCamera16<bits>(p + lineInput / 2);
+        return uint16x8x4_t{{normalize(lo.val[0]), normalize(lo.val[1]),
+                             normalize(hi.val[0]), normalize(hi.val[1])}};
+    };
+    for (; remaining >= blockSamples; remaining -= blockSamples, src += blockLines * lineInput, dst += blockSamples) {
+        alignas(lineBytes) uint16x8x4_t block[blockLines];
+        for (int i = 0; i < blockLines; ++i) block[i] = decodeLine(src + i * lineInput);
+        for (int i = 0; i < blockLines; ++i) vst1q_u16_x4(dst + i * 32, block[i]);
+    }
+    for (; remaining >= 32; remaining -= 32, src += lineInput, dst += 32)
+        vst1q_u16_x4(dst, decodeLine(src));
+    if (remaining) edge(remaining);
+}
+
+template<unsigned bits>
+auto cameraDecoder(const Sensor& s) {
+    constexpr float maxCode = (1u << bits) - 1;
+    const bool fullRange = s.white >= maxCode && std::all_of(s.black.begin(), s.black.end(),
+            [](float b) { return b >= 0 && b <= maxCode && b == std::trunc(b); });
+    return fullRange ? decodeCameraNormalizedRow<bits, true> : decodeCameraNormalizedRow<bits, false>;
+}
+#endif
+} // namespace
+
+std::vector<std::uint16_t> unpackNormalizedRaw(const Sensor& s, const std::uint8_t* data, std::size_t bytes,
+                                               unsigned bits, std::vector<std::uint16_t> output, bool parallelRows) {
+    const auto count = checkedPackedSamples(s, data, bytes, bits);
+    // Zero-initialize fresh storage once; same-size recycled planes are untouched.
+    output.resize(count);
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+    if (photon::isCameraRaw(bits) && s.width % 4 == 0) {
+        const auto decode = bits == 10 ? cameraDecoder<10>(s) :
+                            bits == 12 ? cameraDecoder<12>(s) : cameraDecoder<14>(s);
+        // ~256K pixels per task (64 rows at 4096). Keep the global CFA phase
+        // even when a task starts on an odd row.
+        const int rows = parallelRows && count >= (1 << 20) ? std::max(1, (1 << 18) / s.width) : s.height;
+        auto* dst = output.data();
+        forRawChunks(s.height, rows, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y) {
+                const auto* black = s.black.data() + 2 * (y & 1);
+                const auto offset = std::size_t(y) * s.width;
+                decode(data + offset * bits / 8, dst + offset, s.width, black, s.white);
+            }
+        });
         return output;
     }
 #endif
-    photon::unpackFast10(data, output.data(), static_cast<int>(count));
+    photon::unpackSensorSamples(data, output.data(), static_cast<int>(count), bits);
     photon::normalizeRawPlane(output.data(), output.data(), s.width, s.height, s.white, s.black.data());
     return output;
 }
@@ -237,25 +362,54 @@ std::vector<std::uint16_t> unpackBayer(const Geometry& g, const std::uint32_t* p
         const int rowInQuad = sy % 2;
         const auto* quad = packed + std::size_t(sy / 2) * pitch * 2;
         auto* dst = out.data() + std::size_t(y) * width;
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+        // Decode both rows from the same loads. The first/last unpaired rows
+        // of a vertically shifted CFA fall through to the edge path below.
+        if (!rowInQuad && y + 1 < height) {
+            auto pixel = [&](int x) {
+                const int sx = x + g.shiftX;
+                const auto* q = quad + (sx / 2) * 2;
+                dst[x] = clampHalf(std::uint16_t(q[0] >> (16 * (sx & 1))));
+                dst[width + x] = clampHalf(std::uint16_t(q[1] >> (16 * (sx & 1))));
+            };
+            int x = 0;
+            const int prefix = std::min(width, bytesToLine(dst) / 2);
+            for (; x < prefix; ++x) pixel(x);
+            struct LinePair { uint16x8x4_t top, bottom; };
+            auto decodePair = [&](int col) {
+                uint16x8x4_t top, bottom;
+                for (int i = 0; i < 4; ++i) {
+                    const auto rows = vld2q_u32(quad + col + 8 * i);
+                    top.val[i] = vreinterpretq_u16_u32(rows.val[0]);
+                    bottom.val[i] = vreinterpretq_u16_u32(rows.val[1]);
+                }
+                const auto* next = g.shiftX ? quad + col + 32 : nullptr;
+                return LinePair{unpackLine(top, next, 0), unpackLine(bottom, next, 1)};
+            };
+            constexpr int cols = blockSamples / 2;
+            for (; x + cols <= width; x += cols) {
+                alignas(lineBytes) LinePair block[blockLines / 2];
+                for (int i = 0; i < blockLines / 2; ++i) block[i] = decodePair(x + i * 32);
+                for (int i = 0; i < blockLines / 2; ++i) vst1q_u16_x4(dst + x + i * 32, block[i].top);
+                for (int i = 0; i < blockLines / 2; ++i) vst1q_u16_x4(dst + width + x + i * 32, block[i].bottom);
+            }
+            if (x + 32 <= width) {
+                const auto pair = decodePair(x);
+                vst1q_u16_x4(dst + x, pair.top);
+                vst1q_u16_x4(dst + width + x, pair.bottom);
+                x += 32;
+            }
+            for (; x < width; ++x) pixel(x);
+            ++y;
+            continue;
+        }
+#endif
         // A shifted CFA row starts and ends halfway through a packed pair.
         if (g.shiftX) {
             *dst++ = clampHalf(std::uint16_t(quad[rowInQuad] >> 16));
             quad += 2;
         }
         int pairs = g.rawHalfWidth - g.shiftX;
-#if defined(__aarch64__) && defined(__AARCH64EL__)
-        while (pairs >= 4) {
-            const auto rows = vld2q_u32(quad);
-            const auto bits = vreinterpretq_u16_u32(rowInQuad ? rows.val[1] : rows.val[0]);
-            vst1q_u16(dst, bits);
-            if (vmaxvq_u16(bits) > 0x3c00) {
-                for (int i = 0; i < 8; ++i) dst[i] = clampHalf(dst[i]);
-            }
-            quad += 8;
-            dst += 8;
-            pairs -= 4;
-        }
-#endif
         for (; pairs > 0; --pairs, quad += 2) {
             const auto word = quad[rowInQuad];
             *dst++ = clampHalf(std::uint16_t(word));

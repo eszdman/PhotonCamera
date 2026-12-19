@@ -1,11 +1,13 @@
 package com.particlesdevs.photoncamera.processing;
 
 import android.graphics.ImageFormat;
+import com.particlesdevs.photoncamera.util.RawFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
 import android.media.Image;
 import com.particlesdevs.photoncamera.util.Log;
 
+import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.capture.CaptureController;
 import com.particlesdevs.photoncamera.capture.ZoomController;
 import com.particlesdevs.photoncamera.control.GyroBurst;
@@ -24,10 +26,12 @@ public class ImageFrame {
     public boolean binned;
     /**
      * Effective bit depth of {@link #buffer} when the frame is packed
-     * (LSB-first bitstream, see {@link Allocator#packBits}); 0 means the
+     * (Android RAW10/12/14, LSB-first otherwise; see {@link Allocator#packBits}); 0 means the
      * buffer holds plain little-endian 16-bit samples.
      */
     public int packedBits = 0;
+    /** Original ImageReader format, unchanged by decoding or software packing. */
+    public int sourceFormat;
     public long timestamp;
     public int width, height;
     /** Camera stream dimensions before aspect cropping, zoom or software binning. */
@@ -57,28 +61,62 @@ public class ImageFrame {
 
     public ImageFrame(ByteBuffer in, int format, int width, int row_stride, int shift, int capacity,
                       int cfa, boolean binned) {
+        this(in, format, width, row_stride, shift, capacity, cfa, binned, 0);
+    }
+
+    /** A positive burst white level opts into packed storage. Single shots stay uint16. */
+    public ImageFrame(ByteBuffer in, int format, int width, int rowStride, int shift, int capacity,
+                      int cfa, boolean binned, int burstWhiteLevel) {
+        this.sourceFormat = format;
         this.binned = binned;
-        ByteBuffer direct;
-        if (format == ImageFormat.RAW_SENSOR && row_stride != width * Short.BYTES) {
-            int height = capacity / row_stride;
-            direct = binned ? Allocator.allocateAndCopyCropBinning(width, height, in, row_stride, shift, cfa)
-                    : Allocator.allocateAndCopyCrop(width * Short.BYTES, height, in, row_stride, shift);
-        } else if (binned) {
-            int height = capacity / row_stride;
-            if (format == 0x25) {
-                direct = Allocator.allocateAndCopyConvertBinning(capacity, in, width, row_stride, shift, cfa);
-            } else {
-                direct = Allocator.allocateAndCopyBinning(capacity, in, width, height, row_stride, cfa);
+        int height = rowStride > 0 ? capacity / rowStride : 0;
+        this.width = binned ? width / 2 : width;
+        this.height = binned ? height / 2 : height;
+        int cameraBits = RawFormat.packedBits(format);
+        if (!binned && burstWhiteLevel > 0 && (width & 3) == 0) {
+            // Keep only active bytes, not the ImageReader buffer or its row padding.
+            if (cameraBits != 0) {
+                buffer = Allocator.allocateAndCopyCrop(width / 4 * (cameraBits / 2), height, in, rowStride, shift);
+                if (buffer == null) throw new IllegalStateException("Cannot copy RAW" + cameraBits + " burst plane");
+                packedBits = cameraBits;
+                return;
             }
-        } else {
-            if(format == 0x25){
-                direct = Allocator.allocateAndCopyConvert(capacity, in, width, row_stride, shift);
-            } else {
-                direct = Allocator.allocateAndCopy(capacity, in, shift);
+            int bits = burstPackingBits(burstWhiteLevel, false);
+            if (format == ImageFormat.RAW_SENSOR && (bits == 10 || bits == 12)) {
+                buffer = Allocator.packCameraRows(in, width, height, rowStride, shift, bits, PhotonCamera.DEBUG);
+                if (buffer != null) {
+                    packedBits = bits;
+                    return;
+                }
+                // An out-of-range code must survive intact. Keep the uint16 fallback.
+                burstWhiteLevel = 0;
             }
         }
-        direct.position(0);
-        buffer = direct;
+        if (cameraBits != 0) {
+            buffer = Allocator.decodeCameraRows(in, width, height, rowStride, shift, cameraBits, binned, cfa);
+        } else if (format == ImageFormat.RAW_SENSOR && (!binned || rowStride != width * Short.BYTES || shift != 0)) {
+            buffer = binned ? Allocator.allocateAndCopyCropBinning(width, height, in, rowStride, shift, cfa)
+                    : Allocator.allocateAndCopyCrop(width * Short.BYTES, height, in, rowStride, shift);
+        } else {
+            buffer = binned ? Allocator.allocateAndCopyBinning(capacity, in, width, height, rowStride, cfa)
+                    : Allocator.allocateAndCopy(capacity, in, shift);
+        }
+        if (buffer == null) throw new IllegalStateException("Cannot copy camera plane");
+        buffer.position(0);
+        if (burstWhiteLevel > 0) packBurstAtArrival(this, burstWhiteLevel, PhotonCamera.DEBUG);
+    }
+
+    public static int burstWhiteLevel(int format) {
+        int bits = RawFormat.packedBits(format);
+        if (bits != 0) return (1 << bits) - 1;
+        if (format != ImageFormat.RAW_SENSOR) return 0;
+        try {
+            CameraCharacteristics chars = CaptureController.mCameraCharacteristics;
+            Integer white = chars == null ? null : chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+            return white == null ? 0 : white;
+        } catch (Exception ignored) {
+            return 0;
+        }
     }
 
     /**
@@ -115,7 +153,7 @@ public class ImageFrame {
      * a single crop crops both outputs.
      *
      * @param in        source (uncropped) buffer
-     * @param format    ImageFormat of the source (RAW16 or RAW10 = 0x25)
+     * @param format    ImageFormat of the source (RAW_SENSOR or RAW10/12/14)
      * @param srcWidth  logical pixel width of the source
      * @param srcHeight logical pixel height of the source
      * @param rowStride source row stride in bytes
@@ -129,6 +167,12 @@ public class ImageFrame {
     public static ImageFrame fromCrop(ByteBuffer in, int format, int srcWidth, int srcHeight,
                                       int rowStride, int pixelStride, Rect crop, boolean binning,
                                       int cfa) {
+        return fromCrop(in, format, srcWidth, srcHeight, rowStride, pixelStride, crop, binning, cfa, 0);
+    }
+
+    static ImageFrame fromCrop(ByteBuffer in, int format, int srcWidth, int srcHeight,
+                               int rowStride, int pixelStride, Rect crop, boolean binning,
+                               int cfa, int burstWhiteLevel) {
         int left = Math.max(0, crop.left);
         int top = Math.max(0, crop.top);
         int right = Math.min(srcWidth, crop.right);
@@ -136,7 +180,8 @@ public class ImageFrame {
         int cropW = Math.max(0, right - left);
         int cropH = Math.max(0, bottom - top);
         if (cropW <= 0 || cropH <= 0) {
-            ImageFrame frame = new ImageFrame(in, format, srcWidth, rowStride, 0, in.capacity(), cfa, binning);
+            ImageFrame frame = new ImageFrame(in, format, srcWidth, rowStride, 0,
+                    Math.multiplyExact(rowStride, srcHeight), cfa, binning, burstWhiteLevel);
             frame.sourceWidth = srcWidth;
             frame.sourceHeight = srcHeight;
             return frame;
@@ -147,7 +192,8 @@ public class ImageFrame {
         bottom = top + (cropH % 2 == 0 ? cropH : cropH - 1);
         cropW = right - left;
         cropH = bottom - top;
-        if (format == 0x25 || binning) {
+        int cameraBits = RawFormat.packedBits(format);
+        if (cameraBits != 0 || binning) {
             cropW &= ~3;
             cropH &= ~3;
             if (cropW < 4) cropW = 4;
@@ -157,43 +203,14 @@ public class ImageFrame {
         }
 
         synchronized (Allocator.class) { Allocator.binning = binning; }
-        ByteBuffer direct;
-        if (format == 0x25) {
-            // RAW10 packed (4 px = 5 bytes): align to 4-pixel groups.
-            int colPx = (left / 4) * 4;
-            int shift = rowStride * top + (colPx / 4) * 5;
-            int cap = rowStride * cropH;
-            if (binning) {
-                direct = Allocator.allocateAndCopyConvertBinning(cap, in, cropW, rowStride, shift, cfa);
-            } else {
-                direct = Allocator.allocateAndCopyConvert(cap, in, cropW, rowStride, shift);
-            }
-        } else {
-            // RAW16 (2 bytes/pixel)
-            int shift = rowStride * top + left * 2;
-            if (binning) {
-                direct = Allocator.allocateAndCopyCropBinning(cropW, cropH, in, rowStride, shift, cfa);
-            } else {
-                direct = Allocator.allocateAndCopyCrop(cropW * 2, cropH, in, rowStride, shift);
-            }
-        }
-        if (direct == null) return null;
-        direct.position(0);
-
-        ImageFrame frame = new ImageFrame();
-        frame.buffer = direct;
-        frame.binned = binning;
+        int colBytes = cameraBits != 0 ? (left / 4) * (cameraBits / 2) : left * Short.BYTES;
+        int shift = Math.addExact(Math.multiplyExact(rowStride, top), colBytes);
+        ImageFrame frame = new ImageFrame(in, format, cropW, rowStride, shift,
+                Math.multiplyExact(rowStride, cropH), cfa, binning, burstWhiteLevel);
         frame.sourceWidth = srcWidth;
         frame.sourceHeight = srcHeight;
         frame.cropOriginX = left;
         frame.cropOriginY = top;
-        if (binning) {
-            frame.width = cropW / 2;
-            frame.height = cropH / 2;
-        } else {
-            frame.width = cropW;
-            frame.height = cropH;
-        }
         return frame;
     }
 
@@ -205,26 +222,34 @@ public class ImageFrame {
     public static ImageFrame fromCrop(ByteBuffer in, int format, int srcWidth, int srcHeight,
                                       int rowStride, int pixelStride,
                                       ZoomController.CropRegion crop, boolean binning, int cfa) {
+        return fromCrop(in, format, srcWidth, srcHeight, rowStride, pixelStride, crop, binning, cfa, 0);
+    }
+
+    public static ImageFrame fromCrop(ByteBuffer in, int format, int srcWidth, int srcHeight,
+                                      int rowStride, int pixelStride, ZoomController.CropRegion crop,
+                                      boolean binning, int cfa, int burstWhiteLevel) {
         Rect rect = new Rect(crop.originX, crop.originY,
                 crop.originX + crop.width, crop.originY + crop.height);
-        ImageFrame frame = fromCrop(in, format, srcWidth, srcHeight, rowStride, pixelStride, rect, binning, cfa);
+        ImageFrame frame = fromCrop(in, format, srcWidth, srcHeight, rowStride, pixelStride, rect, binning, cfa, burstWhiteLevel);
         if (frame == null) return null;
         frame.fullWidth = crop.fullWidth;
         frame.fullHeight = crop.fullHeight;
         return frame;
     }
 
-    private ImageFrame() {
+    // Beyond 12 bits the small saving is not worth another pass over uint16.
+    // This applies to four-tap sums too, not to already packed RAW14 input.
+    private static int burstPackingBits(int whiteLevel, boolean binned) {
+        if (whiteLevel <= 0 || whiteLevel > (binned ? 1023 : 4095)) return 0;
+        return 32 - Integer.numberOfLeadingZeros(binned ? whiteLevel * 4 : whiteLevel);
     }
 
     /** Pack tightly stored sensor pixels losslessly for native burst collection. */
     public static void packBurstAtArrival(ImageFrame frame, int whiteLevel, boolean verify) {
-        if (frame == null || frame.buffer == null || frame.packedBits > 0) return;
-        if (frame.buffer.capacity() != frame.width * frame.height * 2) return;
-        // Callers pass the sensor white level, before the four-tap sum.
-        if (frame.binned) whiteLevel = (int) Math.min(whiteLevel * 4L, 65535L);
-        int packBits = whiteLevel > 0 ? 32 - Integer.numberOfLeadingZeros(whiteLevel) : 0;
-        if (packBits <= 0 || packBits >= 16) return;
+        if (frame == null || frame.buffer == null || frame.fp16 || frame.packedBits > 0) return;
+        if (frame.buffer.capacity() != (long) frame.width * frame.height * 2) return;
+        int packBits = burstPackingBits(whiteLevel, frame.binned);
+        if (packBits == 0) return;
         ByteBuffer packed = Allocator.packBits(frame.buffer, frame.width * frame.height,
                 packBits, verify);
         if (packed == null) return;

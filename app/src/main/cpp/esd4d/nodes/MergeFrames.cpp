@@ -261,6 +261,8 @@ void MergeFrames::run(BurstState& state) {
         state.mark("alignmentWait");
         const auto& frame = matched->frame;
         queue.packBayer(options.sensor, frame.pixels, frame.format, state.reference.exposure, options.timings);
+        // The queue now owns a separate packed copy; only metadata is needed below.
+        alignment.releasePixels(*matched);
         auto& field = matched->warp;
         if (phased) {
             // The stable branch blends four warped samples, not four vectors.

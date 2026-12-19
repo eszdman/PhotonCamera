@@ -66,6 +66,30 @@ void testTunables() {
     }
 }
 
+// Independent bit-by-bit oracle: Android groups start with one high byte
+// per sample, including short final groups. Other depths are plain LSB-first.
+std::vector<std::uint8_t> referencePacked(const std::vector<std::uint16_t>& pixels, unsigned bits) {
+    std::vector<std::uint8_t> bytes((pixels.size() * bits + 7) / 8);
+    const size_t group = bits == 12 ? 2 : (bits == 10 || bits == 14 ? 4 : 1);
+    const unsigned lowBits = group == 1 ? bits : bits - 8;
+    size_t bit = 0;
+    for (size_t start = 0; start < pixels.size(); start += group) {
+        const size_t end = std::min(start + group, pixels.size());
+        if (group > 1) {
+            for (size_t i = start; i < end; ++i) {
+                bytes[bit / 8] = pixels[i] >> lowBits;
+                bit += 8;
+            }
+        }
+        for (size_t i = start; i < end; ++i) {
+            require(pixels[i] < (1u << bits), "Test sample exceeds packed depth");
+            for (unsigned b = 0; b < lowBits; ++b, ++bit)
+                bytes[bit / 8] |= ((pixels[i] >> b) & 1u) << (bit % 8);
+        }
+    }
+    return bytes;
+}
+
 void testBayer() {
     for (int cfa = 0; cfa < 4; ++cfa) {
         Sensor sensor{46, 38, cfa, {64.25f, 62.5f, 60.f, 58.75f}, 4095};
@@ -99,22 +123,64 @@ void testBayer() {
                     "Invalid KernelNet output");
         }
     }
-    Sensor small{2, 2, 0, {}, 1023};
-    const std::uint8_t bytes[] = {0xff, 0x03, 0x10, 0x80, 0xff};
-    require(unpackSensorBits(small, bytes, sizeof(bytes), 10) ==
-                std::vector<std::uint16_t>({1023, 0, 1, 1022}),
-            "Packed 10-bit decode mismatch");
-    // Include rows with a SIMD tail and rows beginning halfway through a byte.
+    auto checkGroup = [](unsigned bits, std::vector<std::uint8_t> bytes, std::vector<std::uint16_t> pixels) {
+        Sensor small{2, 2, 0, {}, float((1u << bits) - 1)};
+        require(referencePacked(pixels, bits) == bytes &&
+                unpackSensorBits(small, bytes.data(), bytes.size(), bits) == pixels,
+                "Android packed RAW fixture mismatch");
+    };
+    checkGroup(10, {0xff, 0x00, 0x00, 0xff, 0x93}, {1023, 0, 1, 1022});
+    checkGroup(12, {0xab, 0x12, 0x3c, 0x45, 0xde, 0xf6}, {0xabc, 0x123, 0x456, 0xdef});
+    checkGroup(14, {0xab, 0xcd, 0xef, 0x80, 0x81, 0xb9, 0xfe}, {0x2ac1, 0x3366, 0x3beb, 0x203f});
+    // Include SIMD tails, groups spanning rows and rows starting mid-byte.
     std::mt19937 rng(310);
-    for (int width : {2, 16, 20, 34, 4096}) {
-        Sensor sensor{width, 8, 3, {60.25f, 63.5f, 72.f, 75.75f}, 893};
-        std::vector<std::uint8_t> packed(std::size_t(width) * sensor.height * 10 / 8);
-        for (auto& byte : packed) byte = static_cast<std::uint8_t>(rng());
-        auto reference = unpackSensorBits(sensor, packed.data(), packed.size(), 10);
-        normalizeBayer(sensor, reference, SampleFormat::SensorU16);
-        require(unpackNormalizedRaw10(sensor, packed.data(), packed.size()) == reference,
-                "Fused RAW10 decode changed normalized Bayer values");
+    for (int width : {2, 16, 20, 28, 32, 34, 36, 60, 64, 68, 132, 1022, 1024, 1028, 4096}) {
+        for (unsigned bits = 1; bits <= 16; ++bits) {
+            const unsigned maxCode = (1u << bits) - 1u;
+            Sensor sensor{width, 6, 3, {60.25f, 63.5f, 72.f, 75.75f}, float(maxCode - maxCode / 8)};
+            if (bits < 7) sensor.black = {};
+            std::vector<std::uint16_t> reference(std::size_t(width) * sensor.height);
+            for (auto& pixel : reference) pixel = rng() & maxCode;
+            reference.front() = 0;
+            reference.back() = maxCode;
+            const auto packed = referencePacked(reference, bits);
+            require(unpackSensorBits(sensor, packed.data(), packed.size(), bits) == reference,
+                    "Packed plane decode mismatch");
+            for (size_t i = 0; i < reference.size(); ++i)
+                require(photon::packedSensorSample(packed.data(), i, bits) == reference[i], "Sparse RAW decode mismatch");
+            normalizeBayer(sensor, reference, SampleFormat::SensorU16);
+            auto plane = unpackNormalizedRaw(sensor, packed.data(), packed.size(), bits);
+            require(plane == reference, "Packed decode changed normalized Bayer values");
+            const auto* storage = plane.data();
+            std::fill(plane.begin(), plane.end(), 0xffff);
+            plane = unpackNormalizedRaw(sensor, packed.data(), packed.size(), bits, std::move(plane));
+            require(plane.data() == storage && plane == reference, "RAW reuse reallocated or left stale pixels");
+        }
     }
+    // 255-row tasks: alternate CFA phase, a short last task and a SIMD tail.
+    for (unsigned bits : {10u, 12u, 14u}) {
+        const unsigned maxCode = (1u << bits) - 1;
+        Sensor sensor{1028, 1026, 0, {64, 60, 61, 67}, float(maxCode)};
+        std::vector<std::uint16_t> samples(sensor.width * sensor.height);
+        for (unsigned i = 0; i < samples.size(); ++i) samples[i] = (i / 2 + (i & 1) * 13) & maxCode;
+        const auto packed = referencePacked(samples, bits);
+        std::vector<std::uint16_t> plane;
+        for (int mode = 0; mode < 3; ++mode) {
+            if (mode == 1) sensor.black[2] += .5f;
+            if (mode == 2) { sensor.black[2] = 61; sensor.white -= 20; }
+            auto expected = samples;
+            normalizeBayer(sensor, expected, SampleFormat::SensorU16);
+            plane = unpackNormalizedRaw(sensor, packed.data(), packed.size(), bits, std::move(plane));
+            require(plane == expected, "Parallel packed normalization changed CFA phase or clipping");
+        }
+    }
+}
+
+BurstFrame packFrame(BurstFrame frame, unsigned bits) {
+    frame.packedBits = bits;
+    frame.packedRaw = referencePacked(frame.pixels, bits);
+    frame.pixels.clear();
+    return frame;
 }
 
 void testPackedBurst() {
@@ -122,21 +188,95 @@ void testPackedBurst() {
     opt.sensor = {192, 64, 2, {63, 61.5f, 65.25f, 62}, 1023};
     opt.tunables.enableAdaptiveNoise = false;
     opt.tunables.alignerSelect = AlignerSelect::halide;
-    std::vector<BurstFrame> packed(3), decoded(3);
+    std::vector<BurstFrame> packed, decoded;
     std::mt19937 rng(492);
-    for (std::size_t i = 0; i < packed.size(); ++i) {
-        auto& raw = packed[i].packedRaw10;
-        raw.resize(std::size_t(opt.sensor.width) * opt.sensor.height * 10 / 8);
-        for (auto& byte : raw) byte = static_cast<std::uint8_t>(rng());
-        decoded[i].pixels = unpackSensorBits(opt.sensor, raw.data(), raw.size(), 10);
-        packed[i].layerMultiplier = decoded[i].layerMultiplier = i == 2 ? 4.f : 1.f;
+    for (unsigned bits : {12u, 10u, 14u, 16u}) {
+        BurstFrame frame;
+        frame.pixels.resize(std::size_t(opt.sensor.width) * opt.sensor.height);
+        for (auto& pixel : frame.pixels) pixel = rng() % 1024;
+        if (bits == 14) frame.layerMultiplier = 4.f;
+        packed.push_back(packFrame(frame, bits));
+        decoded.push_back(std::move(frame));
     }
+    // Mix camera-backed spans, owned planes and an unpacked sensor frame.
+    photon::gpu::ComputeContext context;
+    BurstGraph graph;
+    graph.add(node::NormalizeFrames);
+    for (unsigned bits : {0u, 14u, 17u}) {
+        auto frames = packed;
+        frames[2].packedBits = bits;
+        if (bits == 14) frames[2].packedRaw.pop_back();
+        BurstState state{context, opt, frames, true};
+        try {
+            graph.runAll(state);
+            throw std::runtime_error("Accepted invalid packed alternate");
+        } catch (const std::invalid_argument&) {}
+    }
+    for (bool stream : {false, true}) {
+        auto frames = packed;
+        for (int i : {0, 1}) {
+            frames[i].packedRaw.clear();
+            frames[i].packedSpan = packed[i].packedData();
+            frames[i].packedSpanBytes = packed[i].packedSize();
+        }
+        frames.push_back(decoded.front());
+        BurstState state{context, opt, frames, stream};
+        graph.runAll(state);
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            if (stream && i > 0 && i < packed.size()) {
+                require(frames[i].hasPacked() && frames[i].pixels.empty(), "Decoded Halide alternate early");
+                continue;
+            }
+            auto expected = decoded[i % decoded.size()].pixels;
+            normalizeBayer(opt.sensor, expected, SampleFormat::SensorU16);
+            require(!frames[i].hasPacked() && frames[i].format == SampleFormat::NormalizedF16 &&
+                    frames[i].pixels == expected, "Mixed burst normalization changed Bayer samples");
+        }
+    }
+    // More alternates than slots, including borrowed input and an unpacked
+    // frame that must not consume or donate a streamed slot.
+    packed.reserve(9);
+    for (int i = 0; i < 5; ++i) {
+        BurstFrame frame;
+        frame.packedBits = packed[i % 2].packedBits;
+        frame.packedSpan = packed[i % 2].packedData();
+        frame.packedSpanBytes = packed[i % 2].packedSize();
+        packed.push_back(std::move(frame));
+        auto copy = decoded[i % 2];
+        decoded.push_back(std::move(copy));
+    }
+    packed[5] = decoded[5];
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+    for (bool abort : {false, true}) {
+        auto frames = packed;
+        BurstState state{context, opt, frames, true};
+        graph.runAll(state);
+        const auto* reference = frames.front().pixels.data();
+        startAlignment(state);
+        auto& alignment = *state.alignment;
+        // Hold every slot. On abort, joining must wake a producer that is
+        // waiting for the fourth slot, even if the merge never returned one.
+        auto first = alignment.awaitNextFrame();
+        auto second = alignment.awaitNextFrame();
+        auto third = alignment.awaitNextFrame();
+        require(first && second && third && first->frame.pixels.data() == reference,
+                "Packed alignment did not recycle the reference pyramid input");
+        if (abort) continue;
+        alignment.releasePixels(*first);
+        auto fourth = alignment.awaitNextFrame();
+        require(fourth && fourth->frame.pixels.data() == reference, "Packed burst allocated a fourth plane");
+        alignment.releasePixels(*second);
+        alignment.releasePixels(*third);
+        alignment.releasePixels(*fourth);
+        while (auto matched = alignment.awaitNextFrame()) alignment.releasePixels(*matched);
+    }
+#endif
     for (bool repair : {false, true}) {
         opt.tunables.enableHotPixelCorrection = repair;
         auto expected = processBurst(opt, decoded);
         auto actual = processBurst(opt, packed);
         require(actual.normalizedBayer == expected.normalizedBayer && actual.kernelMap == expected.kernelMap,
-                "Packed RAW10 burst changed the merge or reference kernels");
+                "Packed RAW burst changed the merge or reference kernels");
     }
 }
 
@@ -487,6 +627,16 @@ void testStagingAndLuma() {
                 PackedQuads mapped(packed.size(), 0xdeadbeef);
                 packBayerInto(sensor, pixels, format, exp, mapped.data(), mapped.size());
                 require(mapped == packed, "Reused staging buffer retained stale bits");
+                if (format == SampleFormat::NormalizedF16 && exp == 1) {
+                    require(unpackBayer(g, packed) == pixels, "Partial-line Bayer round trip changed samples");
+                    for (int offset = 1; offset <= 16; ++offset) {
+                        PackedQuads guarded(packed.size() + 17, 0xdeadbeef);
+                        auto* dst = guarded.data() + offset;
+                        packBayerInto(sensor, pixels, format, exp, dst, packed.size());
+                        require(dst[-1] == 0xdeadbeef && dst[packed.size()] == 0xdeadbeef &&
+                                std::equal(packed.begin(), packed.end(), dst), "Misaligned Bayer staging failed");
+                    }
+                }
                 // Include subnormals, zero, negative zero and nonfinite fallback inputs.
                 packed[0] = 1;
                 packed[1] = 0;
@@ -511,16 +661,24 @@ void testStagingAndLuma() {
 void testPackedRaw() {
     std::mt19937 rng(43);
     for (unsigned bits = 1; bits <= 16; ++bits)
-        for (int count = 1; count <= 33; ++count) {
+        for (int count = 1; count <= 131; ++count) {
             std::vector<std::uint16_t> expected(count), decoded(count);
-            std::vector<std::uint8_t> bytes((bits * count + 7) / 8);
-            for (int i = 0; i < count; ++i) {
-                expected[i] = rng() & ((1u << bits) - 1);
-                for (unsigned bit = 0; bit < bits; ++bit) {
-                    unsigned offset = bits * i + bit;
-                    bytes[offset / 8] |= ((expected[i] >> bit) & 1u) << (offset % 8);
+            for (auto& pixel : expected) pixel = rng() & ((1u << bits) - 1);
+            const auto bytes = referencePacked(expected, bits);
+            if (bits == 10 || bits == 12 || bits == 14) {
+                // Check short groups and padding bits, with guards against a full-group tail store.
+                std::vector<uint8_t> packed(bytes.size() + 2, 0xff);
+                auto* dst = packed.data() + 1;
+                require(photon::packCameraRaw(expected.data(), dst, count, bits) &&
+                        std::equal(bytes.begin(), bytes.end(), dst) && packed.front() == 0xff && packed.back() == 0xff,
+                        "Encoding disagrees with Android packed RAW");
+                for (int index : {count / 2, count - 1}) {
+                    decoded = expected;
+                    decoded[index] = 1u << bits;
+                    require(!photon::packCameraRaw(decoded.data(), dst, count, bits), "Truncated an over-range code");
                 }
             }
+            std::fill(decoded.begin(), decoded.end(), 0xffff);
             photon::unpackSensorSamples(bytes.data(), decoded.data(), count, bits);
             require(decoded == expected, "RAW unpack changed samples");
         }
@@ -617,7 +775,7 @@ void testHotPixels() {
 
 void testShadowHotPixels() {
     BurstOptions opt;
-    constexpr int w = 96, h = 64;
+    constexpr int w = 192, h = 64;
     opt.sensor = {w, h, 1, {64, 64, 64, 64}, 1023};
     opt.sensorNoise = {.00148, .0000077};
     opt.tunables.enableAdaptiveNoise = false;
@@ -642,6 +800,29 @@ void testShadowHotPixels() {
     require(stats.candidates >= 5 && result.hotPixelSites == std::vector<size_t>{persistent, blink, blink + 2},
             "Shadow scan missed a blinking pair or accepted flashes or a light source");
     require(result.normalizedBayer[persistent] == 0, "Shadow repair did not restore black");
+    // Halide leaves alternates packed for both GPU proposals and sparse CPU
+    // verification. Include an LSB-first depth alongside the camera layouts.
+    opt.tunables.alignerSelect = AlignerSelect::halide;
+    for (unsigned bits : {10u, 12u, 13u, 14u}) {
+        const unsigned scale = 1u << (bits - 10);
+        opt.sensor.black.fill(64.f * scale);
+        opt.sensor.white = 1023.f * scale;
+        auto scaled = frames;
+        for (auto& frame : scaled)
+            for (auto& pixel : frame.pixels) pixel *= scale;
+        // The middle probe is the only GPU evidence for the blinking pair.
+        // Without the low bits both codes become 72 * scale, below threshold.
+        auto& probe = scaled[scaled.size() / 2].pixels;
+        probe[blink] = 75 * scale - 1;
+        probe[blink + 2] = 76 * scale - 1;
+        const auto expected = processBurst(opt, scaled);
+        const auto candidates = stats.candidates;
+        for (auto& frame : scaled) frame = packFrame(std::move(frame), bits);
+        const auto actual = processBurst(opt, std::move(scaled));
+        require(stats.candidates == candidates && actual.hotPixelSites == result.hotPixelSites &&
+                actual.hotPixelSites == expected.hotPixelSites && actual.normalizedBayer == expected.normalizedBayer,
+                "Packed shadow probe changed defect detection or repair");
+    }
 }
 
 void testAdaptiveHotPixels() {
@@ -659,6 +840,29 @@ void testAdaptiveHotPixels() {
     require(fs::create_directory(root), "Could not create isolated map directory");
     opt.hotPixelDirectory = root / "2-192x64";
     require(countSavedHotPixels(root) == 0, "Empty hot-pixel store counted sites");
+    {
+        // More than eight repair chunks, including two neighboring defects
+        // straddling the first chunk boundary and a partial final chunk.
+        auto large = opt;
+        large.sensor = {288, 272, 0, {}, 1024};
+        large.tunables.enableHotPixelDetection = false;
+        large.hotPixelDirectory = root / "2-288x272";
+        BurstFrame frame;
+        frame.exposureNs = 1000000;
+        frame.pixels.assign(288 * 272, 256);
+        HotPixelMap defects;
+        for (unsigned i = 0; i < 4201; ++i) {
+            const unsigned x = 4 + (i % 70) * 4 - (i == 512 ? 2 : 0), y = 4 + (i / 70) * 4;
+            defects.push_back({frame.exposureNs, x, y, 1, frame.iso});
+            frame.pixels[y * 288 + x] = 1023;
+        }
+        saveHotPixels(large, frame, defects);
+        auto result = processBurst(large, {packFrame(frame, 10)});
+        require(stats.correctedPerFrame == std::vector<int>{4201} &&
+                result.normalizedBayer == std::vector<uint16_t>(frame.pixels.size(), 0x3400),
+                "Parallel hot-pixel correction skipped a chunk or read a defect");
+        resetHotPixelMaps(root);
+    }
     constexpr size_t site = 20 * 192 + 27;
     BurstFrame raw;
     raw.exposureNs = 70000000;
@@ -670,19 +874,9 @@ void testAdaptiveHotPixels() {
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) raw.pixels[point + 192 * y + x] = 130;
     raw.pixels[point] = 160;
-    auto pack10 = [](BurstFrame frame) {
-        frame.packedRaw10.resize(frame.pixels.size() * 10 / 8);
-        for (size_t i = 0; i < frame.pixels.size(); ++i) {
-            unsigned bits = frame.pixels[i] << (2 * (i % 4));
-            frame.packedRaw10[i * 10 / 8] |= uint8_t(bits);
-            frame.packedRaw10[i * 10 / 8 + 1] |= uint8_t(bits >> 8);
-        }
-        frame.pixels.clear();
-        return frame;
-    };
     photon::CaptureTimings worker;
     opt.alignmentWorkerTimings = &worker;
-    auto live = processBurst(opt, std::vector<BurstFrame>(5, pack10(raw)));
+    auto live = processBurst(opt, std::vector<BurstFrame>(5, packFrame(raw, 10)));
     require(worker.summary().find("hotPixelWait=") == std::string::npos, "Started provisional alignment without a map");
     require(live.hotPixelSites == std::vector<size_t>{site} && stats.correctedPerFrame == std::vector<int>(5, 1),
             "Streamed correction missed the hot pixel or learned a scene point");
@@ -721,7 +915,7 @@ void testAdaptiveHotPixels() {
     opt.tunables.updateHotPixelMap = false;
     auto extra = raw;
     extra.pixels[site + 20] = 160;
-    const auto packedExtra = pack10(extra);
+    const auto packedExtra = packFrame(extra, 12);
     auto handoff = processBurst(opt, {packedExtra, packedExtra, extra, packedExtra, extra});
     require((worker.summary().find("hotPixelWait=") != std::string::npos) == usesHalideAlignment(opt, 5),
             "Warm-map detection did not overlap Halide alignment");
@@ -749,7 +943,7 @@ void testAdaptiveHotPixels() {
     saveHotPixels(opt, raw, reinforced);
     auto dark = raw;
     dark.pixels[site] = 62;
-    const auto packedDark = pack10(dark);
+    const auto packedDark = packFrame(dark, 14);
     auto expired = processBurst(opt, {packedDark, packedDark, packedDark});
     require(expired.hotPixelSites.empty() && stats.correctedPerFrame == std::vector<int>(3, 0),
             "Empty live plan retained a provisional correction");

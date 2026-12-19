@@ -126,15 +126,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             if (bits < 1 || bits > 16 || fp16)
                 throw std::invalid_argument("Invalid packed RAW format");
             size_t bytes = (uint64_t(count) * bits + 7) / 8;
-            const auto* data = static_cast<const uint8_t*>(buffer(env, raw, bytes));
-            if (bits == 10) {
-                // Zero-copy: borrow the caller's buffer. Java keeps it alive
-                // until the burst has been processed (merge() finally-close).
-                frame.packedSpan = data;
-                frame.packedSpanBytes = bytes;
-            } else {
-                frame.pixels = unpackSensorBits(sensor, data, bytes, bits);
-            }
+            // Java keeps packed buffers alive until merge() finishes.
+            frame.packedBits = bits;
+            frame.packedSpan = static_cast<const uint8_t*>(buffer(env, raw, bytes));
+            frame.packedSpanBytes = bytes;
         } else {
             auto* data = buffer(env, raw, count * 2);
             frame.pixels.resize(count);

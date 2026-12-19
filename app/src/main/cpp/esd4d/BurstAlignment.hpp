@@ -5,8 +5,11 @@
 #pragma once
 
 #include "Burst.hpp"
+#include <array>
 #include <atomic>
+#include <condition_variable>
 #include <future>
+#include <mutex>
 
 namespace photon::esd4d {
 
@@ -41,8 +44,9 @@ class BurstAlignment {
 
     void releaseReferenceForMerge();
     // Returns the next frame in exposure order once the matcher has finished reading it.
-    // The consumer owns its pixels and may release them after staging the GPU upload.
+    // Return its pixels after staging the upload, before requesting the next frame.
     std::optional<MatchedFrame> awaitNextFrame();
+    void releasePixels(MatchedFrame&);
 
   private:
     const MotionProvider& motion_;
@@ -50,6 +54,14 @@ class BurstAlignment {
     std::vector<std::size_t> order_;
     std::size_t nextPosition_ = 0;
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+    // One plane being matched, one ready and one being packed. Empty slots
+    // allocate lazily; only streamed packed frames participate in this pool.
+    std::array<std::vector<std::uint16_t>, 3> planes_;
+    std::size_t available_ = planes_.size();
+    std::mutex planeMutex_;
+    std::condition_variable planeReady_;
+    std::vector<bool> streamed_;
+    std::size_t remaining_ = 0;
     std::atomic<bool> stop_{false};
     std::vector<std::future<Warp>> fields_;
     std::future<void> worker_;

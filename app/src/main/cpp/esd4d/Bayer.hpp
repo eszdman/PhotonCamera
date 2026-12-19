@@ -14,11 +14,14 @@ struct Sensor {
 };
 float halfValue(std::uint16_t bits);
 void normalizeBayer(const Sensor&, std::vector<std::uint16_t>&, SampleFormat);
-// PhotonCamera's contiguous LSB-first burst bitstream (1 through 16 bits per site).
+// Tight Android RAW10/12/14, contiguous LSB-first at all other depths.
 std::vector<std::uint16_t> unpackSensorBits(const Sensor&, const std::uint8_t* data, std::size_t bytes,
                                             unsigned bits);
-// Decodes a packed RAW10 plane directly to normalized binary16.
-std::vector<std::uint16_t> unpackNormalizedRaw10(const Sensor&, const std::uint8_t*, std::size_t bytes);
+// Validate before any consumer (including sparse defect detection) reads a packed plane.
+std::size_t checkedPackedSamples(const Sensor&, const std::uint8_t*, std::size_t bytes, unsigned bits);
+std::vector<std::uint16_t> unpackNormalizedRaw(const Sensor&, const std::uint8_t*, std::size_t bytes,
+                                               unsigned bits, std::vector<std::uint16_t> output = {},
+                                               bool parallelRows = true);
 Geometry geometryFor(const Sensor& sensor);
 PackedQuads packBayer(const Sensor&, const std::vector<std::uint16_t>& pixels, SampleFormat,
                       float referenceExposure);

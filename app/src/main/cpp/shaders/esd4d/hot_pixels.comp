@@ -11,20 +11,41 @@ layout(push_constant) uniform Detector {
     vec4 black;
     float exposure,noiseS,noiseO,threshold;
     float white,shadowCeiling;
-    uint packed10,planeWords,listCapacity;
+    uint packedBits,planeWords,listCapacity;
 };
 vec4 unpackAt(int index) {
     uvec2 q=pixels[index];
     return vec4(unpackHalf2x16(q.x),unpackHalf2x16(q.y))/exposure;
 }
+uint probeByte(uint i) {
+    return (probe[i>>2u]>>((i&3u)*8u))&255u;
+}
 float alternate(uint i) {
-    if(packed10==0u) return unpackHalf2x16(probe[i>>1u])[i&1u];
-    // Contiguous LSB-first RAW10, not MIPI. The host bounds the bit index.
-    uint word=(i*10u)>>5u, offset=(i*10u)&31u;
-    uint value=probe[word]>>offset;
-    if(offset>22u) value|=probe[word+1u]<<(32u-offset);
+    if(packedBits==0u) return unpackHalf2x16(probe[i>>1u])[i&1u];
     float b=black[(i&1u)+2u*((i/uint(rawSize.x))&1u)];
-    return clamp((float(value&1023u)-b)/max(1.,white-b),0.,1.);
+    if(packedBits==10u) {
+        uint group=(i>>2u)*5u, lane=i&3u;
+        uint raw=(probeByte(group+lane)<<2u)|((probeByte(group+4u)>>(2u*lane))&3u);
+        return clamp((float(raw)-b)/max(1.,white-b),0.,1.);
+    }
+    uint raw;
+    if(packedBits==12u) {
+        uint group=(i>>1u)*3u, lane=i&1u;
+        raw=(probeByte(group+lane)<<4u)|((probeByte(group+2u)>>(4u*lane))&15u);
+    } else if(packedBits==14u) {
+        uint group=(i>>2u)*7u, lane=i&3u;
+        uint low=probeByte(group+4u)|(probeByte(group+5u)<<8u)|(probeByte(group+6u)<<16u);
+        raw=(probeByte(group+lane)<<6u)|((low>>(6u*lane))&63u);
+    } else {
+        // Contiguous LSB-first at other depths. The host bounds the bit index.
+        uint word=(i*packedBits)>>5u, offset=(i*packedBits)&31u;
+        uint value=probe[word]>>offset;
+        if(offset+packedBits>32u) value|=probe[word+1u]<<(32u-offset);
+        raw=value&((1u<<packedBits)-1u);
+    }
+    // Other depths previously arrived here as normalized binary16.
+    float v=clamp((float(raw)-b)*(1./max(1.,white-b)),0.,1.);
+    return unpackHalf2x16(packHalf2x16(vec2(v))).x;
 }
 void main() {
     ivec2 p=ivec2(gl_GlobalInvocationID.xy),org=2*p-shift;

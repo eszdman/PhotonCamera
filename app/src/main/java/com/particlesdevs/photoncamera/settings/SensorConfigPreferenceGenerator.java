@@ -2,6 +2,11 @@ package com.particlesdevs.photoncamera.settings;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.os.Build;
 import android.text.InputType;
 import androidx.preference.EditTextPreference;
 import androidx.preference.ListPreference;
@@ -112,6 +117,7 @@ public class SensorConfigPreferenceGenerator {
         Map<String, PreferenceCategory> categories = new LinkedHashMap<>();
         for (String physicalId : physicalIds) {
             PreferenceCategory category = findOrCreateCategory(context, submenu, physicalId, lensMap.get(physicalId));
+            addRawFormatPreference(context, category, physicalId);
             for (TunableFieldInfo info : fields) {
                 addPreference(context, category, physicalId, info);
             }
@@ -119,6 +125,33 @@ public class SensorConfigPreferenceGenerator {
             categories.put(physicalId, category);
         }
         return categories;
+    }
+
+    private static void addRawFormatPreference(Context context, PreferenceCategory category, String physicalId) {
+        int[] standard = null, maximum = null, vendor = null;
+        try {
+            CameraManager manager = context.getSystemService(CameraManager.class);
+            CameraCharacteristics sensor = manager.getCameraCharacteristics(physicalId);
+            vendor = new VendorStreamConfigurations(sensor).formats();
+            StreamConfigurationMap map = sensor.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            if (map != null) standard = map.getOutputFormats();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                map = sensor.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION);
+                if (map != null) maximum = map.getOutputFormats();
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Cannot query RAW outputs for sensor " + physicalId, e);
+        }
+        String[] choices = RawStreamConfig.choices(standard, maximum, vendor);
+        TunableListPreference pref = new TunableListPreference(context);
+        pref.setKey(RawStreamConfig.key(physicalId));
+        pref.setTitle("RAW Format");
+        pref.setDialogTitle("RAW Format");
+        pref.setEntries(choices);
+        pref.setEntryValues(choices);
+        pref.setDefaultValue(RawStreamConfig.AUTO);
+        pref.setSummaryProvider(ListPreference.SimpleSummaryProvider.getInstance());
+        category.addPreference(pref);
     }
 
     /**

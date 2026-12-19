@@ -69,6 +69,7 @@ public class UnlimitedProcessor extends ProcessorBase {
         try {
             int width = image.getWidth(), height = image.getHeight();
             if (stack == null) {
+                parameters.sourceFormat = image.getFormat();
                 parameters.FillConstParameters(characteristics, new Point(width, height));
                 parameters.FillDynamicParameters(captureResult, captureRequest, IsoExpoSelector.fullpairs.get(0).iso);
                 parameters.cameraRotation = cameraRotation;

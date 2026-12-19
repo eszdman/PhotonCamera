@@ -5,8 +5,12 @@
 #include "BurstPipeline.hpp"
 #include "framework/kompute/ComputeContext.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <future>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 namespace photon::esd4d {
 namespace {
@@ -37,21 +41,53 @@ void NormalizeFrames::run(BurstState& state) {
     const auto& options = state.options;
     auto& frames = state.frames;
     const auto geometry = validateInputs(options, frames);
-    const bool streamAlternates = state.useHalide;
+    const auto& sensor = options.sensor;
+    std::vector<BurstFrame*> work;
+    work.reserve(frames.size());
     for (auto& frame : frames) {
         if (!std::isfinite(frame.layerMultiplier) || frame.layerMultiplier <= 0 ||
             !std::isfinite(frame.exposure()))
             throw std::invalid_argument("Invalid exposure multiplier");
         if (frame.hasPacked()) {
-            // The detector and alignment worker can read the same packed alternates.
-            const size_t packedBytes = frame.packedSpan != nullptr ? frame.packedSpanBytes : frame.packedRaw10.size();
-            if (packedBytes < (uint64_t(options.sensor.width) * options.sensor.height * 10 + 7) / 8)
-                throw std::invalid_argument("Invalid packed RAW10 plane");
-            if (!streamAlternates || &frame == &frames.front()) frame.useDecodedRaw10(frame.unpackRaw10(options.sensor));
+            checkedPackedSamples(sensor, frame.packedData(), frame.packedSize(), frame.packedBits);
+            // Leave packed alternates available to the detector and Halide alignment worker.
+            if (state.useHalide && &frame != &frames.front()) continue;
+        }
+        work.push_back(&frame);
+    }
+
+    auto normalize = [&](BurstFrame& frame) {
+        if (frame.hasPacked()) {
+            // Already parallel across frames unless this is a single reference.
+            frame.decodeRaw(sensor, work.size() == 1);
         } else {
-            normalizeBayer(options.sensor, frame.pixels, frame.format);
+            normalizeBayer(sensor, frame.pixels, frame.format);
             frame.format = SampleFormat::NormalizedF16;
         }
+    };
+    if (work.size() == 1) {
+        normalize(*work.front());
+    } else {
+        // Include the calling thread in the limit on simultaneous decodes.
+        const auto workers = std::min<std::size_t>(work.size(), std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
+        std::atomic<std::size_t> next{0};
+        auto runWorker = [&] {
+            try {
+                for (;;) {
+                    const auto i = next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= work.size()) return;
+                    normalize(*work[i]);
+                }
+            } catch (...) {
+                next.store(work.size(), std::memory_order_relaxed);
+                throw;
+            }
+        };
+        std::vector<std::future<void>> jobs;
+        for (std::size_t i = 1; i < workers; ++i)
+            jobs.push_back(std::async(std::launch::async, runWorker));
+        runWorker();
+        for (auto& job : jobs) job.get();
     }
     checkMergeLimits(state.context, geometry, options.tunables.mergeType != MergeType::current);
     state.result.geometry = geometry;

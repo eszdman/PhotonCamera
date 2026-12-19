@@ -29,9 +29,9 @@ public class Allocator{
     public native static ByteBuffer allocateAndCopyCrop(int cropWidthBytes, int cropHeight, ByteBuffer origin, int row_stride, int offset);
     /** CFA-aware binning; cfa: 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR (unknown keeps legacy green). */
     public native static ByteBuffer allocateAndCopyCropBinning(int cropWidth, int cropHeight, ByteBuffer origin, int row_stride, int offset, int cfa);
-    public native static ByteBuffer allocateAndCopyConvert(int capacity, ByteBuffer origin, int width, int row_stride, int offset);
-    /** CFA-aware binning; cfa: 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR (unknown keeps legacy green). */
-    public native static ByteBuffer allocateAndCopyConvertBinning(int capacity, ByteBuffer origin, int width, int row_stride, int offset, int cfa);
+    /** Decode padded Android RAW10/12/14 for single frames and optional CFA-aware binning. */
+    public native static ByteBuffer decodeCameraRows(ByteBuffer origin, int width, int height,
+            int stride, int offset, int bits, boolean bin, int cfa);
     /** CFA-aware binning; cfa: 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR (unknown keeps legacy green). */
     public native static ByteBuffer allocateAndCopyBinning(int capacity, ByteBuffer origin, int width, int height, int row_stride, int cfa);
 
@@ -54,12 +54,16 @@ public class Allocator{
     /**
      * Packs a tightly-packed 16-bit frame at its effective bit depth
      * (the low {@code ceil(log2(whiteLevel+1))} bits of every sample) into a
-     * new native buffer as an LSB-first bitstream. Returns null on failure
+     * new native buffer (Android RAW10/12/14, LSB-first otherwise). Returns null on failure
      * (caller keeps the original). When {@code verify} is set the stream is
      * unpacked and byte-compared against the source before returning, so a
      * mismatch cannot silently corrupt a frame.
      */
     public native static ByteBuffer packBits(ByteBuffer src, int pixels, int bits, boolean verify);
+
+    /** Packs padded RAW_SENSOR rows into tight Android RAW10/12, or returns null on overflow. */
+    public native static ByteBuffer packCameraRows(ByteBuffer origin, int width, int height,
+            int stride, int offset, int bits, boolean verify);
 
     /** Inverse of {@link #packBits}: writes {@code pixels} little-endian shorts into {@code dst}. */
     public native static void unpack16(ByteBuffer dst, ByteBuffer packed, int pixels, int bits);

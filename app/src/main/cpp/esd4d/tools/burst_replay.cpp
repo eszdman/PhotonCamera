@@ -3,6 +3,7 @@
 //
 
 #include "Burst.hpp"
+#include "packedRaw.hpp"
 #include "Tunables.hpp"
 #include "shaders/PreparePipelines.hpp"
 #ifdef ESD4D_HAS_FLOWNET
@@ -86,9 +87,13 @@ int main(int argc, char** argv) try {
     while (manifest >> std::quoted(path)) {
         photon::esd4d::BurstFrame frame;
         std::string format;
-        if (!(manifest >> format >> frame.layerMultiplier >> frame.iso) ||
-            (format != "f16" && format != "u16" && format != "raw10"))
+        if (!(manifest >> format >> frame.layerMultiplier >> frame.iso))
             throw std::runtime_error("Invalid frame entry: " + path);
+        if (format == "mipi10" || format == "raw10") frame.packedBits = 10;
+        else if (format == "mipi12") frame.packedBits = 12;
+        else if (format == "mipi14") frame.packedBits = 14;
+        else if (format == "f16") frame.format = photon::esd4d::SampleFormat::NormalizedF16;
+        else if (format != "u16") throw std::runtime_error("Unknown frame format: " + format);
         std::ifstream in(directory / path, std::ios::binary | std::ios::ate);
         const auto samples = std::size_t(s.width) * s.height;
         auto read = [&](auto& plane, size_t count) {
@@ -99,10 +104,18 @@ int main(int argc, char** argv) try {
             if (!in.read(reinterpret_cast<char*>(plane.data()), bytes))
                 throw std::runtime_error("Read failed: " + path);
         };
-        if (format == "raw10") {
-            read(frame.packedRaw10, (samples * 10 + 7) / 8);
+        if (frame.packedBits) {
+            read(frame.packedRaw, (samples * frame.packedBits + 7) / 8);
+            if (format == "raw10") {
+                // Legacy manifests used LSB-first groups. Convert in place
+                // to keep the same deferred decoding and pool behaviour.
+                for (size_t i = 0; i < frame.packedRaw.size(); i += 5) {
+                    uint16_t group[4];
+                    photon::unpackScalar(frame.packedRaw.data() + i, group, 4, 10);
+                    photon::packRaw10(group, frame.packedRaw.data() + i, 4);
+                }
+            }
         } else {
-            if (format == "f16") frame.format = photon::esd4d::SampleFormat::NormalizedF16;
             read(frame.pixels, samples);
         }
         frame.exposureNs = exposureNs;

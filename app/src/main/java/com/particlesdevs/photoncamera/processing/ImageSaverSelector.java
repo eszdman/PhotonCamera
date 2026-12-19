@@ -1,6 +1,7 @@
 package com.particlesdevs.photoncamera.processing;
 
 import android.graphics.ImageFormat;
+import com.particlesdevs.photoncamera.util.RawFormat;
 import com.particlesdevs.photoncamera.util.Log;
 
 public class ImageSaverSelector {
@@ -29,6 +30,8 @@ public class ImageSaverSelector {
                 break;
 
             case ImageFormat.RAW10:
+            case ImageFormat.RAW12:
+            case RawFormat.RAW14:
             case ImageFormat.RAW_SENSOR:
                 Log.d(TAG, "Selected RAW16Saver for format: " + format);
                 saverImplementation = RAW16Saver;

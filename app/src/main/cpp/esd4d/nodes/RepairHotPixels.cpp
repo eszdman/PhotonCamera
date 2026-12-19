@@ -41,9 +41,12 @@ struct RepairHotPixelsSettings {
 #include "BurstPipeline.hpp"
 #include "EsdShaders.hpp"
 #include "HotPixelMap.hpp"
+#include "RawTasks.hpp"
 #include "framework/kompute/ComputeContext.hpp"
 #include "normalizeRaw.hpp"
+#include "packedRaw.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <future>
@@ -56,22 +59,23 @@ class RepairHotPixels final : public BurstNode {
 };
 
 // Read just the candidate and its neighbors, including from still-packed
-// alternates. RAW10 is the same contiguous little-endian bitstream as unpackSensorBits.
+// alternates. Keep the RAW10 lookup small even for higher-depth bursts.
 struct Samples : std::vector<const BurstFrame*> {
-    explicit Samples(const Sensor& sensor) : width(sensor.width) {
+    explicit Samples(const Sensor& sensor) : width(sensor.width), black(sensor.black) {
         for (int c = 0; c < 4; ++c) {
-            const auto black = sensor.black[c], inv = inverseRawRange(sensor.white, black);
-            for (unsigned i = 0; i < 1024; ++i) normalized[c][i] = halfValue(normalizeSample(i, black, inv));
+            inv[c] = inverseRawRange(sensor.white, black[c]);
+            for (unsigned i = 0; i < 1024; ++i) normalized[c][i] = halfValue(normalizeSample(i, black[c], inv[c]));
         }
     }
     int lane(size_t site) const { return int(2 * ((site / width) & 1) + (site & 1)); }
     float read(const BurstFrame& frame, size_t i, int channel) const {
-        if (!frame.hasPacked()) return halfValue(frame.pixels[i]);
-        const auto* bytes = frame.packedData() + i + i / 4;
-        const auto raw = ((bytes[0] | (unsigned(bytes[1]) << 8)) >> ((i & 3) * 2)) & 1023;
-        return normalized[channel][raw];
+        if (!frame.packedBits) return halfValue(frame.pixels[i]);
+        if (frame.packedBits == 10) return normalized[channel][packedSensorSample(frame.packedData(), i, 10)];
+        const auto raw = packedSensorSample(frame.packedData(), i, frame.packedBits);
+        return halfValue(normalizeSample(raw, black[channel], inv[channel]));
     }
     int width;
+    std::array<float, 4> black, inv;
     float normalized[4][1024];
 };
 
@@ -229,14 +233,14 @@ std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, 
     const unsigned planeWords = unsigned((pixels + 31) / 32);
     const auto& alternate = *samples[samples.size() / 2];
     const bool shadows = useShadowVotes(samples, noise);
-    const bool packed = alternate.hasPacked();
-    const size_t bytes = packed ? (pixels * 10 + 7) / 8 : pixels * 2;
+    const unsigned packedBits = alternate.packedBits;
+    const size_t bytes = packedBits ? (uint64_t(pixels) * packedBits + 7) / 8 : pixels * 2;
     const size_t probeWords = shadows ? (bytes + 3) / 4 : 1;
     const auto maxRange = gpu.getDeviceProperties().limits.maxStorageBufferRange;
     const unsigned listCapacity = std::min<size_t>(budget, pixels);
     const size_t countIndex = 2 * planeWords;
     if (4ull * (countIndex + 1 + listCapacity) > maxRange || 4ull * probeWords > maxRange ||
-        (shadows && packed && pixels > UINT32_MAX / 10))
+        (shadows && packedBits && pixels > UINT32_MAX / packedBits))
         throw std::invalid_argument("Hot-pixel inputs exceed device range");
 
     // On shared-memory GPUs, scan the coherent upload directly.
@@ -251,7 +255,7 @@ std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, 
     auto probe = gpu.tensorT<uint32_t>(probeWords, memory);
     probe->data()[probeWords - 1] = 0;
     if (shadows) {
-        if (packed) std::memcpy(probe->data(), alternate.packedData(), bytes);
+        if (packedBits) std::memcpy(probe->data(), alternate.packedData(), bytes);
         else std::memcpy(probe->data(), alternate.pixels.data(), bytes);
     }
     auto candidates = gpu.tensorT<uint32_t>(countIndex + 1 + listCapacity, Memory::eHost);
@@ -273,7 +277,7 @@ std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, 
     program.setVar(Shader::black, sensor.black);
     program.setVar(Shader::white, sensor.white);
     program.setVar(Shader::shadowCeiling, shadows ? shadowCeiling : 0.f);
-    program.setVar(Shader::packed10, unsigned(packed));
+    program.setVar(Shader::packedBits, packedBits);
     program.setVar(Shader::planeWords, planeWords);
     program.setVar(Shader::listCapacity, listCapacity);
     program.bindInputs(Shader::Reference(packedReference), Shader::Alternate(probe)).writeTo(Shader::Proposals(candidates));
@@ -436,9 +440,10 @@ std::vector<Repair> makeRepairs(const Sensor& sensor, const std::vector<BurstFra
     return repairs;
 }
 
-int repairFrame(BurstFrame& f, const std::vector<Repair>& repairs, NoiseModel noise) {
+int repairRange(BurstFrame& f, const std::vector<Repair>& repairs, NoiseModel noise, int begin, int end) {
     int count = 0;
-    for (const auto& r : repairs) {
+    for (int i = begin; i < end; ++i) {
+        const auto& r = repairs[i];
         if (r.minExposureNs && f.exposureNs < r.minExposureNs) continue;
         float sum = 0, mass = 0;
         for (int k = 0; k < 4; ++k) {
@@ -457,6 +462,18 @@ int repairFrame(BurstFrame& f, const std::vector<Repair>& repairs, NoiseModel no
         }
     }
     return count;
+}
+
+int repairFrame(BurstFrame& f, const std::vector<Repair>& repairs, NoiseModel noise) {
+    const int size = int(repairs.size());
+    if (size < 4096) return repairRange(f, repairs, noise, 0, size);
+    // makeRepairs excludes all repair sites from every interpolation pair.
+    // Each chunk writes distinct sites and only reads immutable neighbors.
+    std::atomic<int> count{0};
+    forRawChunks(size, 512, [&](int begin, int end) {
+        count.fetch_add(repairRange(f, repairs, noise, begin, end), std::memory_order_relaxed);
+    });
+    return count.load(std::memory_order_relaxed);
 }
 } // namespace
 

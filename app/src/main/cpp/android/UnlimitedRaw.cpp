@@ -39,14 +39,14 @@ struct Stack {
         sum.resize(size_t(w) * h);
     }
 
-    void add(const uint8_t* raw, int stride, bool raw10) {
+    void add(const uint8_t* raw, int stride, int bits) {
         if (frames == std::numeric_limits<int>::max())
             throw std::overflow_error("Too many Unlimited RAW frames");
-        std::vector<uint16_t> decoded(raw10 ? width : 0);
+        std::vector<uint16_t> decoded(bits ? width : 0);
         for (int y = 0; y < height; ++y) {
             const auto* row = raw + size_t(y) * stride;
-            if (raw10) {
-                photon::decodeCameraRaw10Row(row, decoded.data(), width);
+            if (bits) {
+                photon::unpackSensorSamples(row, decoded.data(), width, bits);
                 row = reinterpret_cast<const uint8_t*>(decoded.data());
             }
             auto* dest = sum.data() + size_t(y) * width;
@@ -99,15 +99,15 @@ Java_com_particlesdevs_photoncamera_processing_processor_UnlimitedRaw_create(
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_particlesdevs_photoncamera_processing_processor_UnlimitedRaw_accumulate(
-        JNIEnv* env, jclass, jlong handle, jobject input, jint stride, jboolean raw10) {
+        JNIEnv* env, jclass, jlong handle, jobject input, jint stride, jint bits) {
     try {
         auto& stack = *reinterpret_cast<Stack*>(handle);
         const auto* raw = static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
-        const auto rowBytes = raw10 ? int64_t(stack.width / 4) * 5 : int64_t(stack.width) * 2;
-        if (!raw || (raw10 && stack.width % 4) || stride < rowBytes ||
+        const auto rowBytes = bits ? int64_t(stack.width) * bits / 8 : int64_t(stack.width) * 2;
+        if (!raw || (bits && (!photon::isCameraRaw(bits) || stack.width % 4)) || stride < rowBytes ||
             env->GetDirectBufferCapacity(input) < int64_t(stack.height - 1) * stride + rowBytes)
             throw std::invalid_argument("Invalid Unlimited RAW plane or row stride");
-        stack.add(raw, stride, raw10);
+        stack.add(raw, stride, bits);
         return stack.frames;
     } catch (const std::exception& e) {
         report(env, e);

@@ -14,6 +14,7 @@ import android.os.Environment;
 import com.particlesdevs.photoncamera.settings.annotations.SensorConfig;
 import com.particlesdevs.photoncamera.settings.annotations.Tunable;
 import com.particlesdevs.photoncamera.util.Log;
+import com.particlesdevs.photoncamera.util.RawFormat;
 import android.hardware.camera2.params.RggbChannelVector;
 import android.util.Rational;
 import android.util.Size;
@@ -46,8 +47,10 @@ public class Parameters {
     /** Buffer's capture-time software-binning mode; independent of the current setting. */
     public boolean binned;
     private int sourceWidth, sourceHeight, sensorMinIso;
+    public int sourceFormat;
 
     public void setRawSource(ImageFrame frame) {
+        sourceFormat = frame.sourceFormat;
         binned = frame.binned;
         sourceWidth = frame.sourceWidth;
         sourceHeight = frame.sourceHeight;
@@ -373,9 +376,6 @@ public class Parameters {
                 whiteLevel = (int) white;
             }
 
-            if(whiteLevelOverride >= 0) {
-                whiteLevel = (int) whiteLevelOverride;
-            }
             try {
                 hasGainMap = false;
                 gainMap = new float[]{1.f, 1.f, 1.f, 1.f};
@@ -439,6 +439,8 @@ public class Parameters {
                 level.copyTo(blarr, 0);
                 for (int i = 0; i < 4; i++) blackLevel[i] = blarr[i];
             }
+        whiteLevel = RawFormat.adjustLevels(sourceFormat, whiteLevel, blackLevel);
+        if (whiteLevelOverride >= 0) whiteLevel = whiteLevelOverride;
         if(blackLevelOverride >= 0) {
             for (int i = 0; i < 4; i++) blackLevel[i] = blackLevelOverride;
         }
@@ -703,6 +705,7 @@ public class Parameters {
         Parameters params = new Parameters();
         params.cfaPattern = cfaPattern;
         params.binned = binned;
+        params.sourceFormat = sourceFormat;
         params.sourceWidth = sourceWidth;
         params.sourceHeight = sourceHeight;
         params.sensorMinIso = sensorMinIso;

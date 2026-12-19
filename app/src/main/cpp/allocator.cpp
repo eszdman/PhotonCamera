@@ -70,33 +70,27 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyCrop(JNIEnv *e
                                                                       jobject originBuffer,
                                                                       jint row_stride,
                                                                       jint offset) {
-    int output_size = cropWidthBytes * cropHeight;
-    void* allocation = malloc(output_size);
-    jobject buffer = env->NewDirectByteBuffer(allocation, output_size);
-    if (buffer == nullptr) {
-        LOGD("allocateAndCopyCrop: failed to allocate output");
-        free(allocation);
-        return nullptr;
-    }
+    if (!originBuffer || cropWidthBytes <= 0 || cropHeight <= 0 || row_stride < cropWidthBytes ||
+        offset < 0 || offset % row_stride > row_stride - cropWidthBytes ||
+        int64_t(cropWidthBytes) * cropHeight > INT32_MAX) return nullptr;
     void* ptr = env->GetDirectBufferAddress(originBuffer);
-    if (ptr == nullptr) {
-        LOGD("allocateAndCopyCrop: failed to get direct buffer address of originBuffer");
-        free(allocation);
-        return nullptr;
-    }
-    jlong cap = env->GetDirectBufferCapacity(originBuffer);
-    if (offset < 0 || cropWidthBytes < 0 || cropHeight < 0 || row_stride <= 0 ||
-        (int64_t)offset + (int64_t)(cropHeight - 1) * row_stride + cropWidthBytes > cap) {
-        LOGD("allocateAndCopyCrop: bounds violation cap=%lld offset=%d row_stride=%d crop=%dx%d oob", (long long)cap, offset, row_stride, cropWidthBytes, cropHeight);
+    const jlong cap = env->GetDirectBufferCapacity(originBuffer);
+    if (!ptr || offset + int64_t(cropHeight - 1) * row_stride + cropWidthBytes > cap) return nullptr;
+    const int output_size = cropWidthBytes * cropHeight;
+    void* allocation = malloc(output_size);
+    if (!allocation) return nullptr;
+    jobject buffer = env->NewDirectByteBuffer(allocation, output_size);
+    if (!buffer) {
         free(allocation);
         return nullptr;
     }
     uint8_t* src = static_cast<uint8_t*>(ptr) + offset;
     uint8_t* dst = static_cast<uint8_t*>(allocation);
-    for (int row = 0; row < cropHeight; row++) {
-        memcpy(dst + (uint64_t)row * cropWidthBytes,
-               src + (uint64_t)row * row_stride,
-               cropWidthBytes);
+    if (cropWidthBytes == row_stride) {
+        memcpy(dst, src, output_size);
+    } else {
+        for (int row = 0; row < cropHeight; ++row)
+            memcpy(dst + size_t(row) * cropWidthBytes, src + size_t(row) * row_stride, cropWidthBytes);
     }
     memoryCount += output_size;
     LOGD("allocateAndCopyCrop: %dx%d, memory %ld MB",
@@ -132,51 +126,6 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopy(JNIEnv *env, 
     }
     memoryCount += capacity;
     LOGD("Current memory count: %ld MB", (memoryCount/1024)/1024);
-    return buffer;
-}
-
-extern "C"
-JNIEXPORT jobject JNICALL
-Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyConvert(JNIEnv *env, jclass clazz,
-                                                                          jint capacity, jobject originBuffer,
-                                                                          jint width, jint row_stride, jint offset) {
-    // Calculate output buffer size (width * height * 2 bytes per pixel)
-    int height = capacity / row_stride;
-    int output_size = width * height * sizeof(uint16_t);
-
-    // Allocate output buffer
-    auto* allocation = static_cast<uint16_t *>(malloc(output_size));
-    jobject buffer = env->NewDirectByteBuffer(allocation, output_size);
-
-    if (buffer == nullptr) {
-        LOGD("Failed to allocate buffer of size %d", output_size);
-        free(allocation);
-        return nullptr;
-    }
-
-    void* ptr = env->GetDirectBufferAddress(originBuffer);
-    if (ptr == nullptr) {
-        LOGD("Failed to get direct buffer address of originBuffer");
-        free(allocation);
-        return nullptr;
-    }
-    jlong cap = env->GetDirectBufferCapacity(originBuffer);
-    const int64_t rowBytes = int64_t(width / 4) * 5;
-    if (offset < 0 || height <= 0 || width <= 0 || width % 4 || rowBytes > row_stride ||
-        int64_t(offset) + int64_t(height - 1) * row_stride + rowBytes > cap) {
-        LOGD("allocateAndCopyConvert: bounds violation cap=%lld offset=%d row_stride=%d h=%d", (long long)cap, offset, row_stride, height);
-        free(allocation);
-        return nullptr;
-    }
-    uint8_t* input = static_cast<uint8_t*>(ptr) + offset;
-    uint16_t* output = allocation;
-
-    for (int row = 0; row < height; ++row)
-        photon::decodeCameraRaw10Row(input + size_t(row) * row_stride, output + size_t(row) * width, width);
-
-    LOGD("Buffer allocated and converted successfully with padding handling");
-    memoryCount += output_size;
-    LOGD("Current memory count: %ld MB", (memoryCount / 1024) / 1024);
     return buffer;
 }
 
@@ -268,60 +217,35 @@ static void applyBayerBinning(const uint16_t* input, uint16_t* output,
     }
 }
 
-// Converts RAW10 to uint16, then applies Bayer-aware 2x2 sum binning.
-// Output size: (width/2) * (height/2) * sizeof(uint16_t)
+// Single shots and software binning need decoded samples. Burst copies of
+// unbinned packed camera frames bypass this conversion entirely.
 extern "C"
 JNIEXPORT jobject JNICALL
-Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyConvertBinning(JNIEnv *env, jclass clazz,
-                                                                                  jint capacity, jobject originBuffer,
-                                                                                  jint width, jint row_stride, jint offset,
-                                                                                  jint cfa) {
-    int height = capacity / row_stride;
-    int out_width  = width  / 2;
-    int out_height = height / 2;
-    int output_size = out_width * out_height * (int)sizeof(uint16_t);
-
-    auto* allocation = static_cast<uint16_t*>(malloc(output_size));
-    jobject buffer = env->NewDirectByteBuffer(allocation, output_size);
-    if (buffer == nullptr) {
-        LOGD("allocateAndCopyConvertBinning: failed to allocate output");
-        free(allocation);
+Java_com_particlesdevs_photoncamera_util_Allocator_decodeCameraRows(JNIEnv* env, jclass, jobject origin,
+        jint width, jint height, jint stride, jint offset, jint bits, jboolean bin, jint cfa) {
+    if (!origin || !photon::isCameraRaw(bits) || width <= 0 || (width & 3) || height <= 0 ||
+        (bin && height < 4) || int64_t(width) * height > INT32_MAX / 2) return nullptr;
+    const int rowBytes = width / 4 * (bits / 2);
+    if (stride < rowBytes || offset < 0 || offset % stride > stride - rowBytes) return nullptr;
+    const auto* src = static_cast<const uint8_t*>(env->GetDirectBufferAddress(origin));
+    if (!src || offset + int64_t(height - 1) * stride + rowBytes > env->GetDirectBufferCapacity(origin))
         return nullptr;
+    int size = width * height * 2;
+    auto* decoded = static_cast<uint16_t*>(malloc(size));
+    if (!decoded) return nullptr;
+    for (int y = 0; y < height; ++y)
+        photon::unpackSensorSamples(src + offset + size_t(y) * stride, decoded + size_t(y) * width, width, bits);
+    if (bin) {
+        size = (width / 2) * (height / 2) * 2;
+        auto* sums = static_cast<uint16_t*>(malloc(size));
+        if (sums) applyBayerBinning(decoded, sums, width, height, width / 2, height / 2, cfa);
+        free(decoded);
+        if (!sums) return nullptr;
+        decoded = sums;
     }
-
-    void* ptr = env->GetDirectBufferAddress(originBuffer);
-    if (ptr == nullptr) {
-        LOGD("allocateAndCopyConvertBinning: failed to get buffer address");
-        free(allocation);
-        return nullptr;
-    }
-    jlong cap2 = env->GetDirectBufferCapacity(originBuffer);
-    const int64_t rowBytes = int64_t(width / 4) * 5;
-    if (offset < 0 || height <= 0 || width <= 0 || width % 4 || rowBytes > row_stride ||
-        int64_t(offset) + int64_t(height - 1) * row_stride + rowBytes > cap2) {
-        LOGD("allocateAndCopyConvertBinning: bounds violation cap=%lld offset=%d row_stride=%d h=%d", (long long)cap2, offset, row_stride, height);
-        free(allocation);
-        return nullptr;
-    }
-    // Decode entire RAW10 image into a packed uint16 buffer (no row padding)
-    int full_size = width * height * (int)sizeof(uint16_t);
-    auto* decoded = static_cast<uint16_t*>(malloc(full_size));
-    if (decoded == nullptr) {
-        LOGD("allocateAndCopyConvertBinning: failed to allocate decode buffer");
-        free(allocation);
-        return nullptr;
-    }
-    uint8_t* input = static_cast<uint8_t*>(ptr) + offset;
-    for (int row = 0; row < height; row++) {
-        photon::decodeCameraRaw10Row(input + row * row_stride, decoded + row * width, width);
-    }
-
-    applyBayerBinning(decoded, allocation, width, height, out_width, out_height, cfa);
-    free(decoded);
-
-    memoryCount += output_size;
-    LOGD("allocateAndCopyConvertBinning: %dx%d -> %dx%d, memory %ld MB",
-         width, height, out_width, out_height, (memoryCount / 1024) / 1024);
+    jobject buffer = env->NewDirectByteBuffer(decoded, size);
+    if (!buffer) free(decoded);
+    else memoryCount += size;
     return buffer;
 }
 
@@ -480,18 +404,45 @@ Java_com_particlesdevs_photoncamera_util_Allocator_getMemoryCount(JNIEnv *env, j
 }
 
 // ---------------------------------------------------------------------------
-// Packed burst staging: sensor samples are <= whiteLevel, so they fit in
-// ceil(log2(whiteLevel+1)) bits. packBits copies a tightly-packed 16-bit
-// frame into a new native buffer holding the low `bits` of every sample as an
-// LSB-first bitstream; unpack16 restores little-endian shorts. The pair is an
-// exact inverse for samples < 2^bits (the only ones a sensor can emit below
-// whiteLevel).
-// ---------------------------------------------------------------------------
-
-static inline uint32_t maxSampleForBits(int bits) {
-    return bits >= 32 ? 0xFFFFFFFFu : ((1u << bits) - 1u);
+// Pack 10/12-bit RAW_SENSOR directly from a padded camera plane. No intermediate
+// uint16 copy. On overflow return null so the caller retains full precision.
+extern "C"
+JNIEXPORT jobject JNICALL
+Java_com_particlesdevs_photoncamera_util_Allocator_packCameraRows(JNIEnv* env, jclass, jobject origin,
+        jint width, jint height, jint stride, jint offset, jint bits, jboolean verify) {
+    if (!origin || (bits != 10 && bits != 12) || width <= 0 || (width & 3) || height <= 0 || offset < 0 ||
+        stride < int64_t(width) * 2 || (stride & 1) || offset % stride > stride - width * 2 ||
+        int64_t(width) * height > INT32_MAX / (bits / 2) * 4) return nullptr;
+    const auto* src = static_cast<const uint8_t*>(env->GetDirectBufferAddress(origin));
+    if (!src || offset + int64_t(height - 1) * stride + width * 2 > env->GetDirectBufferCapacity(origin) ||
+        (uintptr_t(src + offset) & 1)) return nullptr;
+    const int rowBytes = width / 4 * (bits / 2);
+    const int size = rowBytes * height;
+    auto* dst = static_cast<uint8_t*>(malloc(size));
+    if (!dst) return nullptr;
+    for (int y = 0; y < height; ++y) {
+        const auto* row = reinterpret_cast<const uint16_t*>(src + offset + size_t(y) * stride);
+        auto* packed = dst + size_t(y) * rowBytes;
+        if (!photon::packCameraRaw(row, packed, width, bits)) {
+            free(dst);
+            return nullptr;
+        }
+        if (verify) {
+            for (int x = 0; x < width; ++x) {
+                if (photon::packedSensorSample(packed, x, bits) != row[x]) {
+                    free(dst);
+                    return nullptr;
+                }
+            }
+        }
+    }
+    jobject buffer = env->NewDirectByteBuffer(dst, size);
+    if (!buffer) free(dst);
+    else memoryCount += size;
+    return buffer;
 }
 
+// Tight sensor samples: Android RAW10/12/14, LSB-first otherwise.
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_particlesdevs_photoncamera_util_Allocator_packBits(JNIEnv *env, jclass clazz,
@@ -513,50 +464,29 @@ Java_com_particlesdevs_photoncamera_util_Allocator_packBits(JNIEnv *env, jclass 
         LOGD("packBits: allocation of %lld failed", (long long) packedSize);
         return nullptr;
     }
-    memset(dst, 0, packedSize);
-    const uint16_t *in = reinterpret_cast<const uint16_t *>(src);
-    const uint32_t mask = maxSampleForBits(bits);
-    int64_t bitPos = 0;
+    const auto* in = reinterpret_cast<const uint16_t*>(src);
     bool overflow = false;
-    int i = 0;
-    if (bits == 10) {
-        // Fast path: straight-line 4-sample/5-byte groups. Bit-identical to
-        // the scalar loop below (same 40-bit little-endian groups, disjoint
-        // writes onto the zeroed buffer); any sample above the mask fails
-        // the same way.
-        uint8_t *dp = dst;
-        int n4 = pixels & ~3;
-        for (; i < n4; i += 4) {
-            uint32_t s0 = in[i], s1 = in[i + 1], s2 = in[i + 2], s3 = in[i + 3];
-            if ((s0 | s1 | s2 | s3) > 0x3FFu) overflow = true;
-            uint32_t lo = (s0 & 0x3FFu) | ((s1 & 0x3FFu) << 10)
-                        | ((s2 & 0x3FFu) << 20) | ((s3 & 0x3u) << 30);
-            dp[0] = (uint8_t) lo;
-            dp[1] = (uint8_t) (lo >> 8);
-            dp[2] = (uint8_t) (lo >> 16);
-            dp[3] = (uint8_t) (lo >> 24);
-            dp[4] = (uint8_t) ((s3 & 0x3FFu) >> 2);
-            dp += 5;
+    if (photon::isCameraRaw(bits)) {
+        overflow = !photon::packCameraRaw(in, dst, pixels, bits);
+    } else {
+        const uint32_t mask = (1u << bits) - 1u;
+        uint32_t acc = 0;
+        int pending = 0;
+        auto* p = dst;
+        for (int i = 0; i < pixels; ++i) {
+            if (in[i] > mask) {
+                overflow = true;
+                break;
+            }
+            acc |= uint32_t(in[i]) << pending;
+            pending += bits;
+            while (pending >= 8) {
+                *p++ = uint8_t(acc);
+                acc >>= 8;
+                pending -= 8;
+            }
         }
-        bitPos = (int64_t) n4 * bits;
-    }
-    for (; i < pixels; i++) {
-        uint32_t raw = (uint32_t) in[i];
-        if (raw > mask) {
-            // The caller derived `bits` from whiteLevel; a sample above the
-            // mask means the assumption is wrong, so refuse rather than
-            // truncate. The caller keeps the original 16-bit buffer.
-            overflow = true;
-        }
-        uint32_t v = raw & mask;
-        int64_t bytePos = bitPos >> 3;
-        int shift = (int) (bitPos & 7);
-        uint32_t word = v << shift;
-        int nbytes = (shift + bits + 7) >> 3;
-        for (int b = 0; b < nbytes; b++) {
-            dst[bytePos + b] |= (uint8_t) (word >> (8 * b));
-        }
-        bitPos += bits;
+        if (pending) *p = uint8_t(acc);
     }
     if (overflow) {
         LOGD("packBits: sample above %d-bit range, keeping 16-bit buffer", bits);
@@ -569,25 +499,9 @@ Java_com_particlesdevs_photoncamera_util_Allocator_packBits(JNIEnv *env, jclass 
             free(dst);
             return nullptr;
         }
-        photon::unpackScalar(dst, 0, check, 0, pixels, bits, mask);
-        jboolean ok = memcmp(check, src, (size_t) pixels * 2) == 0 ? JNI_TRUE : JNI_FALSE;
+        photon::unpackSensorSamples(dst, check, pixels, bits);
+        const bool ok = memcmp(check, src, (size_t) pixels * 2) == 0;
         free(check);
-        if (ok && bits == 10) {
-            // Cross-check the 10-bit fast decode against the same source
-            // (DEBUG only): proves the production unpack path is
-            // bit-identical to the reference scalar loop on real frame data.
-            uint16_t *checkFast = static_cast<uint16_t *>(malloc((size_t) pixels * 2));
-            if (checkFast == nullptr) {
-                free(dst);
-                return nullptr;
-            }
-            photon::unpackFast10(dst, checkFast, pixels);
-            if (memcmp(checkFast, src, (size_t) pixels * 2) != 0) {
-                LOGD("packBits: fast10 unpack mismatch pixels=%d", pixels);
-                ok = JNI_FALSE;
-            }
-            free(checkFast);
-        }
         if (!ok) {
             LOGD("packBits: verification FAILED pixels=%d bits=%d", pixels, bits);
             free(dst);

@@ -13,7 +13,7 @@ import com.particlesdevs.photoncamera.api.Camera2ApiAutoFix;
 import com.particlesdevs.photoncamera.api.CameraMode;
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
-import com.particlesdevs.photoncamera.capture.CaptureController;
+import com.particlesdevs.photoncamera.util.RawFormat;
 import com.particlesdevs.photoncamera.control.GyroBurst;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
 import com.particlesdevs.photoncamera.processing.ImageFrameDeblur;
@@ -88,7 +88,7 @@ public class HdrxProcessor extends ProcessorBase {
     public void Run() {
         try {
             Camera2ApiAutoFix.ApplyRes(captureResult);
-            if (imageFormat == CaptureController.RAW_FORMAT) {
+            if (RawFormat.isRaw(imageFormat)) {
                 ApplyHdrX();
             } else {
                 Log.d(TAG, "HdrX processing skipped due to unsupported image format: " + imageFormat);
@@ -136,37 +136,11 @@ public class HdrxProcessor extends ProcessorBase {
         if (first.fullWidth > 0 && first.fullHeight > 0) {
             processingParameters.setFullRawSize(first.fullWidth, first.fullHeight);
         }
-        // Packed burst staging: sensor samples never exceed whiteLevel, so
-        // each burst frame is repacked at ceil(log2(whiteLevel+1)) bits
-        // (2 B/px -> 1.25 B/px at the common 10-bit setting). Frames already
-        // packed at arrival (RAW16Saver) are skipped below and act as the
-        // fast path. Native ESD4D decodes the packed samples during merge. Only tightly packed buffers are
-        // repacked; padded layouts keep their current form.
-        // Dynamic parameters scale the binned levels later; packing already
-        // sees the four-tap sums and must reserve their extra two bits now.
-        int packingWhiteLevel = first.binned
-                ? (int) Math.min(processingParameters.whiteLevel * 4L, 65535L)
-                : processingParameters.whiteLevel;
-        int packBits = packingWhiteLevel > 0
-                ? 32 - Integer.numberOfLeadingZeros(packingWhiteLevel) : 0;
-        if (mImageFramesToProcess.size() > 1 && packBits > 0 && packBits < 16) {
-            int packedCount = 0;
-            for (ImageFrame frame : mImageFramesToProcess) {
-                if (frame.buffer == null || frame.fp16 || frame.packedBits != 0
-                        || frame.buffer.capacity() != frame.width * frame.height * 2) {
-                    continue;
-                }
-                ByteBuffer packed = Allocator.packBits(frame.buffer,
-                        frame.width * frame.height, packBits, PhotonCamera.DEBUG);
-                if (packed != null) {
-                    Allocator.free(frame.buffer);
-                    frame.buffer = packed;
-                    frame.packedBits = packBits;
-                    packedCount++;
-                }
-            }
-            Log.d(TAG, "Packed burst frames: " + packedCount + "/"
-                    + mImageFramesToProcess.size() + " at " + packBits + " bits");
+        // Metadata can be missing at arrival. Apply the same policy here, never
+        // re-encoding camera-packed frames or converting 14-bit RAW_SENSOR.
+        if (mImageFramesToProcess.size() > 1) {
+            for (ImageFrame frame : mImageFramesToProcess)
+                ImageFrame.packBurstAtArrival(frame, processingParameters.whiteLevel, PhotonCamera.DEBUG);
         }
         Log.d(TAG, "Stage[params+pack] elapsed:" + (SystemClock.elapsedRealtime() - processingStartMs) + " ms");
         long frameSelectT = System.currentTimeMillis();

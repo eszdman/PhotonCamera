@@ -97,7 +97,7 @@ final class KomputeBurst {
 
     private void collect(long burst, boolean useGyro) {
         ImageFrame ref = frames.get(0);
-        // Packed10 frames are borrowed by native code as spans (zero-copy);
+        // Packed frames are borrowed by native code as spans (zero-copy);
         // their buffers must stay alive until the burst finishes, so collect
         // never closes frames -- merge()'s finally block does.
         for (ImageFrame frame : frames) {

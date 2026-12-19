@@ -22,6 +22,7 @@ import com.particlesdevs.photoncamera.processing.parameters.ColorTemperatureConv
 import com.particlesdevs.photoncamera.settings.SettingsManager;
 import com.particlesdevs.photoncamera.settings.SettingsManagerExtensions;
 import com.particlesdevs.photoncamera.util.Log;
+import com.particlesdevs.photoncamera.util.RawFormat;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -35,7 +36,7 @@ import java.util.Arrays;
  * Mathematically rigorous True Linear RAW Spot White Balance Sampler.
  *
  * Pipeline Specifications:
- * 1. Single linear Bayer RAW frame capture directly from hardware sensor (RAW_SENSOR / RAW10 / RAW12).
+ * 1. Single linear Bayer RAW frame capture directly from hardware sensor (RAW_SENSOR / RAW10 / RAW12 / RAW14).
  * 2. Exact viewfinder-to-sensor geometric transformation with orientation, mirror, and crop region correction.
  * 3. 2x2 Bayer phase-aligned 64x64 sensel sampling.
  * 4. Per-sensel hardware Black Level subtraction synchronized with Parameters pipeline.
@@ -118,6 +119,24 @@ public class SpotWhiteBalanceHelper {
                 }
             });
         });
+    }
+
+    private static int rawSample(ByteBuffer buffer, int row, int x, int pixelStride, int packedBits) {
+        if (packedBits == 0) return buffer.getShort(row + x * pixelStride) & 0xffff;
+
+        // Each group starts with one high byte per sensel, then its LSB-first tails.
+        int pixels = packedBits == 12 ? 2 : 4;
+        int group = row + (x / pixels) * (pixels * packedBits / 8);
+        int lane = x % pixels;
+        int lowBits = packedBits - 8;
+        int tails = buffer.get(group + pixels) & 0xff;
+        if (packedBits == 14) {
+            // Four six-bit tails span exactly three bytes, even at the end of a row.
+            tails |= (buffer.get(group + 5) & 0xff) << 8;
+            tails |= (buffer.get(group + 6) & 0xff) << 16;
+        }
+        return ((buffer.get(group + lane) & 0xff) << lowBits)
+                | ((tails >>> (lane * lowBits)) & ((1 << lowBits) - 1));
     }
 
     private static void processRawBayerImage(Image image,
@@ -239,12 +258,6 @@ public class SpotWhiteBalanceHelper {
                 blackLevel[3] = 64.0f;
             }
         }
-        if (blackLevelOverride >= 0) {
-            blackLevel[0] = (float) blackLevelOverride;
-            blackLevel[1] = (float) blackLevelOverride;
-            blackLevel[2] = (float) blackLevelOverride;
-            blackLevel[3] = (float) blackLevelOverride;
-        }
 
         // Resolve White Level (1:1 with Parameters.FillDynamicParameters)
         Integer hwWhiteLevel = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
@@ -255,6 +268,8 @@ public class SpotWhiteBalanceHelper {
                 whiteLevel = ((Number) dynWhite).intValue();
             }
         }
+        whiteLevel = RawFormat.adjustLevels(image.getFormat(), whiteLevel, blackLevel);
+        if (blackLevelOverride >= 0) Arrays.fill(blackLevel, blackLevelOverride);
         if (whiteLevelOverride >= 0) {
             whiteLevel = whiteLevelOverride;
         }
@@ -267,9 +282,7 @@ public class SpotWhiteBalanceHelper {
                 + " | Applied BL=" + Arrays.toString(blackLevel)
                 + " | WhiteLevel=" + whiteLevel + " (Override=" + whiteLevelOverride + ", Dyn=" + useDynamicWhiteLevel + ")");
 
-        int format = image.getFormat();
-        boolean isRaw10 = (format == 0x25); // ImageFormat.RAW10
-        boolean isRaw12 = (format == 0x26); // ImageFormat.RAW12
+        int packedBits = RawFormat.packedBits(image.getFormat());
 
         // ISO 12232 / EMVA 1288 physical 3-sigma read noise floor from active sensor noise profile
         double snrFloor = 1.0;
@@ -296,43 +309,11 @@ public class SpotWhiteBalanceHelper {
         for (int y = startY; y < endY; y += stepY) {
             for (int x = startX; x < endX; x += stepX) {
                 // Fetch 4 raw sensels of the 2x2 Bayer quad: (0,0), (1,0), (0,1), (1,1)
-                int raw00, raw10, raw01, raw11;
-
-                if (!isRaw10 && !isRaw12) {
-                    // Standard 16-bit RAW_SENSOR
-                    raw00 = buffer.getShort(y * rowStride + x * pixelStride) & 0xFFFF;
-                    raw10 = buffer.getShort(y * rowStride + (x + 1) * pixelStride) & 0xFFFF;
-                    raw01 = buffer.getShort((y + 1) * rowStride + x * pixelStride) & 0xFFFF;
-                    raw11 = buffer.getShort((y + 1) * rowStride + (x + 1) * pixelStride) & 0xFFFF;
-                } else if (isRaw10) {
-                    // MIPI Packed RAW10
-                    int off0 = y * rowStride + (x / 4) * 5;
-                    int sub0 = x % 4;
-                    raw00 = ((buffer.get(off0 + sub0) & 0xFF) << 2) | ((buffer.get(off0 + 4) >> (sub0 * 2)) & 0x03);
-                    int off1 = y * rowStride + ((x + 1) / 4) * 5;
-                    int sub1 = (x + 1) % 4;
-                    raw10 = ((buffer.get(off1 + sub1) & 0xFF) << 2) | ((buffer.get(off1 + 4) >> (sub1 * 2)) & 0x03);
-                    int off2 = (y + 1) * rowStride + (x / 4) * 5;
-                    int sub2 = x % 4;
-                    raw01 = ((buffer.get(off2 + sub2) & 0xFF) << 2) | ((buffer.get(off2 + 4) >> (sub2 * 2)) & 0x03);
-                    int off3 = (y + 1) * rowStride + ((x + 1) / 4) * 5;
-                    int sub3 = (x + 1) % 4;
-                    raw11 = ((buffer.get(off3 + sub3) & 0xFF) << 2) | ((buffer.get(off3 + 4) >> (sub3 * 2)) & 0x03);
-                } else {
-                    // MIPI Packed RAW12
-                    int off0 = y * rowStride + (x / 2) * 3;
-                    int sub0 = x % 2;
-                    raw00 = ((buffer.get(off0 + sub0) & 0xFF) << 4) | (sub0 == 0 ? (buffer.get(off0 + 2) & 0x0F) : ((buffer.get(off0 + 2) >> 4) & 0x0F));
-                    int off1 = y * rowStride + ((x + 1) / 2) * 3;
-                    int sub1 = (x + 1) % 2;
-                    raw10 = ((buffer.get(off1 + sub1) & 0xFF) << 4) | (sub1 == 0 ? (buffer.get(off1 + 2) & 0x0F) : ((buffer.get(off1 + 2) >> 4) & 0x0F));
-                    int off2 = (y + 1) * rowStride + (x / 2) * 3;
-                    int sub2 = x % 2;
-                    raw01 = ((buffer.get(off2 + sub2) & 0xFF) << 4) | (sub2 == 0 ? (buffer.get(off2 + 2) & 0x0F) : ((buffer.get(off2 + 2) >> 4) & 0x0F));
-                    int off3 = (y + 1) * rowStride + ((x + 1) / 2) * 3;
-                    int sub3 = (x + 1) % 2;
-                    raw11 = ((buffer.get(off3 + sub3) & 0xFF) << 4) | (sub3 == 0 ? (buffer.get(off3 + 2) & 0x0F) : ((buffer.get(off3 + 2) >> 4) & 0x0F));
-                }
+                int row = y * rowStride;
+                int raw00 = rawSample(buffer, row, x, pixelStride, packedBits);
+                int raw10 = rawSample(buffer, row, x + 1, pixelStride, packedBits);
+                int raw01 = rawSample(buffer, row + rowStride, x, pixelStride, packedBits);
+                int raw11 = rawSample(buffer, row + rowStride, x + 1, pixelStride, packedBits);
 
                 // Black level per sensel: indices 0=(0,0), 1=(1,0), 2=(0,1), 3=(1,1)
                 double lin00 = (double) raw00 - blackLevel[0];
