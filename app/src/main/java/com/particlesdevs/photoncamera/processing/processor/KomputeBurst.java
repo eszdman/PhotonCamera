@@ -72,7 +72,7 @@ final class KomputeBurst {
             long prepareNs = android.os.SystemClock.elapsedRealtimeNanos() - prepareStart;
             String nativeStages = mergeWithTunables(params.rawSize.x, params.rawSize.y, params.cfaPattern, params.whiteLevel, params.blackLevel,
                     s/3, o/3, params.binned,
-                    (float)PhotonCamera.getSettings().mergeStrength, tuning,
+                    tuning,
                     PhotonCamera.getAppContext().getCacheDir().getAbsolutePath(), PhotonCamera.getAppContext().getAssets(), replayDiagnostics);
             params.mergeStages = String.format(java.util.Locale.US, " javaSetup=%.1f", prepareNs / 1e6) + nativeStages;
             Log.d("CaptureTiming", "Vulkan merge wall ms (" + frames.size() + " frames)" + params.mergeStages);
@@ -86,7 +86,7 @@ final class KomputeBurst {
     }
 
     private native String mergeWithTunables(int w, int h, int cfa, int white, float[] black, double s, double o,
-            boolean binned, float strength, double[] tunables, String cache, AssetManager assets, Object replayDiagnostics);
+            boolean binned, double[] tunables, String cache, AssetManager assets, Object replayDiagnostics);
     private static native void add(long burst, ByteBuffer raw, int bits, boolean fp16, float exposure,
             int iso, long exposureNs, int x, int y, boolean binned, float[] homography);
 
@@ -111,6 +111,8 @@ final class KomputeBurst {
     private double[] calibration(boolean commit, double s, double o, float confidence) {
         DynamicNoiseStore store = DynamicNoiseStore.dynamicNoiseStore;
         ImageFrame reference = frames.get(0);
+        // A dropped result may have borrowed the last AE pair. Never train on it.
+        if (reference.frameGyro == null || !reference.frameGyro.hasSensorExposure()) return null;
         DynamicNoiseStore.NoiseEstimate n = commit
                 ? store.commitAndGet(params.noiseProfile(), reference.pair.iso,
                         s, o, reference.pair.exposure / 1e9, confidence)

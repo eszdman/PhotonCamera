@@ -145,7 +145,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_processing_processor_KomputeBurst_mergeWithTunables(
     JNIEnv* env, jobject self, jint w, jint h, jint cfa, jint white, jfloatArray black, jdouble s, jdouble o,
-    jboolean binned, jfloat strength, jdoubleArray tunables, jstring cache, jobject assets, jobject replay) {
+    jboolean binned, jdoubleArray tunables, jstring cache, jobject assets, jobject replay) {
     try {
         photon::CaptureTimings timing, gpu, alignmentWorker;
         Capture shot;
@@ -164,7 +164,6 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
             throw std::invalid_argument("Burst exceeds Java buffer size");
         opt.binned = binned;
         opt.sensorNoise = {s, o};
-        opt.mergeStrength = strength;
         std::array<double, Esd4dSchema::packedSize> values;
         if (!tunables || env->GetArrayLength(tunables) != static_cast<jsize>(values.size()))
             throw std::invalid_argument("Wrong ESD4D tunables array size");

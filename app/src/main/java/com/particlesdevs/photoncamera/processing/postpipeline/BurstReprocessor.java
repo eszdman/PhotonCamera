@@ -1,6 +1,8 @@
 package com.particlesdevs.photoncamera.processing.postpipeline;
 
 import android.app.ActivityManager;
+import android.os.Build;
+import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
 import androidx.annotation.Keep;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.api.ExifLensValues;
@@ -9,7 +11,6 @@ import com.particlesdevs.photoncamera.processing.ImagePath;
 import com.particlesdevs.photoncamera.processing.ProcessingDescription;
 import com.particlesdevs.photoncamera.processing.ProcessingXmp;
 import com.particlesdevs.photoncamera.processing.encoder.NativeFrame;
-import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter;
 import com.particlesdevs.photoncamera.util.CrawMetadata;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -26,9 +27,6 @@ public final class BurstReprocessor {
     private final boolean craw;
     private final String dateFromName;
     private final byte[] mergedPath; // Borrowed by the synchronous native merge only.
-    private final double[] tuning = TunableSettingsAdapter.mergePacket(
-            PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll());
-    private final float strength;
     private final ProcessingDescription descriptionSettings;
     private int frameCount;
     private long archiveReadNs;
@@ -75,7 +73,6 @@ public final class BurstReprocessor {
         this.dateFromName = ImagePath.archiveCaptureDateTime(displayName);
         this.mergedPath = mergedDng == null ? null : path(mergedDng);
         this.descriptionSettings = descriptionSettings;
-        this.strength = descriptionSettings.mergeStrength;
     }
 
     /** Synchronous: call on a worker thread. The caller owns and must close the returned frame. */
@@ -175,6 +172,7 @@ public final class BurstReprocessor {
     private static JSONObject json(byte[] data) throws JSONException {
         return new JSONObject(new String(data, StandardCharsets.UTF_8));
     }
+    private DynamicNoiseStore.ProfileKey noiseKey;
     private JSONObject sensor;
     private int cfa, rotation;
     private boolean isVideo, rawLens, binned;
@@ -211,6 +209,7 @@ public final class BurstReprocessor {
             sensor = s;
             JSONObject geometry = root.optJSONObject("capture_geometry");
             binned = geometry != null && geometry.optInt("binning", 1) == 2;
+            noiseKey = CrawNoise.localProfile(camera, geometry, Build.MANUFACTURER, Build.MODEL);
             cfa = Arrays.asList("RGGB", "GRBG", "GBRG", "BGGR").indexOf(s.getString("cfa"));
             rotation = video.getInt("rotation");
             CrawHotPixels.read(handle, s, true);
@@ -223,8 +222,10 @@ public final class BurstReprocessor {
     }
 
     // Called only after native has restored still merge order or selected the video anchor.
-    private float[] archivedNoise(int referenceIso) {
-        return CrawNoise.table(sensor, referenceIso, cfa);
+    private float[] currentNoise(int referenceIso) {
+        if (noiseKey == null || referenceIso <= 0) return null;
+        DynamicNoiseStore.NoiseEstimate n = DynamicNoiseStore.dynamicNoiseStore.getEstimate(noiseKey, referenceIso);
+        return n == null ? null : new float[]{(float) n.s, (float) n.o};
     }
 
     private void calibrateStill(long handle, JSONObject frame) throws IOException, JSONException {

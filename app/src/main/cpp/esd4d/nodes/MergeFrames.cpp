@@ -32,6 +32,11 @@ struct MergeFramesSettings {
             "blending four warped samples")
     bool halideInterpolateMotion = false;
 
+    TUNABLE("Merge", "Noise Merging",
+            "Adjust the merge noise model in stops. Each additional stop doubles the assumed noise variance",
+            -4, 8, 0.1)
+    float mergeStrength = 0.0f;
+
     TUNABLE("Merge", "CFA residual fusion",
             "Experimental Halide merge without gyro: 0 keeps the selected sampler; 0.5 tests regularized "
             "CFA residual reconstruction at 1x. Uses one interpolated motion vector and retains robust "
@@ -252,7 +257,7 @@ void MergeFrames::run(BurstState& state) {
                      options.timings, options.mergeGpuTimings);
     state.mark(useRapid ? "submitAndWaitRapidCache" : "referenceUpload");
     alignment.releaseReferenceForMerge();
-    const float strength = std::exp2(options.mergeStrength);
+    const float strength = std::exp2(settings.mergeStrength);
     const float noiseS = float(std::max(noise.s * strength, 1e-10));
     const float noiseO = float(std::max(noise.o * strength, 1e-10));
     state.mark("releaseReference");

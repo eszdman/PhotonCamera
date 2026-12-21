@@ -4,7 +4,11 @@
 #include <cmath>
 #include <vector>
 
-// Shared Camera2 channel-to-CFA mapping and DNG OpcodeList2 geometry.
+// Position (2*row + column) of each Camera2 channel [R, G-even, G-odd, B]
+// in an RGGB, GRBG, GBRG or BGGR Bayer cell, shared by DNG export and replay.
+inline constexpr unsigned dngGainPhase[4][4] = {
+    {0, 1, 2, 3}, {1, 0, 3, 2}, {2, 0, 3, 1}, {3, 1, 2, 0}
+};
 inline void buildDngGainMaps(tinydng_gainmap* gainMaps, std::vector<float>* gains,
         int cfa, const float* gainMap, int xmin, int ymin, int xmax, int ymax, int width, int height) {
     // Camera2 lens shading map: row-major grid of [R, G, G, B] gain factors.
@@ -33,23 +37,9 @@ inline void buildDngGainMaps(tinydng_gainmap* gainMaps, std::vector<float>* gain
         g.pixels = plane.data();
         g.pixel_count = plane.size();
     }
-    // Camera2 channel order is fixed (R, G, G, B); each channel's position
-    // in the Bayer cell depends on the CFA pattern.
-    static const int phaseRow[4][4] = {
-            {0, 0, 1, 1}, // RGGB: R(0,0) G(0,1) G(1,0) B(1,1)
-            {0, 0, 1, 1}, // GRBG: R(0,1) G(0,0) G(1,1) B(1,0)
-            {1, 0, 1, 0}, // GBRG: R(1,0) G(0,0) G(1,1) B(0,1)
-            {1, 0, 1, 0}, // BGGR: R(1,1) G(0,1) G(1,0) B(0,0)
-    };
-    static const int phaseCol[4][4] = {
-            {0, 1, 0, 1}, // RGGB
-            {1, 0, 1, 0}, // GRBG
-            {0, 0, 1, 1}, // GBRG
-            {1, 1, 0, 0}, // BGGR
-    };
-    const int pattern = (cfa >= 0 && cfa <= 3) ? cfa : 0;
+    const auto& phase = dngGainPhase[(cfa >= 0 && cfa <= 3) ? cfa : 0];
     for (int c = 0; c < 4; c++) {
-        gainMaps[c].top = static_cast<unsigned int>(ymin + phaseRow[pattern][c]);
-        gainMaps[c].left = static_cast<unsigned int>(xmin + phaseCol[pattern][c]);
+        gainMaps[c].top = ymin + phase[c] / 2;
+        gainMaps[c].left = xmin + phase[c] % 2;
     }
 }

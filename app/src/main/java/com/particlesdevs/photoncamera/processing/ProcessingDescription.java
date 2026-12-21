@@ -3,6 +3,7 @@ package com.particlesdevs.photoncamera.processing;
 import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.TunableSettingsManager;
 
 import java.util.Locale;
 
@@ -19,7 +20,8 @@ public final class ProcessingDescription {
         saturation = (float) PreferenceKeys.getSaturationValue();
         contrast = (float) PreferenceKeys.getContrastValue();
         noiseStrength = PreferenceKeys.getFloat(PreferenceKeys.Key.KEY_NOISESTR_SEEKBAR);
-        mergeStrength = (float) settings.mergeStrength;
+        mergeStrength = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences()
+                .getFloat(TunableSettingsManager.MERGE_STRENGTH_KEY, 0f);
         this.shadows = shadows;
         exposureCompensation = settings.exposureCompensation;
         compressor = settings.compressor;

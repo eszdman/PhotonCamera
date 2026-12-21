@@ -205,6 +205,32 @@ bool getPhaseMaps(const tinydng_raw_info& raw, unsigned left, unsigned top, unsi
     }
     return true;
 }
+
+// Reverse buildDngGainMaps only for complete, uncropped Camera2 grids. The
+// saved NoiseProfile describes unshaded Bayer samples: live post applies only
+// chromatic shading before denoise and the common gain during tone mapping.
+bool restoreShadingGrid(const PhaseMaps& maps, BayerSettings& bayer, MergedDngProfile* profile) {
+    if (!maps[0]) return false;
+    const auto w=maps[0]->map_points_h, h=maps[0]->map_points_v;
+    if (w>4096 || h>4096 || uint64_t(w)*h>65536) return false;
+    for (const auto* m:maps) {
+        if (!m || m->map_points_h!=w || m->map_points_v!=h || m->map_origin_h!=0 || m->map_origin_v!=0 ||
+            m->map_spacing_h!=1./std::max(w-1,1u) || m->map_spacing_v!=1./std::max(h-1,1u)) return false;
+    }
+    const auto& phase=dngGainPhase[bayer.cfaPattern];
+    std::vector<float> grid(size_t(w)*h*4);
+    for (size_t i=0;i<grid.size();++i) {
+        float v=maps[phase[i%4]]->pixels[i/4];
+        if (v>65504.f || f32ToF16(v)==0) return false;
+        grid[i]=v;
+    }
+    bayer.mapSize={int(w),int(h)};
+    bayer.gainMap.resize(grid.size()/2);
+    for (size_t i=0;i<grid.size();i+=2)
+        bayer.gainMap[i/2]=f32ToF16(grid[i]) | uint32_t(f32ToF16(grid[i+1]))<<16;
+    if (profile) profile->gain=std::move(grid);
+    return true;
+}
 } // namespace
 DngInput loadDng(const std::string& path,PostPipelineSettings& p,float noiseMultiplier,bool readBurstExposure,MergedDngProfile* profile) {
     Document d; tinydng_error error{}; tinydng_config config{};
@@ -334,6 +360,14 @@ DngInput loadDng(const std::string& path,PostPipelineSettings& p,float noiseMult
     require(d.pixels.data && (d.pixels.bits_per_sample==8 || d.pixels.bits_per_sample==16) && d.pixels.width==image->width && d.pixels.height==image->height && d.pixels.size>=uint64_t(image->width)*image->height*(d.pixels.bits_per_sample/8),"Invalid decoded DNG raster");
     PhaseMaps phaseMaps{};
     const bool phaseOnly=getPhaseMaps(r,left,top,right,bottom,phaseMaps);
+    const char* software=image->exif.software;
+    if (!software && exif) software=exif->software;
+    // ZIP frames can carry different maps, so keep applying those per frame.
+    if (!readBurstExposure && phaseOnly && r.gainmap_count==4 && software &&
+        std::strncmp(software,"PhotonCamera",12)==0 && left==0 && top==0 &&
+        right==image->width && bottom==image->height && restoreShadingGrid(phaseMaps,p.bayer,profile)) {
+        phaseMaps.fill(nullptr); // Post now owns the correction; don't apply it twice.
+    }
     std::array<std::vector<GainAxis>,4> gainColumns;
     if(phaseOnly) for(unsigned phase=0;phase<phaseMaps.size();++phase) if(const auto* m=phaseMaps[phase]) {
         auto& columns=gainColumns[phase];

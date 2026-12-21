@@ -228,6 +228,7 @@ public class BackupRestoreUtil {
                 new com.google.gson.reflect.TypeToken<Map<String, Object>>(){}.getType());
             TunableSettingsManager.importTunableSettings(context, tunableSettingsMap);
         }
+        TunableSettingsManager.migrateTunables(context);
         if (root.has("cameras_preferences")) {
             String camerasFileName = context.getString(R.string._cameras);
             SharedPreferences camerasPrefs = context.getSharedPreferences(packageName + camerasFileName, Context.MODE_PRIVATE);

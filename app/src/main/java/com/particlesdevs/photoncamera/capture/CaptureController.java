@@ -4101,12 +4101,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         if (!mZslOnDemandBurst) {
             return;
         }
-        Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
-        Long exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
-        Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
-        if (timestamp != null && exposureNs != null && iso != null) {
-            mExposures.put(timestamp, (exposureNs / 1_000_000_000.0) * iso);
-        }
+        PhotonCamera.getGyro().recordCaptureResult(result, mCameraCharacteristics);
         mZslLastBurstResult = result;
         mZslLastBurstRequest = request;
         mZslOnDemandResultCount++;
@@ -4159,21 +4154,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         synchronized (mZslBufferLock) {
             frames = new ArrayList<>(mZslRingBuffer);
             mZslRingBuffer.clear();
-        }
-        // Every processed frame needs an exposure entry (HdrxProcessor looks it
-        // up by timestamp): fall back to the last AE value for dropped results.
-        double fallback = 1.0;
-        if (mZslLastBurstResult != null) {
-            Long exposureNs = mZslLastBurstResult.get(CaptureResult.SENSOR_EXPOSURE_TIME);
-            Integer iso = mZslLastBurstResult.get(CaptureResult.SENSOR_SENSITIVITY);
-            if (exposureNs != null && iso != null) {
-                fallback = (exposureNs / 1_000_000_000.0) * iso;
-            }
-        }
-        for (Image img : frames) {
-            if (!mExposures.containsKey(img.getTimestamp())) {
-                mExposures.put(img.getTimestamp(), fallback);
-            }
         }
         Log.d(TAG, "on-demand ZSL burst finished: " + frames.size() + "/"
                 + mZslOnDemandTarget + " frames, " + mZslOnDemandResultCount + " results");
@@ -4263,21 +4243,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             rawImages = rawImages.subList(skip, rawImages.size());
         }
         int take = rawImages.size();
-        // Exposure metadata: continuous ZSL frames share the preview exposure;
-        // on-demand frames carry their own AE exposure per timestamp.
-        double previewExpTime = 1.0;
-        double previewISO = 100.0;
-        long exposureTimeNs = 0;
-        if (captureResult != null) {
-            Long expTimeNs = captureResult.get(CaptureResult.SENSOR_EXPOSURE_TIME);
-            Integer isoVal = captureResult.get(CaptureResult.SENSOR_SENSITIVITY);
-            if (expTimeNs != null) {
-                exposureTimeNs = expTimeNs;
-                previewExpTime = expTimeNs / 1_000_000_000.0;
-            }
-            if (isoVal != null) previewISO = isoVal.doubleValue();
-        }
-        final double exposureVal = previewExpTime * previewISO;
         boolean doZoomCrop = zoomController.isZoomed();
         boolean doBinning2 = PhotonCamera.getSettings().binning;
         ZoomController.CropRegion cropRegion = null;
@@ -4324,11 +4289,27 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         }
         if (interrupted) Thread.currentThread().interrupt();
         List<ImageFrame> selected = new ArrayList<>();
-        for (ImageFrame frame : slots) {
-            if (frame == null) continue;
-            if (exposuresFromPreview) mExposures.put(frame.timestamp, exposureVal);
-            selected.add(frame);
-        }
+        for (ImageFrame frame : slots) if (frame != null) selected.add(frame);
+        long[] frameTimestamps = new long[selected.size()];
+        for (int i = 0; i < selected.size(); i++) frameTimestamps[i] = selected.get(i).timestamp;
+        PhotonCamera.getGyro().buildZslBurstShakiness(frameTimestamps, BurstShakiness);
+        PhotonCamera.getGyro().CompleteSequence();
+
+        // ZSL frames have already been exposed. A fresh still request would give
+        // the same brightness at a potentially very different ISO and shutter.
+        Long exposureNs = captureResult == null ? null : captureResult.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        Integer iso = captureResult == null ? null : captureResult.get(CaptureResult.SENSOR_SENSITIVITY);
+        ZslExposure measured = new ZslExposure(BurstShakiness, exposureNs, iso);
+        selected.removeIf(frame -> {
+            frame.pair = measured.forTimestamp(frame.timestamp);
+            if (frame.pair == null) {
+                Log.w(TAG, "Dropping ZSL frame without exposure metadata: " + frame.timestamp);
+                frame.close();
+                return true;
+            }
+            mExposures.put(frame.timestamp, frame.pair.Exposure());
+            return false;
+        });
         int actualCount = selected.size();
         if (PhotonCamera.DEBUG) {
             int packedCount = 0;
@@ -4353,27 +4334,14 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         cameraEventsListener.onFrameCountSet(actualCount);
         cameraEventsListener.onCaptureStillPictureStarted("ZSLCaptureStarted!");
         cameraEventsListener.onBurstPrepared(null);
-        final double frametime = ExposureIndex.time2sec(IsoExpoSelector.GenerateExpoPair(-1, this).exposure);
         for (int i = 0; i < actualCount; i++) {
+            double frametime = ExposureIndex.time2sec(selected.get(i).pair.exposure);
             cameraEventsListener.onFrameCaptureStarted(null);
             cameraEventsListener.onFrameCaptureCompleted(
                     new TimerFrameCountViewModel.FrameCntTime(i, actualCount, frametime));
         }
         cameraEventsListener.onCaptureSequenceCompleted(null);
 
-        long[] frameTimestamps = new long[actualCount];
-        for (int i = 0; i < actualCount; i++) {
-            frameTimestamps[i] = selected.get(i).timestamp;
-        }
-        PhotonCamera.getGyro().buildZslBurstShakiness(frameTimestamps, BurstShakiness);
-
-        // Populate fullpairs the same way setExpo() does for a normal burst
-        IsoExpoSelector.fullpairs.clear();
-        for (int i = 0; i < actualCount; i++) {
-            IsoExpoSelector.fullpairs.add(IsoExpoSelector.GenerateExpoPair(i, this));
-        }
-
-        PhotonCamera.getGyro().CompleteSequence();
         mBackgroundHandler.post(this::unlockFocus);
         if (actualCount == 0) {
             Log.w(TAG, "ZSL ring buffer was empty, no frames to process");

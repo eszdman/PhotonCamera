@@ -26,6 +26,28 @@ int main(int argc,char**argv) try {
               "merged DNG CFA and white balance");
         check(replay.display.mirror==p.display.mirror && replay.display.rotationDegrees==p.display.rotationDegrees,
               "merged DNG orientation");
+        if (o<=4) {
+            auto capture=p;
+            capture.bayer.cfaPattern=o-1;
+            capture.bayer.mapSize={3,2};
+            profile.gain.resize(3*2*4);
+            for (size_t i=0;i<profile.gain.size();++i) profile.gain[i]=1.f+(i+1)/8.f;
+            writeMergedDng(output,d,capture,profile,0.000025,0.00000008);
+            PostPipelineSettings shaded;
+            auto decoded=loadDng(output,shaded,2);
+            check(decoded.pixels==d.pixels,"lens shading must not amplify Bayer samples before denoise");
+            check(shaded.bayer.mapSize.x==3 && shaded.bayer.mapSize.y==2 && shaded.bayer.gainMap.size()==12,
+                  "restore lens shading grid dimensions");
+            for (size_t i=0;i<profile.gain.size();++i)
+                check(uint16_t(shaded.bayer.gainMap[i/2] >> (16*(i%2)))==f32ToF16(profile.gain[i]),
+                      "restore Camera2 channel order for each CFA");
+            check(std::abs(shaded.linear.noiseS-5e-5f)<1e-10f && std::abs(shaded.linear.noiseO-1.6e-7f)<1e-12f,
+                  "apply current noise strength once to the merged profile");
+            PostPipelineSettings burst;
+            auto baked=loadDng(output,burst,1,true);
+            check(baked.pixels!=d.pixels && burst.bayer.mapSize.x==1 && burst.bayer.mapSize.y==1,
+                  "ZIP burst frames still apply their individual shading before merging");
+        }
         check(d.size.x==16&&d.size.y==16,"crop dimensions");check(p.bayer.cfaPattern==3,"odd crop CFA phase");
         check(d.pixels[0]==f32ToF16((512.f-3.5f)/(1023.f-3.5f)),"fractional black (first sample)");
         check(d.pixels[1]==f32ToF16((512.f-2.5f)/(1023.f-2.5f)),"fractional black (second sample)");

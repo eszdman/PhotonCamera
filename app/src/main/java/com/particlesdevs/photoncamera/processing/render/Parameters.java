@@ -23,6 +23,7 @@ import android.util.SizeF;
 import androidx.annotation.NonNull;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.control.GyroBurst;
 import com.particlesdevs.photoncamera.processing.ImageFrame;
 import com.particlesdevs.photoncamera.processing.ProcessingDescription;
 import com.particlesdevs.photoncamera.settings.DynamicNoiseStore.ProfileKey;
@@ -128,6 +129,7 @@ public class Parameters {
 
     public boolean mirror = false;
     public String cameraID = PhotonCamera.getSettings().mCameraID;
+    public int mergedFrameCount;
     public int physicalID = 0;
     public int logicalID = 0;
     /** Elapsed time in the merge and render stages, accumulated per shot. */
@@ -334,25 +336,27 @@ public class Parameters {
     }
 
     public void FillDynamicParameters(CaptureResult result, CaptureRequest request, int ISO) {
+        FillDynamicParameters(result, request, ISO, null);
+    }
+
+    public void FillDynamicParameters(CaptureResult result, CaptureRequest request, int fallbackIso,
+                                      GyroBurst reference) {
         sensorSpecifics = PhotonCamera.getSpecificSensor().selectedSensorSpecifics;
-        Integer sensivity = result.get(CaptureResult.SENSOR_SENSITIVITY);
-        if (sensivity == null) {
-            sensivity = request.get(CaptureRequest.SENSOR_SENSITIVITY);
-            if (sensivity == null) {
-                sensivity = ISO;
-            }
+        // The last AE result may have a different gain than the selected merge anchor.
+        if (reference != null && reference.hasSensorExposure()) {
+            iso = reference.sensorIso;
+            exposureTime = ExposureIndex.time2sec(reference.exposureTimeNs);
+            noiseModeler = new NoiseModeler(reference.sensorNoise, analogIso, iso, cfaPattern, sensorSpecifics, binned);
+        } else {
+            Integer sensitivity = result.get(CaptureResult.SENSOR_SENSITIVITY);
+            if (sensitivity == null && request != null) sensitivity = request.get(CaptureRequest.SENSOR_SENSITIVITY);
+            iso = sensitivity == null ? fallbackIso : sensitivity;
+            Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            if (exposure == null && request != null) exposure = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+            exposureTime = ExposureIndex.time2sec(exposure == null ? 1_000_000_000L / 30 : exposure);
+            noiseModeler = new NoiseModeler(result.get(CaptureResult.SENSOR_NOISE_PROFILE), analogIso,
+                    iso, cfaPattern, sensorSpecifics, binned);
         }
-        iso = sensivity;
-        noiseModeler = new NoiseModeler(result.get(CaptureResult.SENSOR_NOISE_PROFILE), analogIso,
-                sensivity, cfaPattern, sensorSpecifics, binned);
-        Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
-        if (exposure == null) {
-            exposure = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
-            if (exposure == null) {
-                exposure = 1000000000L / 30; // Default to 1/30s if not available
-            }
-        }
-        exposureTime = ExposureIndex.time2sec(exposure);
 
         int[] blarr = new int[4];
         BlackLevelPattern level = CaptureController.mCameraCharacteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
@@ -762,7 +766,7 @@ public class Parameters {
     }
 
     private String describe(String timings) {
-        return describe(FrameNumberSelector.frameCount, timings);
+        return describe(mergedFrameCount > 0 ? mergedFrameCount : FrameNumberSelector.frameCount, timings);
     }
 
     private String describe(int frameCount, String timings) {

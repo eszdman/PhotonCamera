@@ -94,7 +94,7 @@ public class DynamicNoiseStoreIsoBinTest {
         }
     }
 
-    @Test public void compactUnboundedV9BeforeBackupAndOnFirstRead() throws Exception {
+    @Test public void compactOversizedHistoryBeforeBackupAndOnFirstRead() throws Exception {
         File root = temporary.newFolder();
         DynamicNoiseStore store = new DynamicNoiseStore(root);
         var key = profile(2, false);
@@ -110,7 +110,7 @@ public class DynamicNoiseStoreIsoBinTest {
             samples.add(item);
         }
         var dto = new com.google.gson.JsonObject();
-        dto.addProperty("version", 9);
+        dto.addProperty("version", 10);
         dto.addProperty("physicalID", 2);
         dto.addProperty("binned", false);
         dto.addProperty("rawWidth", 4096);

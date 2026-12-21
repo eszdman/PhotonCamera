@@ -223,6 +223,8 @@ public class Gyro {
         final long timestamp, exposure, skew;
         final boolean sharedTimebase;
         CaptureResult result;
+        int sensorIso;
+        android.util.Pair<Double, Double>[] sensorNoise;
         long sensorOffset;
         boolean oisValid;
         float oisX, oisY;
@@ -262,6 +264,10 @@ public class Gyro {
         boolean realtime = source != null
                 && source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
         FrameTiming timing = new FrameTiming(timestamp, exposure, skew == null ? 0 : skew, realtime);
+        // Keep the measured exposure even when CRAW (and full result retention) is off.
+        Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+        timing.sensorIso = iso == null ? 0 : iso;
+        timing.sensorNoise = result.get(CaptureResult.SENSOR_NOISE_PROFILE);
         if (burstImu != null) {
             timing.result = result;
             // ZSL has no still onCaptureStarted callback. Estimate from the end of readout.
@@ -325,6 +331,8 @@ public class Gyro {
         for (FrameTiming timing : burstFrames.values()) {
             GyroBurst record = history.snapshot(timing.timestamp, timing.exposure,
                     timing.skew, timing.sharedTimebase);
+            record.sensorIso = timing.sensorIso;
+            record.sensorNoise = timing.sensorNoise;
             record.captureResult = timing.result;
             record.imu = imu;
             record.oisValid = timing.oisValid;

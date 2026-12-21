@@ -152,7 +152,6 @@ public class HdrxProcessor extends ProcessorBase {
         }
         Log.d(TAG, "Wrapper.init");
         ArrayList<ImageFrame> images = new ArrayList<>();
-        int ISO = 0;
         int normalFrames = 0;
         if(BurstShakiness.size() < mImageFramesToProcess.size()){
             Log.d(TAG,"Warning: Gyro data size:"+BurstShakiness.size()+" is less than image size:"+mImageFramesToProcess.size());
@@ -167,10 +166,13 @@ public class HdrxProcessor extends ProcessorBase {
                 frame.frameGyro.frameTimestamp = frame.timestamp;
                 Log.w(TAG, "No gyro record for image timestamp " + frame.timestamp);
             }
-            //frame.image = mImageFramesToProcess.get(i);
-            //Log.d(TAG,"Timestamp:"+frame.image.getTimestamp());
-            //frame.pair = IsoExpoSelector.pairs.get(i % IsoExpoSelector.patternSize);
-            frame.pair = IsoExpoSelector.fullpairs.get(i);
+            // ZSL binds the measured pair to the image before sorting. For a normal
+            // burst prefer the HAL result over the requested ISO and shutter too.
+            if (frame.pair == null) {
+                frame.pair = frame.frameGyro.hasSensorExposure()
+                        ? IsoExpoSelector.ExpoPair.captured(frame.frameGyro.exposureTimeNs, frame.frameGyro.sensorIso)
+                        : IsoExpoSelector.fullpairs.get(i);
+            }
             frame.number = i;
             frame.pair.layerMpy = (float) (exposures.get(mImageFramesToProcess.get(i).getTimestamp()) / minExpo);
             if (frame.pair.layerMpy > 1.0) {
@@ -186,9 +188,7 @@ public class HdrxProcessor extends ProcessorBase {
             if (PhotonCamera.DEBUG)
                 Log.d(TAG, "Mpy:" + frame.pair.layerMpy);
             images.add(frame);
-            ISO += frame.pair.iso;
         }
-        ISO /= mImageFramesToProcess.size();
         long inputBytes = 0;
         int inputBits = images.isEmpty() ? 16 : images.get(0).packedBits;
         for (ImageFrame frame : images) {
@@ -199,10 +199,6 @@ public class HdrxProcessor extends ProcessorBase {
                 + " actual=" + (inputBytes / 1048576) + "MB");
         Allocator.logProc(TAG, "burst-start");
 
-        processingParameters.FillDynamicParameters(captureResult, captureRequest,ISO);
-        processingParameters.cameraRotation = cameraRotation;
-
-        ParseExif.syncWithParameters(exifData, processingParameters);
         // Missing gyro coverage must not rank a frame as perfectly still.
         float measuredShake = 0;
         int measuredFrames = 0;
@@ -303,9 +299,12 @@ public class HdrxProcessor extends ProcessorBase {
             images.set(0, images.get(selected));
             images.set(selected, frame);
         }
-        selected = 0;
-
-
+        ImageFrame anchor = images.get(0);
+        processingParameters.FillDynamicParameters(captureResult, captureRequest, anchor.pair.iso, anchor.frameGyro);
+        processingParameters.cameraRotation = cameraRotation;
+        ParseExif.syncWithParameters(exifData, processingParameters);
+        Log.d(TAG, "ESD4D anchor timestamp=" + anchor.timestamp + " ISO=" + anchor.pair.iso
+                + " exposureNs=" + anchor.pair.exposure + " measured=" + anchor.frameGyro.hasSensorExposure());
 
         // Export the exact merge inputs before ESD4D replaces their buffers
         // with fp16, including when the shot uses RAW-only save mode.
@@ -384,6 +383,10 @@ public class HdrxProcessor extends ProcessorBase {
             useHeic = false;
         }
         try (PostPipeline pipeline = new PostPipeline()) {
+            // DNG and post must share the final adaptive model and retained frame count.
+            processingParameters.mergedFrameCount = images.size();
+            processingParameters.noiseModeler.computeStackingNoiseModel(images.size());
+
             if (ImageFormatConfig.savesRaw(saveMode)) {
                 // DNG carries uint16 raw counts: re-encode the fp16 merge back to
                 // the IncreasedWL scale (FAKE_WL, black 0) just for the save.
@@ -416,8 +419,6 @@ public class HdrxProcessor extends ProcessorBase {
                 Allocator.free(output);
                 output = f16;
             }
-
-            processingParameters.noiseModeler.computeStackingNoiseModel(images.size());
 
             if (nativeBurst != null) nativeBurst.handOffKernels(pipeline);
 

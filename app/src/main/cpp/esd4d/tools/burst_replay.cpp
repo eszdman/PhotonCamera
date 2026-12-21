@@ -70,7 +70,7 @@ int main(int argc, char** argv) try {
         } else if (flag == "--pipeline-cache" && i + 1 < argc) options.pipelineCacheDirectory = argv[++i];
         else if (flag == "--hot-pixel-dir" && i + 1 < argc) options.hotPixelDirectory = argv[++i];
         else if (flag == "--exposure-ns" && i + 1 < argc) exposureNs = std::stoll(argv[++i]);
-        else if (flag == "--merge-strength" && i + 1 < argc) options.mergeStrength = std::stof(argv[++i]);
+        else if (flag == "--merge-strength" && i + 1 < argc) options.tunables.mergeStrength = std::stof(argv[++i]);
         else throw std::runtime_error("Invalid option: " + flag);
     }
     if (fixedNoise) options.tunables.enableAdaptiveNoise = false;

@@ -1,4 +1,5 @@
 #include "KernelSupportOwner.hpp"
+#include "framework/DenoiseSupport.hpp"
 #include "halfConvert.h"
 #include "NativeFrame.hpp"
 #include "ArchiveInput.hpp"
@@ -187,7 +188,8 @@ static void render(
         DngInput decoded;
         if (archive) {
             auto cache = stringValue(env, static_cast<jstring>(shot.reference("cache", "Ljava/lang/String;")));
-            decoded = mergeArchive(env, archive, assets, cache, p, p.linear.noiseMultiplier);
+            auto mergeSettings = static_cast<jdoubleArray>(shot.reference("replayMergeSettings", "[D"));
+            decoded = mergeArchive(env, archive, assets, cache, p, mergeSettings);
             if (!output) return; // DNG-only replay ends at the pre-tone-map merge.
             size = decoded.size;
             input = decoded.pixels.data();
@@ -213,6 +215,21 @@ static void render(
                 throw std::invalid_argument("Invalid FP16 capture buffer");
             p.denoiseSupport = photon::kernelSupportFor(input);
         }
+        const auto* support = p.denoiseSupport.get();
+        const auto variance = p.linear.denoiseVariance(support);
+        // Sample the map for diagnostics without scanning the entire RAW plane.
+        double effective = 0;
+        size_t samples = 0;
+        if (support) {
+            for (size_t i = 0; i < support->effective.size(); i += 1009) {
+                effective += support->effective[i];
+                ++samples;
+            }
+        }
+        __android_log_print(ANDROID_LOG_DEBUG, "PostNoise",
+                "%s mergedS=%g mergedO=%g filterS=%g filterO=%g supportFrames=%d meanEffective=%.2f",
+                archive ? "burst" : dng ? "DNG" : "live", p.linear.noiseS, p.linear.noiseO,
+                variance[0], variance[1], support ? support->frames : 0, samples ? effective / samples : 0.);
         if ((archive || dng) && p.tone.displayP3) {
             // File calibration targets sRGB. Convert only the render, after any merged DNG was written.
             const auto srgb = p.tone.intermediateToSRGB;

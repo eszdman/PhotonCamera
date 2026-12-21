@@ -54,9 +54,8 @@ public class BurstReplayTest {
         SharedPreferences prefs = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences();
         Map<String, ?> saved = prefs.getAll();
         String[] keys = {"alignerselect", "gyroprealignment", "gyroonly", "refinenet", "halideaccuratesubpixel",
-                "mergetype", "halidemergesampling", "halideinterpolatemotion", "halidecoarseglobal", "cfaresidualfusion", "cfaresidualrobustness", "enablehotpixelcorrection", "enableadaptivenoise", "enablenoisestore"};
+                "mergestrength", "mergetype", "halidemergesampling", "halideinterpolatemotion", "halidecoarseglobal", "cfaresidualfusion", "cfaresidualrobustness", "enablehotpixelcorrection", "enableadaptivenoise", "enablenoisestore"};
         int savedCount = FrameNumberSelector.frameCount;
-        double savedStrength = PhotonCamera.getSettings().mergeStrength;
         ArrayList<ImageFrame> frames = new ArrayList<>();
         try {
             SharedPreferences.Editor edit = prefs.edit();
@@ -68,6 +67,7 @@ public class BurstReplayTest {
             assertTrue("Unknown mergeType: " + mergeType,
                     java.util.Arrays.asList("current", "cfaCoverage", "rapid", "phased").contains(mergeType));
             edit.putString(PREFIX+"mergetype", mergeType)
+                    .putFloat(PREFIX+"mergestrength", Float.parseFloat(args.getString("mergeStrength", "-0.5")))
                     .putString(PREFIX+"alignerselect", "halide")
                     .putInt(PREFIX+"gyroprealignment", 0).putInt(PREFIX+"gyroonly", 0)
                     .putInt(PREFIX+"refinenet", variant.equals("refineNet") ? 1 : 0).putInt(PREFIX+"halideaccuratesubpixel", accurateSeed ? 1 : 0)
@@ -82,7 +82,6 @@ public class BurstReplayTest {
             else if (args.containsKey("adaptiveNoise")) prefs.edit().putInt(PREFIX+"enableadaptivenoise",
                     Boolean.parseBoolean(args.getString("adaptiveNoise")) ? 1 : 0).commit();
             FrameNumberSelector.frameCount = entries.length();
-            PhotonCamera.getSettings().mergeStrength = Float.parseFloat(args.getString("mergeStrength", "-0.5"));
             Parameters parameters = null;
             for (int i=0; i<entries.length(); ++i) {
                 JSONObject entry = entries.getJSONObject(i);
@@ -141,7 +140,7 @@ public class BurstReplayTest {
                 if (entry.getKey().startsWith(PREFIX)) tunables.put(entry.getKey(),entry.getValue());
             }
             report.put("input_manifest", manifest).put("preferences", tunables);
-            report.put("merge_strength", PhotonCamera.getSettings().mergeStrength);
+            report.put("merge_strength", prefs.getFloat(PREFIX+"mergestrength", 0f));
             report.put("black_level",new JSONArray(parameters.blackLevel));
             report.put("noise_override",args.getString("noiseProfile","none"));
             BurstReplayDiagnostics diagnostics = new BurstReplayDiagnostics(args, input, output, outputName,
@@ -174,7 +173,6 @@ public class BurstReplayTest {
         } finally {
             for (ImageFrame frame : frames) if (frame.buffer != null) frame.close();
             FrameNumberSelector.frameCount = savedCount;
-            PhotonCamera.getSettings().mergeStrength = savedStrength;
             SharedPreferences.Editor restore = prefs.edit();
             for (String suffix : keys) {
                 String key = PREFIX+suffix; Object value = saved.get(key);

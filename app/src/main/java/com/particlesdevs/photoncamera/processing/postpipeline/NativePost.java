@@ -10,6 +10,7 @@ import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
 import com.particlesdevs.photoncamera.processing.render.Converter;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
 import com.particlesdevs.photoncamera.util.FileManager;
 
@@ -35,12 +36,14 @@ final class NativePost {
     final float[] whitePoint, gainMap, sensorMatrix, displayMatrix, blackLevel;
     float[] hsv, aberration;
     final String[] preferences;
+    final double[] replayMergeSettings;
     final ProcessingDescription replayDescription;
     final String cache = PhotonCamera.getAppContext().getCacheDir().getAbsolutePath();
 
     NativePost(PostPipeline pipeline, Parameters p, boolean wideAspect) {
         Settings settings = PhotonCamera.getSettings();
         replayDescription = null;
+        replayMergeSettings = null;
         this.wideAspect = wideAspect;
         width = p.rawSize.x;
         height = p.rawSize.y;
@@ -139,8 +142,11 @@ final class NativePost {
         sensorMatrix = new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1};
         // Replay gets its intermediate-to-sRGB matrix from the file, not the live camera.
         displayMatrix = displayP3 ? Converter.sRGBtoDisplayP3.clone() : sensorMatrix.clone();
+        // Merge and post use the same current preferences, independent of the input file.
+        Map<String, ?> current = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll();
+        replayMergeSettings = TunableSettingsAdapter.mergePacket(current);
         ArrayList<String> prefs = new ArrayList<>();
-        for (Map.Entry<String, ?> entry : PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll().entrySet()) {
+        for (Map.Entry<String, ?> entry : current.entrySet()) {
             if (entry.getKey().startsWith("pref_tunable_")) {
                 prefs.add(entry.getKey());
                 prefs.add(String.valueOf(entry.getValue()));

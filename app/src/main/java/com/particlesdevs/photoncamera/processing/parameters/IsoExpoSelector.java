@@ -410,6 +410,11 @@ public class IsoExpoSelector {
         public boolean isIsoManualOverLimit = false;
         public boolean isShutterManualOverLimit = false;
 
+        /** Fixed Camera2 values, not a request to optimize or normalize to ISO 100. */
+        public static ExpoPair captured(long exposureNs, int sensorIso) {
+            return new ExpoPair(exposureNs, exposureNs, exposureNs, sensorIso, sensorIso, sensorIso, sensorIso);
+        }
+
         public ExpoPair(ExpoPair pair) {
             copyfrom(pair);
         }

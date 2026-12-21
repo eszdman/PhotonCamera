@@ -30,7 +30,7 @@ Geometry validateInputs(const BurstOptions& options, const std::vector<BurstFram
         throw std::invalid_argument("Invalid burst or sensor noise model");
     if (!std::all_of(sensor.black.begin(), sensor.black.end(),
                      [&](float b) { return std::isfinite(b) && b < sensor.white; }) ||
-        !std::isfinite(std::exp2(options.mergeStrength)) ||
+        !std::isfinite(std::exp2(options.tunables.mergeStrength)) ||
         !std::isfinite(options.tunables.noiseMpy) || options.tunables.noiseMpy < 0)
         throw std::invalid_argument("Invalid sensor levels or merge settings");
     return geometry;

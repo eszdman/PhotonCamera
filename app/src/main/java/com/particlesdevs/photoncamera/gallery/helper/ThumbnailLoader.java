@@ -2,7 +2,9 @@ package com.particlesdevs.photoncamera.gallery.helper;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.Matrix;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -16,6 +18,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.gallery.files.MediaFile;
 import com.particlesdevs.photoncamera.util.Log;
 
 import java.util.concurrent.ExecutorService;
@@ -77,21 +80,22 @@ public final class ThumbnailLoader {
     }
 
     /**
-     * Starts an asynchronous MediaProvider thumbnail request for {@code uri}.
+     * Starts an asynchronous MediaProvider thumbnail request for {@code file}.
      *
      * @return {@code false} when no provider thumbnail can be requested (the
      *         caller should load the image itself); otherwise the request is
      *         running and {@code onFallback} is invoked on the main thread if it
      *         turns out the provider has no usable thumbnail
      */
-    public static boolean loadInto(@NonNull ImageView view, @NonNull Uri uri, long mediaId,
-                                   boolean isVideo, int targetPx, @NonNull Runnable onFallback) {
+    public static boolean loadInto(@NonNull ImageView view, @NonNull MediaFile file,
+                                   int targetPx, @NonNull Runnable onFallback) {
+        Uri uri = file.getFileUri();
         if (!isMediaStoreUri(uri)) {
             return false;
         }
         final Context appContext = view.getContext().getApplicationContext();
         final int size = Math.max(1, targetPx);
-        final String cacheKey = uri + "@" + size;
+        final String cacheKey = uri + "@" + size + ":" + file.getLastModified();
         view.setTag(R.id.gallery_thumbnail_request, uri);
         EXECUTOR.execute(() -> {
             Bitmap thumbnail = null;
@@ -100,7 +104,8 @@ public final class ThumbnailLoader {
                     thumbnail = CACHE.get(cacheKey);
                 }
                 if (thumbnail == null) {
-                    thumbnail = queryThumbnail(appContext.getContentResolver(), uri, mediaId, isVideo, size);
+                    ContentResolver resolver = appContext.getContentResolver();
+                    thumbnail = queryThumbnail(resolver, uri, file.getId(), file.isVideo(), size);
                     // The colour backdrop samples tile pixels with getPixel, which
                     // hardware bitmaps reject: normalize to a software copy.
                     if (thumbnail != null && thumbnail.getConfig() == Bitmap.Config.HARDWARE) {
@@ -108,6 +113,9 @@ public final class ThumbnailLoader {
                         if (software != null) thumbnail = software;
                     }
                     if (thumbnail != null) {
+                        if ("dng".equals(file.getExtension())) {
+                            thumbnail = orientDng(resolver, uri, thumbnail);
+                        }
                         synchronized (CACHE) {
                             CACHE.put(cacheKey, thumbnail);
                         }
@@ -145,6 +153,33 @@ public final class ThumbnailLoader {
         }
         return MediaStore.Images.Thumbnails.getThumbnail(
                 resolver, mediaId, MediaStore.Images.Thumbnails.MINI_KIND, null);
+    }
+
+    private static Bitmap orientDng(ContentResolver resolver, Uri uri, Bitmap bitmap) {
+        String[] columns = {MediaStore.Images.Media.ORIENTATION, MediaStore.Images.Media.WIDTH,
+                MediaStore.Images.Media.HEIGHT};
+        try (Cursor row = resolver.query(uri, columns, null, null, null)) {
+            if (row == null || !row.moveToFirst()) return bitmap;
+            int degrees = DngRotation.missing(row.getInt(0), row.getInt(1), row.getInt(2),
+                    bitmap.getWidth(), bitmap.getHeight());
+            if (degrees == 0) return bitmap;
+            Matrix matrix = new Matrix();
+            matrix.setRotate(degrees);
+            return Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+        } catch (RuntimeException e) {
+            Log.d(TAG, "Cannot orient DNG thumbnail: " + e);
+            return bitmap;
+        }
+    }
+
+    static final class DngRotation {
+        // Some providers already rotate. Only correct a quarter turn when the preview
+        // still has the stored raster's long axis. Squares and half turns are ambiguous.
+        static int missing(int degrees, int width, int height, int thumbWidth, int thumbHeight) {
+            if (degrees != 90 && degrees != 270) return 0;
+            if (width <= 0 || height <= 0 || width == height || thumbWidth == thumbHeight) return 0;
+            return (width > height) == (thumbWidth > thumbHeight) ? degrees : 0;
+        }
     }
 
     private static boolean isMediaStoreUri(Uri uri) {

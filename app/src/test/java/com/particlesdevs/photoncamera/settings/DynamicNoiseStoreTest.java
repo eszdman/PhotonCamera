@@ -142,38 +142,32 @@ public class DynamicNoiseStoreTest {
         assertEquals(2.5e-5, reloaded.getEstimate(profile(2, true), 100).s, 1e-15);
     }
 
-    @Test public void legacyProfilesAreClaimedOnlyOnceAndSurviveBackup() throws Exception {
-        File root = temporary.newFolder();
-        DynamicNoiseStore store = new DynamicNoiseStore(root);
-        for (boolean binned : new boolean[]{false, true}) {
-            File old = new File(root, binned ? "2_binned.json" : "2.json");
-            try (FileWriter writer = new FileWriter(old)) {
-                writer.write("{\"version\":8,\"physicalID\":2,\"binned\":" + binned
-                        + ",\"minIso\":100,\"samples\":[{\"iso\":100,\"s\":0.0001,\"o\":0.000001,"
-                        + "\"key\":123,\"confidence\":0.95}]}");
+    @Test public void preSensorIsoHistoryCannotReturnViaDiskOrBackup() throws Exception {
+        for (int version : new int[]{8, 9}) {
+            File root = temporary.newFolder();
+            DynamicNoiseStore store = new DynamicNoiseStore(root);
+            var key = profile(2, false);
+            store.commitAndGet(key, 5248, 4.8e-4, 2e-6, 1.0 / 104, .95f);
+            var backup = store.exportProfiles();
+            var old = backup.get(0).getAsJsonObject();
+            assertEquals(10, old.get("version").getAsInt());
+            old.addProperty("version", version);
+            if (version == 8) {
+                old.remove("rawWidth");
+                old.remove("rawHeight");
             }
-        }
-        DynamicNoiseStore restored = newStore();
-        restored.importProfiles(store.exportProfiles()); // Before first use on the original device.
-        for (boolean binned : new boolean[]{false, true}) {
-            DynamicNoiseStore.ProfileKey small = profile(2, binned);
-            DynamicNoiseStore.ProfileKey large = new DynamicNoiseStore.ProfileKey(2, 8192, 6144, binned);
-            assertEquals(1e-4, restored.getEstimate(large, 100).s, 1e-15);
-            assertNull(restored.getEstimate(small, 100));
-            assertEquals(1e-4, store.getEstimate(small, 100).s, 1e-15);
-            assertFalse(new File(root, binned ? "2_binned.json" : "2.json").exists());
-            assertNull(store.getEstimate(large, 100));
-            store.commitAndGet(large, 100, 3e-4, 2e-6, .01, 1f);
-        }
-        com.google.gson.JsonArray profiles = store.exportProfiles();
-        assertEquals(4, profiles.size());
-        for (com.google.gson.JsonElement entry : profiles) {
-            assertEquals(9, entry.getAsJsonObject().get("version").getAsInt());
-        }
-        restored.importProfiles(profiles);
-        for (boolean binned : new boolean[]{false, true}) {
-            assertEquals(1e-4, restored.getEstimate(profile(2, binned), 100).s, 1e-15);
-            assertEquals(3e-4, restored.getEstimate(new DynamicNoiseStore.ProfileKey(2, 8192, 6144, binned), 100).s, 1e-15);
+            File dir = temporary.newFolder();
+            try (FileWriter writer = new FileWriter(new File(dir, version == 8 ? "2.json" : key + ".json"))) {
+                writer.write(old.toString());
+            }
+            DynamicNoiseStore upgraded = new DynamicNoiseStore(dir);
+            assertNull(upgraded.getEstimate(key, 5248));
+            assertEquals(0, upgraded.exportProfiles().size());
+            upgraded.commitAndGet(key, 1265, 5e-4, 1e-6, .04, .9f);
+            upgraded.importProfiles(backup);
+            DynamicNoiseStore reloaded = new DynamicNoiseStore(dir);
+            assertNull(reloaded.getEstimate(key, 5248));
+            assertEquals(5e-4, reloaded.getEstimate(key, 1265).s, 1e-15);
         }
     }
 
@@ -196,7 +190,7 @@ public class DynamicNoiseStoreTest {
             awaitWrites();
             try (java.io.FileReader reader = new java.io.FileReader(new File(root, profile(2, binned) + ".json"))) {
                 com.google.gson.JsonObject saved = com.google.gson.JsonParser.parseReader(reader).getAsJsonObject();
-                assertEquals(9, saved.get("version").getAsInt());
+                assertEquals(10, saved.get("version").getAsInt());
                 assertEquals(.8f, saved.getAsJsonArray("samples").get(0).getAsJsonObject()
                         .get("confidence").getAsFloat(), 0f);
                 assertEquals(1, saved.getAsJsonArray("samples").size());

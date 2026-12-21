@@ -39,8 +39,9 @@ import java.util.concurrent.Future;
  */
 public class DynamicNoiseStore {
     private static final String DIR_NAME = "noise_model";
-    private static final int LEGACY_VERSION = 8; // Confidence present, but no RAW dimensions.
-    private static final int CURRENT_VERSION = 9;
+    // Older histories mix generated ZSL request ISOs with measured sensor ISOs.
+    // Samples don't identify their capture path, so they cannot be re-keyed safely.
+    private static final int CURRENT_VERSION = 10;
     private static final String PROFILE_FILE = "-?\\d+(?:_\\d+x\\d+)?(?:_binned)?\\.json";
     private static final int CAPACITY = 64;
     private static final int NEIGHBORS = 7;
@@ -145,6 +146,8 @@ public class DynamicNoiseStore {
         List<StoreDto> models = new ArrayList<>();
         for (JsonElement profile : profiles) {
             StoreDto dto = GSON.fromJson(profile, StoreDto.class);
+            // Restore other settings from pre-fix backups without reviving stale calibration.
+            if (dto != null && (dto.version == 8 || dto.version == 9)) continue;
             if (dto == null || !dto.supported() || dto.samples == null || dto.samples.isEmpty()
                     || !profile.getAsJsonObject().has("physicalID") || !profile.getAsJsonObject().has("binned")) {
                 throw new IOException("Invalid or incompatible adaptive noise model");
@@ -337,8 +340,7 @@ public class DynamicNoiseStore {
     }
 
     private File fileFor(StoreDto dto) {
-        return dto.version == LEGACY_VERSION ? legacyFile(dto.physicalID, dto.binned)
-                : fileFor(new ProfileKey(dto.physicalID, dto.rawWidth, dto.rawHeight, dto.binned));
+        return fileFor(new ProfileKey(dto.physicalID, dto.rawWidth, dto.rawHeight, dto.binned));
     }
 
     /** Serialized representation of one profile's state. */
@@ -371,8 +373,7 @@ public class DynamicNoiseStore {
         }
 
         boolean supported() {
-            return version == CURRENT_VERSION && rawWidth > 0 && rawHeight > 0
-                    || version == LEGACY_VERSION && rawWidth == 0 && rawHeight == 0;
+            return version == CURRENT_VERSION && rawWidth > 0 && rawHeight > 0;
         }
 
         void setProfile(ProfileKey profile) {
@@ -403,20 +404,13 @@ public class DynamicNoiseStore {
                 java.nio.file.Files.deleteIfExists(f.toPath());
                 return history;
             }
-            if (!dto.supported() || dto.binned != profile.binned || dto.physicalID != profile.physicalID
-                    || (dto.version == CURRENT_VERSION && !f.equals(fileFor(dto))) || dto.samples == null) {
+            if (!dto.supported() || !target.equals(fileFor(dto)) || !f.equals(target) || dto.samples == null) {
                 Log.d("DynamicNoiseStore", "Discarding incompatible store v" + dto.version + " pid=" + profile);
                 return history;
             }
             int oldSize = dto.samples.size();
             history = dto.compact(profile.sensorMinIso);
-            if (dto.version == LEGACY_VERSION && !history.samples.isEmpty()) {
-                // Claim v8 for one resolution only. A crash after the move leaves a
-                // readable v8 at the new name, so the upgrade can safely resume.
-                if (!f.equals(target)) java.nio.file.Files.move(f.toPath(), target.toPath());
-                dto.setProfile(profile);
-                writeProfile(dto);
-            } else if (dto.version == CURRENT_VERSION && oldSize != history.samples.size()) {
+            if (oldSize != history.samples.size()) {
                 saveAsync(profile, history);
             }
         } catch (Exception e) {

@@ -42,8 +42,7 @@ void EstimateNoise::run(BurstState& state) {
     const auto result = noise::predictGuide(guide.data(), width, height, pitch, state.frames.front().layerMultiplier,
                                             opt.calibration.allowLowCoverage);
     const NoiseModel predicted{result.shot, result.offset};
-    // Live capture gates its lookup on enableNoiseStore. A read-only prior
-    // embedded in a CRAW is independent of that device storage preference.
+    // Callers gate device history lookups; only live captures may update it.
     auto prior = opt.calibration.prior;
     if (opt.tunables.enableNoiseStore && result.eligibleForMemory && opt.calibration.commit) {
         if (auto updated = opt.calibration.commit(predicted, result.confidence))

@@ -89,8 +89,8 @@ public class CustomBinding {
             } catch (Exception ignored) {
             }
             int target = ThumbnailLoader.targetSize(imageView.getContext());
-            boolean providerStarted = ThumbnailLoader.loadInto(imageView, uri, galleryItem.getFile().getId(),
-                    galleryItem.isVideo(), target, () -> glideLoad(imageView, galleryItem, uri, target));
+            boolean providerStarted = ThumbnailLoader.loadInto(imageView, galleryItem.getFile(),
+                    target, () -> glideLoad(imageView, galleryItem, uri, target));
             if (!providerStarted) {
                 glideLoad(imageView, galleryItem, uri, target);
             }

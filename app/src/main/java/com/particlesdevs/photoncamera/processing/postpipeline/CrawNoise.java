@@ -1,9 +1,10 @@
 package com.particlesdevs.photoncamera.processing.postpipeline;
 
+import com.particlesdevs.photoncamera.settings.DynamicNoiseStore.ProfileKey;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** File-only noise calibration. All coefficients describe one normalized, stored RAW frame. */
+/** Capture noise calibration. All coefficients describe one normalized, stored RAW frame. */
 final class CrawNoise {
     private CrawNoise() {}
 
@@ -62,43 +63,19 @@ final class CrawNoise {
         return rgb;
     }
 
-    /** §2.1: clamp at endpoints and interpolate each variance coefficient in linear ISO. */
-    static float[] table(JSONObject sensor, int iso, int cfa) {
-        JSONObject model = sensor.optJSONObject("noise_model");
-        if (model == null || iso <= 0 || !"iso_table".equals(model.optString("type"))
-                || !"normalized".equals(model.optString("units"))) return null;
-        JSONArray rows = model.optJSONArray("entries");
-        if (rows == null) return null;
-        double prevIso = 0, prevS = 0, prevO = 0;
-        float[] result = null;
-        for (int i = 0; i < rows.length(); i++) {
-            JSONObject row = rows.optJSONObject(i);
-            if (row == null) return null;
-            double at = row.optDouble("iso", Double.NaN);
-            double s = coefficient(row, "gain", cfa), o = coefficient(row, "read_var", cfa);
-            if (!(at > prevIso && at <= Integer.MAX_VALUE && at == Math.rint(at))
-                    || !(s > 0 && s <= Float.MAX_VALUE && o >= 0 && o <= Float.MAX_VALUE)) return null;
-            if (result == null && (iso <= at || i == rows.length() - 1)) {
-                double t = i == 0 || iso >= at ? 1 : (iso - prevIso) / (at - prevIso);
-                result = new float[]{(float) ((1-t)*prevS + t*s), (float) ((1-t)*prevO + t*o)};
-            }
-            prevIso = at;
-            prevS = s;
-            prevO = o;
+    // Only use device history for a matching camera and original RAW geometry.
+    static ProfileKey localProfile(JSONObject camera, JSONObject geometry, String make, String model) {
+        if (camera == null || geometry == null || make == null || model == null
+                || !make.equals(camera.optString("make")) || !model.equals(camera.optString("model"))) return null;
+        String id = camera.optString("camera_id");
+        int width = geometry.optInt("source_width"), height = geometry.optInt("source_height");
+        int bin = geometry.optInt("binning", 1);
+        if (width <= 0 || height <= 0 || (bin != 1 && bin != 2) || !id.matches("[0-9]+(-[0-9]+)?")) return null;
+        try {
+            int physical = Integer.parseInt(id.substring(id.indexOf('-') + 1));
+            return new ProfileKey(physical, width, height, bin == 2);
+        } catch (NumberFormatException ignored) {
+            return null;
         }
-        return result;
-    }
-
-    private static double coefficient(JSONObject row, String key, int cfa) {
-        JSONArray sites = row.optJSONArray(key);
-        if (sites == null) return row.optDouble(key, Double.NaN);
-        if (sites.length() != 4) return Double.NaN;
-        double sum = 0;
-        for (int i = 0; i < 4; i++) {
-            double value = sites.optDouble(i, Double.NaN);
-            if (value < 0) return Double.NaN;
-            sum += channel(i, cfa) == 2 ? value / 2 : value;
-        }
-        return sum / 3;
     }
 }

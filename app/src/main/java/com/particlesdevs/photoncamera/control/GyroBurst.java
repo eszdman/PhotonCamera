@@ -15,6 +15,9 @@ public class GyroBurst {
     /** Original Camera2 result and shared, immutable IMU window for CRAW export. */
     public CaptureResult captureResult;
     public CrawImuRecorder.Snapshot imu;
+    /** Camera2 SENSOR_SENSITIVITY, in sensor units, or zero without a matched result. */
+    public int sensorIso;
+    public android.util.Pair<Double, Double>[] sensorNoise;
     public long exposureTimeNs;
     public long rollingShutterSkewNs;
     public long orientationTimestamp;
@@ -35,6 +38,10 @@ public class GyroBurst {
         samples = 0;
     }
 
+    public boolean hasSensorExposure() {
+        return sensorIso > 0 && exposureTimeNs > 0;
+    }
+
     @NonNull
     @Override
     public GyroBurst clone() {
@@ -47,6 +54,8 @@ public class GyroBurst {
         out.frameTimestamp = frameTimestamp;
         out.captureResult = captureResult;
         out.imu = imu;
+        out.sensorIso = sensorIso;
+        out.sensorNoise = sensorNoise;
         out.exposureTimeNs = exposureTimeNs;
         out.rollingShutterSkewNs = rollingShutterSkewNs;
         out.orientationTimestamp = orientationTimestamp;

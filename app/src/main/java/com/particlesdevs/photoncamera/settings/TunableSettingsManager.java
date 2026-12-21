@@ -20,6 +20,8 @@ public class TunableSettingsManager {
     private static final List<Class<?>> REGISTERED_CLASSES = new ArrayList<>();
     private static boolean autoRegistered = false;
     
+    static final String LEGACY_MERGE_KEY = "pref_merge_seekbar_key";
+    public static final String MERGE_STRENGTH_KEY = "pref_tunable_esd4d_mergestrength";
     private static final String MERGE_TYPE_KEY = "pref_tunable_esd4d_mergetype";
 
     /** Mirror MergeFrames: only Current and CFA Coverage need a burst kernel map. */
@@ -49,6 +51,18 @@ public class TunableSettingsManager {
 
     public static void migrateTunables(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        if (prefs.contains(LEGACY_MERGE_KEY)) {
+            SharedPreferences.Editor editor = prefs.edit().remove(LEGACY_MERGE_KEY);
+            if (!prefs.contains(MERGE_STRENGTH_KEY)) {
+                try {
+                    float strength = Float.parseFloat(prefs.getAll().get(LEGACY_MERGE_KEY).toString());
+                    if (Float.isFinite(strength)) editor.putFloat(MERGE_STRENGTH_KEY, strength);
+                } catch (NumberFormatException ignored) {
+                    // Invalid legacy values fall back to the native default.
+                }
+            }
+            editor.apply();
+        }
         if (prefs.contains(DEMOSAIC_KEY)) {
             Object method = prefs.getAll().get(DEMOSAIC_KEY);
             if (method instanceof Number) {

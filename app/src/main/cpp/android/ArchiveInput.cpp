@@ -234,7 +234,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
 }
 
 namespace photon::post {
-DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::string& cache,PostPipelineSettings& p,float noiseMultiplier) {
+DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::string& cache,PostPipelineSettings& p,jdoubleArray mergeSettings) {
+    const float noiseMultiplier = p.linear.noiseMultiplier;
     using Clock = photon::CaptureTimings::Clock;
     const auto archiveStart = Clock::now();
     Collector c{p}; auto& opt=c.options;
@@ -243,11 +244,9 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     auto output=static_cast<jbyteArray>(env->GetObjectField(archive,field)); check(env);
     if (output) c.outputPath=path(env,output);
     // Decode needs the same hot-pixel switch as the merge pipeline.
-    auto tuning=env->GetFieldID(cls,"tuning","[D"); check(env);
-    auto arr=static_cast<jdoubleArray>(env->GetObjectField(archive,tuning));
     std::array<double,Esd4dSchema::packedSize> values;
-    if(!arr || env->GetArrayLength(arr)!=values.size()) throw std::runtime_error("Invalid merge settings");
-    env->GetDoubleArrayRegion(arr,0,values.size(),values.data()); check(env); tuning::inject(opt.tunables,values);
+    if(!mergeSettings || env->GetArrayLength(mergeSettings)!=values.size()) throw std::runtime_error("Invalid merge settings");
+    env->GetDoubleArrayRegion(mergeSettings,0,values.size(),values.data()); check(env); tuning::inject(opt.tunables,values);
     auto method=env->GetMethodID(cls,"collect","(J)V"); check(env);
     env->CallVoidMethod(archive,method,reinterpret_cast<jlong>(&c)); check(env);
     if(c.frames.empty()) throw std::runtime_error("Empty burst archive");
@@ -261,7 +260,6 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     opt.alignmentWorkerTimings = &alignment;
     opt.sensorNoise={p.linear.noiseS,p.linear.noiseO};
     opt.pipelineCacheDirectory=cache;
-    auto strength=env->GetFieldID(cls,"strength","F"); check(env); opt.mergeStrength=env->GetFloatField(archive,strength);
     // Still archives do not carry gyro homographies; estimate alignment from the images.
     opt.tunables.gyroOnly=false; opt.tunables.gyroPrealignment=false;
     auto manager=AAssetManager_fromJava(env,assets);
@@ -276,11 +274,9 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     DngInput out; out.size={opt.sensor.width,opt.sensor.height};
     const auto frameCount=c.frames.size();
     c.profile.iso=c.frames.front().iso;
-    // Replay has no device calibration or commit callback. Only the take's own
-    // normalized table can supply a prior, evaluated at the final anchor ISO.
-    if (c.crawFrames && opt.tunables.enableAdaptiveNoise) {
-        opt.calibration.allowLowCoverage = true;
-        auto lookup = env->GetMethodID(cls, "archivedNoise", "(I)[F"); check(env);
+    // Match live lookup at the final anchor ISO, but never train history on replay.
+    if (c.crawFrames && opt.tunables.enableAdaptiveNoise && opt.tunables.enableNoiseStore) {
+        auto lookup = env->GetMethodID(cls, "currentNoise", "(I)[F"); check(env);
         auto pair = static_cast<jfloatArray>(env->CallObjectMethod(archive, lookup, jint(c.profile.iso))); check(env);
         if (pair) {
             std::array<float, 2> model;
@@ -288,11 +284,12 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
             env->DeleteLocalRef(pair);
             opt.calibration.prior = NoiseModel{model[0], model[1]};
         }
+        opt.calibration.allowLowCoverage = !opt.calibration.prior;
     }
     wall.mark("prepareMerge");
     auto result=processBurst(opt,std::move(c.frames));
     if (c.crawFrames) {
-        const char* source = opt.calibration.prior ? "iso_table" : result.measuredNoise ? "guide" :
+        const char* source = opt.calibration.prior ? "device_history" : result.measuredNoise ? "guide" :
                 opt.sensorNoise.s > 0 ? "profile" : opt.tunables.enableAdaptiveNoise ? "dark_default" : "none";
         __android_log_print(ANDROID_LOG_DEBUG, "CrawReplay",
                 "ISO=%d adaptive=%d source=%s guideConfidence=%.3f S=%g O=%g frames=%zu",
