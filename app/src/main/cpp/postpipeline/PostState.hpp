@@ -71,6 +71,7 @@ struct PostState {
     Plane<Format::r32f> fullFloat(Size size) const;
     void upload(const Resources& buffers) const;
     SampledR16f uploadLinearR16f(const std::vector<uint16_t>& texels, Size size) const;
+    void submitBatch(bool resumeStage);
     void download(const Resources& buffers, bool resumeStage = true);
     std::shared_ptr<kp::TensorT<uint32_t>> readbackSdr(const Sdr& plane, bool resumeStage = true);
     std::shared_ptr<kp::TensorT<uint32_t>> readbackSdr10(const Sdr10& plane, bool resumeStage = true);
@@ -108,6 +109,5 @@ struct PostState {
     }
     template <class T> std::shared_ptr<kp::TensorT<T>> readbackImage(const std::shared_ptr<kp::Image>& image,
                                                                    size_t elements, bool resumeStage);
-    void submitReadback(bool resumeStage);
 };
 } // namespace photon::post

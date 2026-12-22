@@ -95,6 +95,15 @@ bool usesDenoiser(const LinearSettings& linear, const CaptureStages* capture, Gr
 bool hasPostNoise(const LinearSettings& linear) {
     return linear.noiseS > 0 || linear.noiseO > 0;
 }
+
+struct FinishDemosaic {
+    bool submit;
+    void run(PostState& s) const {
+        // Recorded passes still own the Bayer input, CFA and tile scratch until the fence.
+        s.cfa = {};
+        if (submit) s.submitBatch(false);
+    }
+};
 } // namespace
 
 RgbaImage preparePostKernelMap(gpu::ComputeContext& context, Size image, const uint16_t* raw,
@@ -129,8 +138,14 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         case Demosaicing::mergedRgb:  break;
         default: throw std::invalid_argument("Unknown demosaicing mode");
         }
+        const bool tangent = usesDenoiser(settings, capture, Graph::Denoiser::tangentDetail);
+        if (settings.demosaicing != Demosaicing::mergedRgb) {
+            // With no denoiser, the next ABLC gather or linear readback already drains the batch.
+            const bool denoise = (kernelDenoise || tangent) ? hasPostNoise(settings) : settings.esd3d.enabledFor(settings);
+            nodes.add("FinishDemosaic", FinishDemosaic{denoise || (capture && !settings.blackLevels.enable)});
+        }
         if (kernelDenoise) nodes.add(node::KernelDenoiseV3, capture->settings.kernelDenoise);
-        else if (usesDenoiser(settings, capture, Graph::Denoiser::tangentDetail)) nodes.add(node::TangentDetail);
+        else if (tangent) nodes.add(node::TangentDetail);
         else if (settings.esd3d.enabledFor(settings)) nodes.add(node::ESD3D2, settings.esd3d);
         if (settings.blackLevels.enable) {
             nodes.add(node::GatherHistogram, HistogramSource::rgb);
@@ -171,7 +186,7 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         if (unsharp && d.captureSharpening) nodes.add(node::CaptureSharpening, d);
         if (d.aberration[0] || d.aberration[1]) nodes.add(node::CorrectingFlow, d);
         if (unsharp) nodes.add(node::Sharpen2, d);
-        nodes.add(node::RotateWatermark, d, display->sink, display->sink10, display->tenBit);
+        nodes.add(node::RotateWatermark, d, display->oriented, display->tenBit);
         if (capture && capture->hdrGainMap && display->tenBit)
             nodes.add(node::Quantize10);
         if (capture && capture->hdrGainMap) {

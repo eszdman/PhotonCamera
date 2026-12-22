@@ -129,7 +129,7 @@ std::shared_ptr<kp::TensorT<T>> PostState::readbackImage(const std::shared_ptr<k
                                                        size_t elements, bool resumeStage) {
     auto host = gpu.tensorT<T>(elements, MemoryType::eHostRead);
     sequence.record(std::make_shared<CopyTextureToHost>(image, host));
-    submitReadback(resumeStage);
+    submitBatch(resumeStage);
     return host;
 }
 
@@ -163,7 +163,7 @@ void PostState::finishGather(const HistogramSamples& samples) {
         // The base uses every pixel. Copy it once, alongside scene samples, and retain it for delivery.
         outputReadback = readbackSdr(displayOutput, false);
     } else {
-        submitReadback(false);
+        submitBatch(false);
     }
     histogramSamples = {samples.source, samples.size, samples.rowBytes, std::move(host)};
 }
@@ -179,10 +179,10 @@ void PostState::download(const Resources& buffers, bool resumeStage) {
         buffers, vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead,
         vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
     sequence.record<kp::OpSyncLocal>(buffers);
-    submitReadback(resumeStage);
+    submitBatch(resumeStage);
 }
 
-void PostState::submitReadback(bool resumeStage) {
+void PostState::submitBatch(bool resumeStage) {
     const char* stage = gpuTimings ? gpuTimings->stage() : nullptr;
     if (gpuTimings) gpuTimings->endBatch();
     sequence.eval();

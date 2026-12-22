@@ -671,6 +671,10 @@ public class ImageViewerFragment extends Fragment
 
     private void onBack(View view) {
         if (vibration != null) vibration.confirm();
+        leaveViewer();
+    }
+
+    private void leaveViewer() {
         // Match system back: pop the nav graph; only finish when launched externally.
         if (navController != null && navController.navigateUp()) return;
         if (getActivity() != null) getActivity().finish();
@@ -762,27 +766,39 @@ public class ImageViewerFragment extends Fragment
         com.particlesdevs.photoncamera.gallery.helper.GalleryNavigation.showLibrary(navController, extras);
     }
 
+    @Nullable
+    static ImageFile fileAt(List<GalleryItem> items, int position, @Nullable Uri expectedUri) {
+        if (items == null || position < 0 || position >= items.size()) return null;
+        if (!(items.get(position).getFile() instanceof ImageFile file)) return null;
+        Uri uri = file.getFileUri();
+        if (uri == null || (expectedUri != null && !expectedUri.equals(uri))) return null;
+        return file;
+    }
+
+    @Nullable
+    private ImageFile currentFile(@Nullable Uri expectedUri) {
+        if (!isAdded() || getView() == null || viewPager == null) return null;
+        return fileAt(galleryItems, viewPager.getCurrentItem(), expectedUri);
+    }
+
     private void onEditButtonClick(View view) {
-        if (isCurrentArchive()) return;
+        ImageFile file = currentFile(null);
+        if (file == null || file.isBurstArchive()) return;
         if (vibration != null) vibration.confirm();
-        int position = viewPager.getCurrentItem();
-        if (isVideoPosition(position)) {
+        if (file.isVideo()) {
             Toast.makeText(getContext(), "Video editing is not supported", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (galleryItems != null && getContext() != null) {
-            GalleryItem galleryItem = galleryItems.get(position);
-            String fileName = galleryItem.getFile().getDisplayName();
-            String mediaType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(FileUtils.getExtension(fileName));
-            Uri uri = galleryItem.getFile().getFileUri();
-            Intent editIntent = new Intent(Intent.ACTION_EDIT);
-            editIntent.setDataAndType(uri, mediaType);
-            String outPutFileUri = galleryItem.getFile().getFileUri().toString().replace(galleryItem.getFile().getDisplayName(), ImagePath.generateNewFileName("IMG") + '.' + FileUtils.getExtension(fileName));
-            editIntent.putExtra(MediaStore.EXTRA_OUTPUT, outPutFileUri);
-            editIntent.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Intent chooser = Intent.createChooser(editIntent, null);
-            startActivityForResult(chooser, Constants.REQUEST_EDIT_IMAGE);
-        }
+        String fileName = file.getDisplayName();
+        String mediaType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(FileUtils.getExtension(fileName));
+        Uri uri = file.getFileUri();
+        Intent editIntent = new Intent(Intent.ACTION_EDIT);
+        editIntent.setDataAndType(uri, mediaType);
+        String outPutFileUri = uri.toString().replace(fileName, ImagePath.generateNewFileName("IMG") + '.' + FileUtils.getExtension(fileName));
+        editIntent.putExtra(MediaStore.EXTRA_OUTPUT, outPutFileUri);
+        editIntent.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser = Intent.createChooser(editIntent, null);
+        startActivityForResult(chooser, Constants.REQUEST_EDIT_IMAGE);
     }
 
     @Override public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
@@ -810,11 +826,15 @@ public class ImageViewerFragment extends Fragment
     }
 
     private void onDeleteButtonClick(View view) {
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(getContext());
+        ImageFile target = currentFile(null);
+        if (target == null || pendingDeleteUri != null) return;
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(requireContext());
         builder.setMessage(R.string.sure_delete).setTitle(android.R.string.dialog_alert_title).setIcon(R.drawable.ic_delete).setNegativeButton(R.string.cancel, (dialog, which) -> dialog.dismiss())
                 .setPositiveButton(R.string.yes, (dialog, which) -> {
+                    // The folder can refresh or become empty while the dialog is open.
+                    ImageFile file = currentFile(target.getFileUri());
+                    if (file == null || pendingDeleteUri != null) return;
                     if (vibration != null) vibration.confirm();
-                    ImageFile file = (ImageFile) galleryItems.get(viewPager.getCurrentItem()).getFile();
                     pendingDeleteUri = file.getFileUri().toString();
                     GalleryFileOperations.deleteImageFiles(getActivity(), Collections.singletonList(file), this::handleImagesDeletedCallback);
                 });
@@ -822,10 +842,10 @@ public class ImageViewerFragment extends Fragment
     }
 
     private void onShareButtonClick(View view) {
+        ImageFile file = currentFile(null);
+        if (file == null) return;
         if (vibration != null) vibration.confirm();
-        int position = viewPager.getCurrentItem();
-        GalleryItem galleryItem = galleryItems.get(position);
-        Intent intent = GalleryShare.createIntent(Collections.singletonList(galleryItem.getFile()));
+        Intent intent = GalleryShare.createIntent(Collections.singletonList(file));
         startActivity(Intent.createChooser(intent, null));
     }
 
@@ -1424,14 +1444,12 @@ public class ImageViewerFragment extends Fragment
                 Bundle result = new Bundle();
                 result.putString(DeleteFeedback.MESSAGE, message);
                 getParentFragmentManager().setFragmentResult(DeleteFeedback.RESULT_KEY, result);
-                navController.navigateUp();
-                return;
             }
-            if (navController.navigateUp()) return;
-        } else {
-            initImageAdapter(galleryItems);
-            updateExif();
+            leaveViewer();
+            return;
         }
+        initImageAdapter(galleryItems);
+        updateExif();
         showDeleteFeedback(message);
     }
 }

@@ -41,25 +41,45 @@ void loadTile() {
     barrier();
 }
 float luminanceAt(ivec2 p) { return luma[p.y * tileWidth + p.x]; }
+
+float contrastBlend(float confidence) {
+    // Keep the old ramp's 50% point at ratio + (1 - ratio) / 4. Squared
+    // odds give a soft toe above the noise floor and a gradual shoulder.
+    float headroom = 0.75 * (1.0 - contrastRatio);
+    float signal = confidence * headroom;
+    float noise = (1.0 - confidence) * (1.0 - headroom);
+    return signal * signal / max(signal * signal + noise * noise, 1e-20);
+}
+
 float maskAt(ivec2 p) {
     if (contrastRatio >= 1.0) return 0.0;
-    vec4 positive = vec4(luminanceAt(p+ivec2(1,0)), luminanceAt(p+ivec2(0,1)),
-                          luminanceAt(p+ivec2(2,0)), luminanceAt(p+ivec2(0,2)));
-    vec4 negative = vec4(luminanceAt(p-ivec2(1,0)), luminanceAt(p-ivec2(0,1)),
-                          luminanceAt(p-ivec2(2,0)), luminanceAt(p-ivec2(0,2)));
-    vec4 gradient = positive - negative;
-    float energy = dot(gradient, gradient);
-    // Each gradient is a difference of two samples: add their variances.
-    // The scalar model deliberately avoids assuming independent RGB channels
-    // after demosaicing, which would underestimate correlated luminance noise.
-    float noiseEnergy = noiseModel.x * dot(positive + negative, vec4(1.0)) + 8.0 * noiseModel.y;
-    float confidence = max(energy - noiseEnergy, 0.0) / max(energy + noiseEnergy, 1e-20);
-    float blend = smoothstep(contrastRatio, contrastRatio + 0.5*(1.0-contrastRatio), confidence);
     int i = (p.y - 2) * tileWidth + p.x;
     uint outer = (verticalClip[i - 2] | verticalClip[i + 2]) & 1u;
     uint inner = (verticalClip[i - 1] | verticalClip[i] | verticalClip[i + 1]) & 2u;
     if ((inner | outer) != 0u) return 0.0;
-    return blend;
+
+    // Estimate variance over the same 21-pixel footprint as the clip test.
+    // Center first to avoid cancellation on bright, nearly uniform surfaces.
+    float center = luminanceAt(p);
+    float sum = 0.0, squares = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        ivec2 q = p + ivec2(0, y);
+        vec3 d = vec3(luminanceAt(q - ivec2(1, 0)), luminanceAt(q),
+                      luminanceAt(q + ivec2(1, 0))) - center;
+        sum += dot(d, vec3(1.0));
+        squares += dot(d, d);
+        if (abs(y) < 2) {
+            vec2 ends = vec2(luminanceAt(q - ivec2(2, 0)), luminanceAt(q + ivec2(2, 0))) - center;
+            sum += ends.x + ends.y;
+            squares += dot(ends, ends);
+        }
+    }
+    float mean = center + sum / 21.0;
+    float variance = max(squares - sum * sum / 21.0, 0.0) / 20.0;
+    // Allow one standard error of sample variance for Gaussian noise (20 degrees of freedom).
+    float noise = (noiseModel.x * mean + noiseModel.y) * (1.0 + sqrt(2.0 / 20.0));
+    float confidence = max(variance - noise, 0.0) / max(variance + noise, 1e-20);
+    return contrastBlend(confidence);
 }
 void main() {
     loadTile();

@@ -22,8 +22,7 @@ struct CaptureStages {
 struct DisplayStages {
     const DisplaySettings& settings;
     const settings::PostPipeline& graph;
-    Sdr sink;
-    Sdr10 sink10;
+    Size oriented;
     bool tenBit;
 };
 

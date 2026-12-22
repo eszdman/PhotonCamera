@@ -158,8 +158,6 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     s.gpuTimings = &stamps;
     s.freshKernelMap = std::move(freshKernelMap);
     stamps.begin("input");
-    const Sdr sink = p.tenBitOutput ? Sdr{} : s.sdr(oriented);
-    const Sdr10 sink10 = p.tenBitOutput ? s.sdr10(oriented) : Sdr10{};
     s.captureSize = capture;
     s.mergeKernelMap = &p.kernelMap;
     s.denoiseSupport = p.denoiseSupport.get();
@@ -184,7 +182,7 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     }
     s.sharpenScale = cropped ? p.graph.upscaleSharpenScale : 1.f;
     const LinearStages linear{linearSettings, &p.bayer, offset};
-    const DisplayStages display{p.display, p.graph, sink, sink10, p.tenBitOutput};
+    const DisplayStages display{p.display, p.graph, oriented, p.tenBitOutput};
     auto nodes = buildDefaultPipeline(&linear, &captureStages, &display);
     if (p.timings) p.timings->mark("allocateInputAndGraph");
     nodes.forEachNode([&](const char* name, auto& node) {
@@ -195,12 +193,12 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
     std::shared_ptr<kp::TensorT<uint32_t>> host;
     if (p.tenBitOutput) {
         stamps.begin("outputReadback");
-        host = s.readbackSdr10(sink10, false);
+        host = s.readbackSdr10(s.display10, false);
     } else {
         host = s.outputReadback;
         if (!host) {
             stamps.begin("outputReadback");
-            host = s.readbackSdr(sink, false);
+            host = s.readbackSdr(s.displayOutput, false);
         }
     }
     if (p.timings) p.timings->mark("finalSubmitAndReadback");
@@ -237,10 +235,9 @@ SdrImage finishDisplay(gpu::ComputeContext& ctx, const RgbaImage& input, const D
     s.rgb = s.uploadRgba(input);
     s.sharpenScale = graph.upscaleSharpenScale;
     s.destination = s.rgba(input.size);
-    const auto out = s.sdr(size);
-    const DisplayStages stages{display, graph, out, {}, false};
+    const DisplayStages stages{display, graph, size, false};
     auto nodes = buildDefaultPipeline(nullptr, nullptr, &stages);
     nodes.runAll(s);
-    return {size, s.readbackSdr(out)->vector()};
+    return {size, s.readbackSdr(s.displayOutput)->vector()};
 }
 } // namespace photon::post

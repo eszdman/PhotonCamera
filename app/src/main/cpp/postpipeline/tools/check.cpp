@@ -14,6 +14,7 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 using namespace photon::post;
 using Graph = settings::PostPipeline;
@@ -262,6 +263,51 @@ void checkFinite(const std::vector<uint32_t>& output) {
     }
 }
 
+void checkPostLifetimes(photon::gpu::ComputeContext& context) {
+    constexpr Size size{64, 48};
+    constexpr Size oriented{size.y, size.x};
+    PostPipelineSettings shot;
+    shot.linear.denoise = true;
+    shot.linear.noiseS = .0001f;
+    shot.bayer.hlInpaintOpposed = false; // No earlier readback to release the upload.
+    shot.graph.tonePipeline = Graph::TonePipeline::off;
+    shot.graph.sharpeningType = Graph::SharpeningType::off;
+    shot.display.localContrast.enabled = false;
+    shot.display.rotationDegrees = 90;
+    shot.tenBitOutput = true;
+    const auto settings = shot.linearSettings();
+    const std::vector<uint16_t> raw(size.x * size.y, f32ToF16(.25f));
+    auto& gpu = context.device();
+    auto seq = gpu.sequence();
+    PostState s{gpu, *seq, size, settings, {}, {}, {}};
+    s.rgb = s.destination = s.rgba(size);
+    s.mergedBayer = {s.uploadHalf(raw.data(), size, 1), size};
+    std::weak_ptr<kp::Image> input = s.mergedBayer.memory, calibrated;
+    const LinearStages linear{settings, &shot.bayer, {}};
+    const CaptureStages capture{shot, size, false, nullptr, 6.f};
+    const DisplayStages display{shot.display, shot.graph, oriented, true};
+    auto graph = buildDefaultPipeline(&linear, &capture, &display);
+    bool checked = false;
+    graph.forEachNode([&](std::string_view name, auto& node) {
+        require(!s.display8.memory && !s.display10.memory && !s.displayOutput.memory, "Early display sink");
+        if (name == "TangentDetail") {
+            require(input.expired() && calibrated.expired(), "Bayer resources survived into denoising");
+            checked = true;
+        }
+        node.run(s);
+        if (name == "Bayer2Float") {
+            calibrated = s.cfa.memory;
+            require(!calibrated.expired(), "Missing calibrated CFA");
+        }
+    });
+    require(checked && s.display10.memory && !s.display8.memory, "Missing deferred 10-bit output");
+    auto base = s.readbackSdr10(s.display10, false)->vector();
+    SdrImage gain;
+    auto hdr = renderPostPipeline(context, size, raw, shot, &gain);
+    require(hdr.size.x == oriented.x && hdr.size.y == oriented.y && hdr.pixels == base &&
+            gain.pixels.size() == raw.size(), "HDR quantization replaced the 10-bit output");
+}
+
 void checkLocalLaplacian(photon::gpu::ComputeContext& context) {
     using Algorithm = settings::LocalLaplacian2::Algorithm;
     PostPipelineSettings shot;
@@ -303,7 +349,7 @@ void checkLocalLaplacian(photon::gpu::ComputeContext& context) {
         checkFinite(pixels);
         return pixels;
     };
-    auto red = [](const auto& pixels, int x) { return halfValue(pixels[2 * (15 * size.x + x)]); };
+    auto red = [](const std::vector<uint32_t>& pixels, int x) { return halfValue(pixels[2 * (15 * size.x + x)]); };
     const auto defaults = render();
     constexpr Algorithm modes[] = {Algorithm::original, Algorithm::vv, Algorithm::exact, Algorithm::color};
     int value = 0;
@@ -349,6 +395,7 @@ int main(int argc, char** argv) try {
     checkHistogram(context, {103, 101}); // Odd sample width: ignore the last half-word of each row.
     checkHistogram(context, {1, 1});
     checkKernelBayerRepair(context);
+    checkPostLifetimes(context);
     DisplaySettings display;
     display.localContrast.enabled = false;
     RgbaImage redGreen{{2, 1}, {0x00003c00u, 0x3c000000u, 0x3c000000u, 0x3c000000u}};
