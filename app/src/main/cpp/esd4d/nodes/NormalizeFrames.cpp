@@ -37,21 +37,35 @@ Geometry validateInputs(const BurstOptions& options, const std::vector<BurstFram
 }
 } // namespace
 
+void BurstState::loadNormalized(std::size_t index, std::vector<std::uint16_t>& destination) {
+    const auto& frame = frames.at(index);
+    loader->load(frame.sourceIndex, destination);
+    normalizeBayer(options.sensor, destination, frame.format);
+}
+
 void NormalizeFrames::run(BurstState& state) {
     const auto& options = state.options;
     auto& frames = state.frames;
     const auto geometry = validateInputs(options, frames);
     const auto& sensor = options.sensor;
     std::vector<BurstFrame*> work;
-    work.reserve(frames.size());
+    if (!state.loader) work.reserve(frames.size());
     for (auto& frame : frames) {
         if (!std::isfinite(frame.layerMultiplier) || frame.layerMultiplier <= 0 ||
             !std::isfinite(frame.exposure()))
             throw std::invalid_argument("Invalid exposure multiplier");
+        if (state.loader) {
+            if (frame.hasPacked() || !frame.pixels.empty())
+                throw std::invalid_argument("File-backed frames require metadata only");
+            continue;
+        }
         if (frame.hasPacked()) {
             checkedPackedSamples(sensor, frame.packedData(), frame.packedSize(), frame.packedBits);
-            // Leave packed alternates available to the detector and Halide alignment worker.
-            if (state.useHalide && &frame != &frames.front()) continue;
+            // The detector can sample packed alternates directly, even without Halide.
+            if (&frame != &frames.front()) {
+                state.streamAlternates = true;
+                continue;
+            }
         }
         work.push_back(&frame);
     }
@@ -65,7 +79,10 @@ void NormalizeFrames::run(BurstState& state) {
             frame.format = SampleFormat::NormalizedF16;
         }
     };
-    if (work.size() == 1) {
+    if (state.loader) {
+        state.loadNormalized(0, frames.front().pixels);
+        frames.front().format = SampleFormat::NormalizedF16;
+    } else if (work.size() == 1) {
         normalize(*work.front());
     } else {
         // Include the calling thread in the limit on simultaneous decodes.

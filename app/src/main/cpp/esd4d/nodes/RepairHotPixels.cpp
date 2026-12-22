@@ -88,24 +88,44 @@ bool useShadowVotes(const Samples& samples, NoiseModel noise) {
     return samples.size() >= 5 && noise.o >= 1e-6;
 }
 
-float strictPersistence(const Samples& samples, size_t site, const Sensor& sensor, NoiseModel noise, float sigma) {
-    const int n = int(samples.size()), allowedMisses = n == 3 ? 0 : (n + 2) / 5;
-    const int lane = samples.lane(site);
+// Both paths use the same eight rays in row-major order. Live inputs can
+// still read packed RAW directly; archive traces keep the exact binary16 bits.
+using Rays = std::array<int, 8>;
+struct ResidentTrace {
+    const Samples& samples;
+    const Rays& rays;
+    size_t site;
+    int lane;
+    float center(int i) const { return samples.read(*samples[i], site, lane); }
+    float ray(int i, int k, int radius) const {
+        const auto pos = site + radius * rays[k];
+        return samples.read(*samples[i], pos, radius & 1 ? samples.lane(pos) : lane);
+    }
+};
+
+struct SparseTrace {
+    const uint16_t* data;
+    size_t stride;
+    static size_t words(bool shadows) { return 1 + 8 * (shadows ? 4 : 3); }
+    float center(int i) const { return halfValue(data[i * stride]); }
+    float ray(int i, int k, int radius) const {
+        return halfValue(data[i * stride + 1 + (radius - 1) * 8 + k]);
+    }
+};
+
+template <class Trace>
+float strictPersistence(const Trace& trace, int n, NoiseModel noise, float sigma) {
+    const int allowedMisses = n == 3 ? 0 : (n + 2) / 5;
     int misses = 0, strong = 0;
     float sum = 0, squares = 0, signal = 0;
     std::array<float, 8> surround{};
     for (int i = 0; i < n; ++i) {
-        const auto& frame = *samples[i];
-        const float center = samples.read(frame, site, lane);
+        const float center = trace.center(i);
         std::array<float, 8> ring;
-        int k = 0;
-        for (int y = -2; y <= 2; y += 2)
-            for (int x = -2; x <= 2; x += 2)
-                if (x || y) {
-                    ring[k] = samples.read(frame, site + y * sensor.width + x, lane);
-                    surround[k] += ring[k];
-                    ++k;
-                }
+        for (int k = 0; k < 8; ++k) {
+            ring[k] = trace.ray(i, k, 2);
+            surround[k] += ring[k];
+        }
         std::sort(ring.begin(), ring.end());
         const float bg = .5f * (ring[3] + ring[4]), excess = center - bg;
         const float limit = std::max(.006f, sigma * std::sqrt(float(noise.s * bg + noise.o)));
@@ -125,42 +145,36 @@ float strictPersistence(const Samples& samples, size_t site, const Sensor& senso
     // colors: compare radius 1 against radius 3 along each ray (same CFA lane).
     // Ignore the strongest ray in case it contains another defect.
     float spill = 0, largest = 0;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x) {
-            if (!x && !y) continue;
-            const int d = y * sensor.width + x;
-            float delta = 0;
-            const int color = samples.lane(site + d);
-            for (const auto* f : samples)
-                delta += samples.read(*f, site + d, color) - samples.read(*f, site + 3 * d, color);
-            spill += std::abs(delta);
-            largest = std::max(largest, std::abs(delta));
-        }
+    for (int k = 0; k < 8; ++k) {
+        float delta = 0;
+        for (int i = 0; i < n; ++i) delta += trace.ray(i, k, 1) - trace.ray(i, k, 3);
+        spill += std::abs(delta);
+        largest = std::max(largest, std::abs(delta));
+    }
     if (spill - largest > 7 * .25f * sum) return 0;
     return float(n - misses + strong) / (2 * n);
 }
 
 // Use the entire temporal trace for blinking defects, but sample the spatial
 // background less often. In shadows a second bright site need not veto a pair.
-float persistence(const Samples& samples, size_t site, const Sensor& sensor, NoiseModel noise, float sigma) {
-    const int n = int(samples.size()), lane = samples.lane(site), w = sensor.width;
-    if (!useShadowVotes(samples, noise)) return strictPersistence(samples, site, sensor, noise, sigma);
+template <class Trace>
+float persistence(const Trace& trace, int n, bool shadows, NoiseModel noise, float sigma) {
+    if (!shadows) return strictPersistence(trace, n, noise, sigma);
     const int m = std::min(n, 7);
     std::array<float, 8> surround{};
-    const int rays[] = {-w-1, -w, -w+1, -1, 1, w-1, w, w+1};
     for (int i = 0; i < m; ++i) {
-        const auto& f = *samples[i * (n - 1) / (m - 1)];
-        for (int k = 0; k < 8; ++k) surround[k] += samples.read(f, site + 2 * rays[k], lane);
+        const int t = i * (n - 1) / (m - 1);
+        for (int k = 0; k < 8; ++k) surround[k] += trace.ray(t, k, 2);
     }
     std::sort(surround.begin(), surround.end());
     const float bg = (surround[3] + surround[4]) / (2 * m);
-    if (bg >= shadowCeiling) return strictPersistence(samples, site, sensor, noise, sigma);
+    if (bg >= shadowCeiling) return strictPersistence(trace, n, noise, sigma);
     const float unit = std::max(.001f, std::sqrt(float(noise.s * bg + noise.o)));
     const float limit = sigma * .5f * unit;
     int votes = 0, strong = 0;
     float sum = 0;
-    for (const auto* f : samples) {
-        const float excess = samples.read(*f, site, lane) - bg;
+    for (int i = 0; i < n; ++i) {
+        const float excess = trace.center(i) - bg;
         votes += excess > limit;
         strong += excess > 2 * limit;
         // A pair of extreme flashes must not carry an otherwise dark trace.
@@ -172,20 +186,19 @@ float persistence(const Samples& samples, size_t site, const Sensor& sensor, Noi
     // Permit a second outlier only for a tight cluster with a flat outer ring.
     if (surround[6] - surround[0] > .65f * excess * m) {
         if (surround[5] - surround[0] > .65f * excess * m) return 0;
-        for (int d : rays) {
+        for (int k = 0; k < 8; ++k) {
             float outer = 0;
             for (int i = 0; i < m; ++i)
-                outer += samples.read(*samples[i * (n - 1) / (m - 1)], site + 4 * d, lane);
+                outer += trace.ray(i * (n - 1) / (m - 1), k, 4);
             if (outer > (bg + .5f * excess) * m) return 0;
         }
     }
     float spill = 0, largest = 0;
-    for (int d : rays) {
+    for (int k = 0; k < 8; ++k) {
         float delta = 0;
-        const int color = samples.lane(site + d);
         for (int i = 0; i < m; ++i) {
-            const auto& f = *samples[i * (n - 1) / (m - 1)];
-            delta += samples.read(f, site + d, color) - samples.read(f, site + 3 * d, color);
+            const int t = i * (n - 1) / (m - 1);
+            delta += trace.ray(t, k, 1) - trace.ray(t, k, 3);
         }
         spill += std::abs(delta);
         largest = std::max(largest, std::abs(delta));
@@ -223,7 +236,7 @@ std::vector<size_t> selectCandidates(const uint32_t* words, size_t planeWords, s
 }
 
 std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, const Sensor& sensor,
-                                                 const PackedReference& reference, const Samples& samples,
+                                                 const PackedReference& reference, const BurstFrame& alternate, bool shadows,
                                                  NoiseModel noise, float threshold, unsigned budget, HotPixelStats& stats) {
     const auto geometry = geometryFor(sensor);
     const int width = geometry.rawHalfWidth + geometry.shiftX;
@@ -231,8 +244,6 @@ std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, 
     auto& gpu = context.device();
     const size_t pixels = size_t(sensor.width) * sensor.height;
     const unsigned planeWords = unsigned((pixels + 31) / 32);
-    const auto& alternate = *samples[samples.size() / 2];
-    const bool shadows = useShadowVotes(samples, noise);
     const unsigned packedBits = alternate.packedBits;
     const size_t bytes = packedBits ? (uint64_t(pixels) * packedBits + 7) / 8 : pixels * 2;
     const size_t probeWords = shadows ? (bytes + 3) / 4 : 1;
@@ -299,6 +310,32 @@ std::vector<std::size_t> detectHotPixelCandidates(gpu::ComputeContext& context, 
     return selectCandidates(cached.data(), planeWords, budget, stats);
 }
 
+// A single full-resolution scratch plane suffices. Read the proposal probe
+// first, but store samples in their original temporal order for identical sums.
+void gatherTraces(BurstState& state, const Samples& samples, const Rays& rays, bool shadows,
+                  const std::vector<size_t>& sites, size_t first, size_t last,
+                  std::vector<uint16_t>& scratch, std::vector<uint16_t>& traces) {
+    const size_t stride = (last - first) * SparseTrace::words(shadows);
+    const int radius = shadows ? 4 : 3;
+    traces.resize(samples.size() * stride);
+    const size_t probe = shadows ? samples.size() / 2 : 0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const size_t t = (probe + i) % samples.size();
+        const size_t index = samples[t] - state.frames.data();
+        const bool reuseProbe = shadows && first == 0 && i == 0;
+        if (index && !reuseProbe) state.loadNormalized(index, scratch);
+        const auto& pixels = index ? scratch : state.frames.front().pixels;
+        auto* dest = traces.data() + t * stride;
+        for (size_t j = first; j < last; ++j) {
+            const size_t site = sites[j];
+            *dest++ = pixels[site];
+            for (int r = 1; r <= radius; ++r)
+                for (int d : rays) *dest++ = pixels[site + r * d];
+        }
+        if (index && last == sites.size()) state.cacheSample(index, scratch);
+    }
+}
+
 HotPixelMap detect(BurstState& state, const Samples& samples, HotPixelStats& stats) {
     const auto& opt = state.options;
     const auto& settings = opt.tunables;
@@ -307,21 +344,49 @@ HotPixelMap detect(BurstState& state, const Samples& samples, HotPixelStats& sta
     // learned read-noise estimate must not turn ordinary shadows into defects.
     const auto noise = opt.sensorNoise.o > 0 ? opt.sensorNoise : state.result.appliedNoise;
     const float sigma = std::max(6.f, 4 * float(settings.detectThr));
+    const bool shadows = useShadowVotes(samples, noise);
+    const auto& middle = *samples[samples.size() / 2];
+    BurstFrame scratch;
+    const size_t probeIndex = &middle - state.frames.data();
+    if (state.loader && shadows) state.loadNormalized(probeIndex, scratch.pixels);
     const auto candidates = detectHotPixelCandidates(state.context, opt.sensor, state.reference,
-            samples, noise, sigma * .5f, settings.MAX_HOT_PIXELS, stats);
+            state.loader ? scratch : middle, shadows, noise, sigma * .5f, settings.MAX_HOT_PIXELS, stats);
+    if (candidates.empty()) {
+        if (state.loader && shadows) state.cacheSample(probeIndex, scratch.pixels);
+        return {};
+    }
+    const Rays rays = {-width-1, -width, -width+1, -1, 1, width-1, width, width+1};
+    const int n = int(samples.size());
     std::vector<float> scores(candidates.size());
-    auto verify = [&](size_t first, size_t last) {
-        for (size_t i = first; i < last; ++i)
-            scores[i] = persistence(samples, candidates[i], opt.sensor, noise, sigma);
-    };
-    if (candidates.size() >= 4096) {
-        const size_t chunk = candidates.size() / 3;
-        auto a = std::async(std::launch::async, verify, 0, chunk);
-        auto b = std::async(std::launch::async, verify, chunk, 2 * chunk);
-        verify(2 * chunk, candidates.size());
-        a.get();
-        b.get();
-    } else verify(0, candidates.size());
+    // At most 15 samples x 33 half words x 65536 sites (<62 MiB). The default
+    // proposal budget fits in one pass. Larger budgets never truncate votes.
+    const size_t batch = state.loader ? 65536 : candidates.size();
+    std::vector<uint16_t> traces;
+    for (size_t first = 0; first < candidates.size(); first += batch) {
+        const auto last = std::min(first + batch, candidates.size());
+        if (state.loader) gatherTraces(state, samples, rays, shadows, candidates, first, last, scratch.pixels, traces);
+        auto verify = [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                if (state.loader) {
+                    const size_t words = SparseTrace::words(shadows);
+                    SparseTrace trace{traces.data() + (i - first) * words, (last - first) * words};
+                    scores[i] = persistence(trace, n, shadows, noise, sigma);
+                } else {
+                    const size_t site = candidates[i];
+                    ResidentTrace trace{samples, rays, site, samples.lane(site)};
+                    scores[i] = persistence(trace, n, shadows, noise, sigma);
+                }
+            }
+        };
+        if (last - first >= 4096) {
+            const size_t chunk = (last - first) / 3;
+            auto a = std::async(std::launch::async, verify, first, first + chunk);
+            auto b = std::async(std::launch::async, verify, first + chunk, first + 2 * chunk);
+            verify(first + 2 * chunk, last);
+            a.get();
+            b.get();
+        } else verify(first, last);
+    }
     HotPixelMap confirmed;
     for (size_t i = 0; i < candidates.size(); ++i) {
         const auto site = candidates[i];
@@ -488,14 +553,19 @@ void RepairHotPixels::run(BurstState& state) {
     stats = {};
     if (sensor.cfa < 0 || sensor.cfa > 3 || sensor.width < 10 || sensor.height < 10) return;
     Samples samples(sensor);
+    auto matches = [&](const BurstFrame& f) { return f.exposureNs == ref.exposureNs && f.iso == ref.iso; };
+    uint64_t matching = 0;
     for (const auto& f : frames) {
         if (f.cropOrigin != ref.cropOrigin || f.binned != ref.binned) return;
-        if (f.exposureNs == ref.exposureNs && f.iso == ref.iso) samples.push_back(&f);
+        if (matches(f)) ++matching;
     }
-    // Bound the sparse CPU work, keeping samples spread across the burst.
-    if (samples.size() > maxSamples) {
-        for (size_t i = 0; i < maxSamples; ++i) samples[i] = samples[i * (samples.size() - 1) / (maxSamples - 1)];
-        samples.resize(maxSamples);
+    // Select the same evenly spaced ranks without retaining a pointer per frame.
+    uint64_t rank = 0;
+    for (const auto& f : frames) {
+        if (!matches(f)) continue;
+        if (matching <= maxSamples || rank == samples.size() * (matching - 1) / (maxSamples - 1))
+            samples.push_back(&f);
+        ++rank;
     }
     const bool search = settings.enableHotPixelDetection && samples.size() >= 3;
     HotPixelMap history;
@@ -508,7 +578,7 @@ void RepairHotPixels::run(BurstState& state) {
     // input in place: doing so would hide real defects and decay their confidence.
     // A local promise also unblocks the worker on exception before its owner joins.
     std::optional<std::promise<FrameRepair>> pending;
-    if (search && state.useHalide && !history.empty()) {
+    if (search && !state.loader && state.useHalide && !history.empty()) {
         std::vector<size_t> sites;
         auto prior = makeRepairs(sensor, frames, history, {}, sites);
         if (std::any_of(prior.begin(), prior.end(), [&](const Repair& r) { return r.minExposureNs <= ref.exposureNs; })) {
@@ -526,7 +596,7 @@ void RepairHotPixels::run(BurstState& state) {
         }
     }
     auto found = search ? detect(state, samples, stats) : HotPixelMap{};
-    if (search && settings.updateHotPixelMap && !stats.rejectedOverfull && !opt.hotPixelDirectory.empty() &&
+    if (search && !state.loader && settings.updateHotPixelMap && !stats.rejectedOverfull && !opt.hotPixelDirectory.empty() &&
         ref.exposureNs > 0 && ref.iso > 0) {
         // A reset or another capture may have committed during detection. Learn
         // against current storage, not the provisional alignment snapshot.
@@ -544,8 +614,8 @@ void RepairHotPixels::run(BurstState& state) {
             int count = repairFrame(f, repairs, noise);
             if (stats) stats->correctedPerFrame[index] = count;
         };
-        // Halide owns every alternate, including already normalized inputs.
-        const size_t count = state.useHalide ? 1 : frames.size();
+        // Packed and loader-backed alternates are repaired when consumed, even without Halide.
+        const size_t count = state.streamAlternates ? 1 : frames.size();
         for (size_t i = 0; i < count; ++i) state.repairFrame(frames[i], i);
         refreshRepairedReference(state.reference, sensor, state.result.geometry, ref, sites);
     }

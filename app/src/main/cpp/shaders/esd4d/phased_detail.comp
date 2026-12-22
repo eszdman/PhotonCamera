@@ -8,7 +8,8 @@ layout(push_constant) uniform Parameters {
     float noiseO;
 };
 #include "rapid_stencil.glsl"
-layout(rgba16f,binding=0) uniform readonly image2D Stable;
+#include "accumulator.glsl"
+layout(ESD_ACCUMULATOR_FORMAT,binding=0) uniform readonly image2D Stable;
 layout(r32f,binding=1) uniform readonly image2D StableMass;
 layout(r32f,binding=2) uniform readonly image2D StableSquares;
 layout(rgba32f,binding=3) uniform readonly image2D Mass;

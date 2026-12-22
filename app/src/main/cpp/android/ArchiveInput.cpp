@@ -13,12 +13,15 @@
 #include <android/log.h>
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <unordered_map>
 #include <stdexcept>
 
 namespace {
 using namespace photon::post;
 using namespace photon::esd4d;
-struct Collector {
+struct Collector final : FrameLoader {
+    explicit Collector(PostPipelineSettings& p) : post(p) {}
     PostPipelineSettings& post;
     std::string outputPath;
     MergedDngProfile profile{};
@@ -26,6 +29,19 @@ struct Collector {
     std::vector<BurstFrame> frames;
     photon::crawstill::VideoInput video;
     std::vector<int> takeDefects, frameDefects;
+    std::unique_ptr<photon::crawstill::IndexedReader> reader;
+    std::unordered_map<size_t, std::vector<int>> defects;
+
+    void load(size_t sourceIndex, std::vector<uint16_t>& pixels) override {
+        photon::crawstill::FrameTiming timing{};
+        reader->load(sourceIndex, pixels, &timing);
+        recordCrawTiming(timing);
+        const auto& sensor = options.sensor;
+        const auto it = defects.find(sourceIndex);
+        static const std::vector<int> none;
+        photon::crawstill::repairHotPixels(pixels, sensor.width, sensor.height, takeDefects,
+                                          it == defects.end() ? none : it->second);
+    }
     photon::CaptureTimings crawInput;
     uint64_t crawDecodeTotalNs = 0, crawDecodeMaxNs = 0;
     size_t crawFrames = 0;
@@ -169,7 +185,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
     } catch(const std::exception& e) { report(env,e); }
 }
 extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_postpipeline_BurstReprocessor_readCraw(
-        JNIEnv* env,jobject self,jlong h,jbyteArray filename,jlong availableBytes) {
+        JNIEnv* env,jobject self,jlong h,jbyteArray filename,jint fd,jlong availableBytes) {
     try {
         auto& c=collector(h); auto cls=env->GetObjectClass(self);
         auto meta=env->GetMethodID(cls,"readMeta","(J[B)I"); check(env);
@@ -178,18 +194,30 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
         bool selectByExposure=false;
         size_t anchor=0;
         double defaultAperture=0, defaultFocalLength=0;
-        photon::crawstill::read(path(env,filename),[&](const std::string& json){
+        using photon::crawstill::IndexedReader;
+        c.reader = fd >= 0 ? std::make_unique<IndexedReader>(fd)
+                           : std::make_unique<IndexedReader>(path(env,filename));
+        c.options.loader = &c;
+        auto progress = env->GetMethodID(cls,"onReplayProgress","(II)Z"); check(env);
+        // The nested JNI local reference is only valid during this scan.
+        uint64_t defectBytes = 0;
+        auto scanStart = photon::CaptureTimings::Clock::now();
+        c.reader->scan([&](const std::string& json){
             auto a=utf8(env,json); const auto mode=env->CallIntMethod(self,meta,h,a); env->DeleteLocalRef(a); check(env);
             // RawLens stills (-1) need the video exposure selection but not video chunks.
             selectByExposure=mode!=0;
             if (mode>0) c.video.bitDepth=mode;
             defaultAperture=c.profile.aperture;
             defaultFocalLength=c.profile.focalLength;
-        },[&](const std::string& json,photon::crawstill::Frame&& f){
+        },[&](const std::string& json,size_t sourceIndex,int width,int height,int cfa){
+            if (sourceIndex % 32 == 0) {
+                const bool keep = env->CallBooleanMethod(self,progress,0,0); check(env);
+                if (!keep) throw std::runtime_error("CRAW replay cancelled");
+            }
             auto a=utf8(env,json); auto info=static_cast<jdoubleArray>(env->CallObjectMethod(self,frameInfo,h,a)); check(env); env->DeleteLocalRef(a);
             if (selectByExposure && !info) return; // no matching Camera2 result
             auto& s=c.options.sensor;
-            if(f.width!=s.width || f.height!=s.height || f.cfa!=s.cfa) throw std::runtime_error("CRAW geometry does not match calibration");
+            if(width!=s.width || height!=s.height || cfa!=s.cfa) throw std::runtime_error("CRAW geometry does not match calibration");
             double v[6]; env->GetDoubleArrayRegion(info,0,6,v); check(env); env->DeleteLocalRef(info);
             // Legacy archives already store frames in merge order.
             const size_t target = v[5] == -1 ? c.frames.size() : size_t(int(v[5]));
@@ -201,15 +229,41 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
                 c.profile.aperture=std::isfinite(v[3]) && v[3]>0 ? v[3] : defaultAperture;
                 c.profile.focalLength=std::isfinite(v[4]) && v[4]>0 ? v[4] : defaultFocalLength;
             }
-            photon::crawstill::repairHotPixels(f, c.takeDefects, c.frameDefects);
-            c.frameDefects.clear();
-            c.append(std::move(f.pixels),SampleFormat::SensorU16,int(v[0]),float(v[1]));
+            if (!c.frameDefects.empty()) {
+                defectBytes += c.frameDefects.size() * sizeof(int);
+                c.defects.emplace(sourceIndex, std::move(c.frameDefects));
+                c.frameDefects.clear();
+            }
+            // Metadata is small, not free. Include growth room for the vectors,
+            // schedule and optional per-frame defects, even on untrusted inputs.
+            const uint64_t metadataBytes = defectBytes + (c.frames.size() + 1ull) * (2 * sizeof(BurstFrame) + 96);
+            if (metadataBytes > uint64_t(availableBytes) / 4 || c.frames.size() >= INT32_MAX)
+                throw std::runtime_error("CRAW frame metadata exceeds memory budget");
+            c.append({},SampleFormat::SensorU16,int(v[0]),float(v[1]));
+            c.frames.back().sourceIndex = sourceIndex;
             // Match shutter times for temporal voting, but never train the local sensor from an archive.
             const double exposureNs = v[2] * 1e9;
             if (exposureNs > 0 && exposureNs < double(INT64_MAX)) c.frames.back().exposureNs = std::llround(exposureNs);
-        },[&](const photon::crawstill::FrameTiming& timing){
-            c.recordCrawTiming(timing);
         }, availableBytes, &c.video);
+        c.crawInput.add("indexAndMetadata", photon::CaptureTimings::Clock::now() - scanStart);
+        // All frame payloads are deferred. Reserve for the largest one, bounded
+        // CPU planes and the reference guide/packed quads, never N decoded images.
+        const auto& sensor = c.options.sensor;
+        const uint64_t plane = uint64_t(sensor.width) * sensor.height * sizeof(uint16_t);
+        const auto& settings = c.options.tunables;
+        const auto pool = std::clamp(settings.frameBuffers, 2, 4);
+        const auto planes = std::min<size_t>(pool, c.frames.size());
+        const uint64_t extended = settings.extendedPrecision ?
+                plane * (settings.mergeType == MergeType::phased ? 4 : 2) : 0;
+        const uint64_t detector = settings.enableHotPixelCorrection && settings.enableHotPixelDetection &&
+                c.frames.size() >= 3 ? plane + std::min<size_t>(c.frames.size(), 15) * 66ull *
+                std::min<uint64_t>({uint64_t(settings.MAX_HOT_PIXELS), 65536, plane / 2}) : 0;
+        // Detection scratch is gone before Vulkan accumulation begins. This is
+        // an input budget, not a guarantee of device memory for the full graph.
+        const uint64_t working = c.reader->maxPayloadBytes() + plane * (planes + 2) + defectBytes +
+                c.frames.capacity() * sizeof(BurstFrame) + c.frames.size() * 32ull + c.reader->frameCount() * 16ull +
+                std::max(detector, extended);
+        if (working > uint64_t(availableBytes)) throw std::runtime_error("Not enough memory for CRAW working buffers");
         if (selectByExposure) {
             if (c.frames.empty()) throw std::runtime_error("CRAW has no matched capture metadata");
             // Anchor on the lowest ISO × shutter product, preserving the relative order
@@ -219,7 +273,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             for (auto& frame:c.frames) frame.layerMultiplier/=base;
             return;
         }
-        // Swap frame owners, never copy decoded pixels. Each cycle must terminate
+        // Reorder descriptors, not pixels. Each cycle must terminate
         // at a distinct index; duplicates and out-of-range targets are invalid.
         for (size_t i=0; i<mergeOrder.size(); ++i) {
             while (mergeOrder[i] != i) {
@@ -250,8 +304,8 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     auto method=env->GetMethodID(cls,"collect","(J)V"); check(env);
     env->CallVoidMethod(archive,method,reinterpret_cast<jlong>(&c)); check(env);
     if(c.frames.empty()) throw std::runtime_error("Empty burst archive");
-    // Live capture already has the input frames when it starts the merge.
-    // Keep archive I/O and frame decompression outside that same boundary.
+    // Archive time now covers the scan. Streaming I/O/decode overlaps merge;
+    // report it separately rather than double-counting it in the wall clock.
     const auto mergeStart = Clock::now();
     const auto archiveNs = std::chrono::duration_cast<std::chrono::nanoseconds>(mergeStart - archiveStart).count();
     photon::CaptureTimings wall, gpu, alignment;
@@ -274,8 +328,16 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     DngInput out; out.size={opt.sensor.width,opt.sensor.height};
     const auto frameCount=c.frames.size();
     c.profile.iso=c.frames.front().iso;
+    if (c.reader) {
+        auto progress = env->GetMethodID(cls,"onReplayProgress","(II)Z"); check(env);
+        opt.progress = [=](size_t completed, size_t total) {
+            const bool keep = env->CallBooleanMethod(archive,progress,jint(completed),jint(total)); check(env);
+            if (!keep) throw std::runtime_error("CRAW replay cancelled");
+        };
+        opt.progress(0, frameCount);
+    }
     // Match live lookup at the final anchor ISO, but never train history on replay.
-    if (c.crawFrames && opt.tunables.enableAdaptiveNoise && opt.tunables.enableNoiseStore) {
+    if (c.reader && opt.tunables.enableAdaptiveNoise && opt.tunables.enableNoiseStore) {
         auto lookup = env->GetMethodID(cls, "currentNoise", "(I)[F"); check(env);
         auto pair = static_cast<jfloatArray>(env->CallObjectMethod(archive, lookup, jint(c.profile.iso))); check(env);
         if (pair) {
@@ -288,13 +350,17 @@ DngInput mergeArchive(JNIEnv* env,jobject archive,jobject assets,const std::stri
     }
     wall.mark("prepareMerge");
     auto result=processBurst(opt,std::move(c.frames));
-    if (c.crawFrames) {
+    if (c.reader) {
+        c.reader.reset(); // Release compressed scratch and descriptor before output processing.
         const char* source = opt.calibration.prior ? "device_history" : result.measuredNoise ? "guide" :
                 opt.sensorNoise.s > 0 ? "profile" : opt.tunables.enableAdaptiveNoise ? "dark_default" : "none";
         __android_log_print(ANDROID_LOG_DEBUG, "CrawReplay",
-                "ISO=%d adaptive=%d source=%s guideConfidence=%.3f S=%g O=%g frames=%zu",
+                "ISO=%d adaptive=%d source=%s guideConfidence=%.3f S=%g O=%g frames=%zu "
+                "decodes=%zu frameCacheHits=%zu pool=%d prefetch=%d fp32=%d",
                 int(c.profile.iso), int(opt.tunables.enableAdaptiveNoise), source, result.noiseConfidence,
-                result.appliedNoise.s, result.appliedNoise.o, frameCount);
+                result.appliedNoise.s, result.appliedNoise.o, frameCount, c.crawFrames, result.frameCacheHits,
+                opt.tunables.frameBuffers, int(opt.tunables.prefetchCraw && usesHalideAlignment(opt,frameCount)),
+                int(opt.tunables.extendedPrecision));
     }
     out.pixels=std::move(result.normalizedBayer);
     p.takeKernelMap(result);

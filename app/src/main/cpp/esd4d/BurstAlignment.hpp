@@ -5,8 +5,6 @@
 #pragma once
 
 #include "Burst.hpp"
-#include <array>
-#include <atomic>
 #include <condition_variable>
 #include <future>
 #include <mutex>
@@ -25,12 +23,14 @@ struct AlignmentPreview {
     std::future<FrameRepair> repairs;
 };
 
+std::vector<std::size_t> mergeOrder(const std::vector<BurstFrame>&);
 void startAlignment(BurstState&, AlignmentPreview preview = {});
 
 struct MatchedFrame {
     size_t index;
     BurstFrame frame;
     Warp warp;
+    std::size_t position; // Schedule position owns its ring slot until packBayer finishes.
 };
 
 // Owns the matcher and its schedule for one burst. The options and frames must
@@ -47,25 +47,35 @@ class BurstAlignment {
     // Return its pixels after staging the upload, before requesting the next frame.
     std::optional<MatchedFrame> awaitNextFrame();
     void releasePixels(MatchedFrame&);
+    // Only after staging the final alternate. Reuse its storage for readback.
+    std::vector<std::uint16_t> takeOutputPlane();
 
   private:
     const MotionProvider& motion_;
     std::vector<BurstFrame>& frames_;
     std::vector<std::size_t> order_;
     std::size_t nextPosition_ = 0;
-#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
-    // One plane being matched, one ready and one being packed. Empty slots
-    // allocate lazily; only streamed packed frames participate in this pool.
-    std::array<std::vector<std::uint16_t>, 3> planes_;
-    std::size_t available_ = planes_.size();
-    std::mutex planeMutex_;
-    std::condition_variable planeReady_;
-    std::vector<bool> streamed_;
-    std::size_t remaining_ = 0;
-    std::atomic<bool> stop_{false};
-    std::vector<std::future<Warp>> fields_;
-    std::future<void> worker_;
-#endif
+    struct Slot {
+        // Producer -> matcher -> caller. Only the caller can free a slot again.
+        bool inUse = false, recycle = false;
+        std::vector<std::uint16_t> plane;
+        Warp warp;
+    };
+    BurstState& state_;
+    std::vector<Slot> slots_;
+    // Slots impose backpressure, but any returned plane can serve the next slot.
+    std::vector<std::vector<std::uint16_t>> freePlanes_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::size_t loaded_ = 0, matched_ = 0, released_ = 0;
+    bool stop_ = false;
+    std::exception_ptr error_;
+    std::future<void> worker_, prefetch_;
+    CaptureTimings::Duration bufferWait_{}, planeTime_{}, decodeTime_{};
+
+    void run(AlignmentPreview preview, FrameRepair repair);
+    bool prepare(std::size_t position);
+    void stop(std::exception_ptr error = {});
 };
 
 } // namespace photon::esd4d

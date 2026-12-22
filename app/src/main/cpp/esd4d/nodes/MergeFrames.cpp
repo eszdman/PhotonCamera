@@ -69,6 +69,11 @@ struct MergeFramesSettings {
             "Scales the noise model fed to the kernel network",
             0.1, 20.0, 0.05)
     float noiseMpy = 1.0f;
+
+    TUNABLE_OPTION("Merge", "Extended precision",
+            "Keep running estimates in 32-bit float for long bursts, including both Phased estimates. "
+            "Uses more GPU memory and bandwidth. Output remains 16-bit float")
+    bool extendedPrecision = false;
 };
 
 } // namespace photon::esd4d
@@ -90,7 +95,6 @@ class MergeFrames final : public BurstNode {
 };
 
 using WarpShader = shaders::warp;
-using CombineShader = shaders::combine;
 
 gpu::ShaderAsset<shaders::warp> warpShader(const Warp& warp, bool cfaCoverage) {
     using namespace assets;
@@ -112,12 +116,10 @@ gpu::ShaderAsset<shaders::warp> warpShader(const Warp& warp, bool cfaCoverage) {
     throw std::invalid_argument("Unknown CFA sampler");
 }
 
-gpu::ShaderAsset<CombineShader> combineShader(CombineMode mode) {
-    // CFA coverage uses combine_pooled.comp with CFA_COVERAGE enabled.
-    if (mode == CombineMode::coverage) return assets::combine_coverage;
-    if (mode == CombineMode::scheduled) return assets::combine_scheduled;
-    // The robust shader is combine_pooled.comp on Android and combine.comp on desktop.
-    return assets::combine;
+template <class Asset>
+Asset combineShader(CombineMode mode, Asset robust, Asset coverage, Asset scheduled) {
+    if (mode == CombineMode::coverage) return coverage;
+    return mode == CombineMode::scheduled ? scheduled : robust;
 }
 
 template <class Parameters>
@@ -141,7 +143,7 @@ void setWarpParameters(Program& warp, const Geometry& g, const Warp& field, floa
     warp.setVars(p);
 }
 
-template <class Program>
+template <class CombineShader, class Program>
 void setCombineParameters(Program& combine, const MergeQueue::Recording& frame, float noiseS, float noiseO,
                           float exposure) {
     const auto& g = frame.geometry;
@@ -168,21 +170,27 @@ void recordRapid(MergeQueue::Recording& gpu, const Warp& field, float noiseS, fl
          .writeTo(ProxyPass::Proxy(gpu.aligned));
     gpu.syncProxy();
 
-    using T = shaders::rapid;
-    const auto asset = field.motionModel == MotionModel::flowNet ? assets::rapid_flow :
-                       field.motionModel == MotionModel::gyro ? assets::rapid_gyro : assets::rapid;
-    T::Parameters p{};
-    setMotion(p, gpu.geometry, field, exposure);
-    p.noiseS = noiseS;
-    p.noiseO = noiseO;
-    p.frameIndex = gpu.frameIndex;
-    p.squaredSupportEnabled = gpu.trackSupport;
-    auto merge = gpu.useProgram(gpu.combinePass, asset);
-    merge.setVars(p);
-    merge.bindInputs(T::Base(gpu.previous), T::Source(gpu.source), T::Motion(gpu.motion),
-                     T::Reference(gpu.rapid.reference), T::Stencil(gpu.rapid.stencil), T::Proxy(gpu.aligned),
-                     T::Support(gpu.support), T::SquaredSupport(gpu.squaredSupport))
-         .writeTo(T::Output(gpu.next));
+    auto variant = [&](auto tiles, auto flow, auto gyro) {
+        return field.motionModel == MotionModel::flowNet ? flow : field.motionModel == MotionModel::gyro ? gyro : tiles;
+    };
+    recordPrecision(gpu.extendedPrecision,
+                    variant(assets::rapid, assets::rapid_flow, assets::rapid_gyro),
+                    variant(assets::rapid_fp32, assets::rapid_flow_fp32, assets::rapid_gyro_fp32),
+                    [&](auto shader, auto asset) {
+        using T = decltype(shader);
+        typename T::Parameters p{};
+        setMotion(p, gpu.geometry, field, exposure);
+        p.noiseS = noiseS;
+        p.noiseO = noiseO;
+        p.frameIndex = gpu.frameIndex;
+        p.squaredSupportEnabled = gpu.trackSupport;
+        auto merge = gpu.useProgram(gpu.combinePass, asset);
+        merge.setVars(p);
+        merge.bindInputs(T::Base(gpu.previous), T::Source(gpu.source), T::Motion(gpu.motion),
+                         T::Reference(gpu.rapid.reference), T::Stencil(gpu.rapid.stencil), T::Proxy(gpu.aligned),
+                         T::Support(gpu.support), T::SquaredSupport(gpu.squaredSupport))
+             .writeTo(T::Output(gpu.next));
+    });
     if (gpu.guardNext) gpu.syncProxy(); // Finish all stencil reads before warp overwrites aligned.
 }
 
@@ -206,27 +214,35 @@ void recordWarpAndCombine(MergeQueue::Recording& gpu, CombineMode mode, const Wa
     }
     if (mode == CombineMode::phased) {
         gpu.mark("phasedGuard");
-        using Guard = shaders::phased_guard;
-        auto guard = gpu.useProgram(gpu.guardPass, assets::phased_guard);
-        guard.setVar(Guard::rawHalf, {gpu.geometry.rawHalfWidth, gpu.geometry.rawHalfHeight});
-        guard.setVar(Guard::cfaShift, {gpu.geometry.shiftX, gpu.geometry.shiftY});
-        guard.setVar(Guard::noiseS, noiseS);
-        guard.setVar(Guard::noiseO, noiseO);
-        guard.setVar(Guard::exposure, exposure);
-        guard.setVar(Guard::frameIndex, gpu.frameIndex);
-        guard.bindInputs(Guard::Base(gpu.guardPrevious), Guard::Aligned(samples),
-                         Guard::Stencil(gpu.rapid.stencil), Guard::Support(gpu.guardSupport),
-                         Guard::SquaredSupport(gpu.guardSquares)).writeTo(Guard::Output(gpu.guardNext));
+        recordPrecision(gpu.extendedPrecision, assets::phased_guard, assets::phased_guard_fp32, [&](auto shader, auto asset) {
+            using Guard = decltype(shader);
+            auto guard = gpu.useProgram(gpu.guardPass, asset);
+            guard.setVar(Guard::rawHalf, {gpu.geometry.rawHalfWidth, gpu.geometry.rawHalfHeight});
+            guard.setVar(Guard::cfaShift, {gpu.geometry.shiftX, gpu.geometry.shiftY});
+            guard.setVar(Guard::noiseS, noiseS);
+            guard.setVar(Guard::noiseO, noiseO);
+            guard.setVar(Guard::exposure, exposure);
+            guard.setVar(Guard::frameIndex, gpu.frameIndex);
+            guard.bindInputs(Guard::Base(gpu.guardPrevious), Guard::Aligned(samples),
+                             Guard::Stencil(gpu.rapid.stencil), Guard::Support(gpu.guardSupport),
+                             Guard::SquaredSupport(gpu.guardSquares)).writeTo(Guard::Output(gpu.guardNext));
+        });
         return;
     }
     gpu.mark("combine");
-    auto combine = gpu.useProgram(gpu.combinePass, combineShader(mode));
-    setCombineParameters(combine, gpu, noiseS, noiseO, exposure);
-    combine.bindInputs(CombineShader::Base(gpu.previous), CombineShader::Aligned(samples),
-                       CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap),
-                       CombineShader::AlignedCoverage(gpu.alignedCoverage), CombineShader::LaneSupport(gpu.laneSupport),
-                       CombineShader::SquaredSupport(gpu.squaredSupport))
-           .writeTo(CombineShader::Output(gpu.next));
+    recordPrecision(gpu.extendedPrecision,
+                    combineShader(mode, assets::combine, assets::combine_coverage, assets::combine_scheduled),
+                    combineShader(mode, assets::combine_fp32, assets::combine_coverage_fp32, assets::combine_scheduled_fp32),
+                    [&](auto shader, auto asset) {
+        using CombineShader = decltype(shader);
+        auto combine = gpu.useProgram(gpu.combinePass, asset);
+        setCombineParameters<CombineShader>(combine, gpu, noiseS, noiseO, exposure);
+        combine.bindInputs(CombineShader::Base(gpu.previous), CombineShader::Aligned(samples),
+                           CombineShader::Support(gpu.support), CombineShader::KernelMap(gpu.kernelMap),
+                           CombineShader::AlignedCoverage(gpu.alignedCoverage), CombineShader::LaneSupport(gpu.laneSupport),
+                           CombineShader::SquaredSupport(gpu.squaredSupport))
+               .writeTo(CombineShader::Output(gpu.next));
+    });
 }
 } // namespace
 
@@ -254,7 +270,7 @@ void MergeFrames::run(BurstState& state) {
         });
     MergeQueue queue(state.context, geometry, std::exchange(state.reference.quads, {}),
                      state.result.kernelMap, mode, track, float(noise.s), float(noise.o),
-                     options.timings, options.mergeGpuTimings);
+                     options.timings, options.mergeGpuTimings, settings.extendedPrecision);
     state.mark(useRapid ? "submitAndWaitRapidCache" : "referenceUpload");
     alignment.releaseReferenceForMerge();
     const float strength = std::exp2(settings.mergeStrength);
@@ -302,12 +318,13 @@ void MergeFrames::run(BurstState& state) {
         matched.reset();
         state.mark("releaseFrame");
     }
+    auto output = alignment.takeOutputPlane();
     state.mark("alignmentWait");
     if (phased && state.frames.size() > 1) {
         queue.finishPhased(float(noise.s), float(noise.o), options.timings, options.mergeGpuTimings);
         state.mark("phasedSelect");
     }
-    state.result.normalizedBayer = queue.normalizedBayer(options.timings);
+    state.result.normalizedBayer = queue.normalizedBayer(options.timings, std::move(output));
     state.mark("unpackOutput");
     if (track) {
         auto info = std::make_shared<DenoiseSupport>();

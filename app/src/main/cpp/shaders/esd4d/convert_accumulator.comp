@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "workgroup.glsl"
+layout(push_constant) uniform Parameters { ivec2 extent; };
+#if EXPAND_REFERENCE
+layout(rgba16f,binding=0) uniform readonly image2D Input;
+layout(rgba32f,binding=1) uniform writeonly image2D Output;
+#else
+layout(rgba32f,binding=0) uniform readonly image2D Input;
+layout(rgba16f,binding=1) uniform writeonly image2D Output;
+#endif
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,extent))) return;
+    vec4 value = imageLoad(Input,p);
+#if !EXPAND_REFERENCE
+    // As in Phased selection, round explicitly on GPUs that truncate half image stores.
+    value = vec4(unpackHalf2x16(packHalf2x16(value.xy)), unpackHalf2x16(packHalf2x16(value.zw)));
+#endif
+    imageStore(Output,p,value);
+}

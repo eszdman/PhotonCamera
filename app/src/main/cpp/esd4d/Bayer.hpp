@@ -27,7 +27,8 @@ PackedQuads packBayer(const Sensor&, const std::vector<std::uint16_t>& pixels, S
                       float referenceExposure);
 void packBayerInto(const Sensor&, const std::vector<std::uint16_t>& pixels, SampleFormat,
                    float referenceExposure, std::uint32_t* destination, std::size_t words);
-std::vector<std::uint16_t> unpackBayer(const Geometry&, const std::uint32_t* packed, std::size_t words);
+std::vector<std::uint16_t> unpackBayer(const Geometry&, const std::uint32_t* packed, std::size_t words,
+                                       std::vector<std::uint16_t> out = {});
 std::vector<std::uint16_t> unpackBayer(const Geometry&, const PackedQuads&);
 std::vector<std::uint16_t> prewarpBayer(const Sensor&, const std::vector<std::uint16_t>& normalized,
                                         const std::array<float, 9>& homography);

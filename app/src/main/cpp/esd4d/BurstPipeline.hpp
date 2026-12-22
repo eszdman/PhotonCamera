@@ -16,9 +16,14 @@ struct BurstState {
     const BurstOptions& options;
     std::vector<BurstFrame>& frames;
     bool useHalide;
+    FrameLoader* loader = options.loader;
+    bool streamAlternates = useHalide || loader;
+    void loadNormalized(std::size_t index, std::vector<std::uint16_t>& destination);
+    void cacheSample(std::size_t index, std::vector<std::uint16_t>& pixels);
+    std::vector<std::size_t> order;
     BurstResult result{};
     PackedReference reference;
-    // The Halide worker repairs alternates after decode and before matching.
+    // The streaming worker repairs alternates after decode and before matching.
     FrameRepair repairFrame;
     std::optional<BurstAlignment> alignment;
 

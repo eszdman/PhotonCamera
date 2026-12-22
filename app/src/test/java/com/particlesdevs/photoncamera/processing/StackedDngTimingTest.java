@@ -9,6 +9,7 @@ import com.particlesdevs.photoncamera.api.Settings;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.SettingsManager;
 
 import org.junit.Test;
 import org.mockito.MockedStatic;
@@ -64,6 +65,8 @@ public class StackedDngTimingTest {
         try (MockedStatic<PhotonCamera> camera = mockStatic(PhotonCamera.class);
              MockedStatic<PreferenceKeys> preferences = mockStatic(PreferenceKeys.class)) {
             camera.when(PhotonCamera::getSettings).thenReturn(new Settings());
+            SettingsManager manager = mock(SettingsManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+            camera.when(PhotonCamera::getSettingsManagerStatic).thenReturn(manager);
             data.setRenderedProcessing(parameters);
         }
         assertTrue(data.IMAGE_DESCRIPTION.contains("TotalProcessingTime=335ms\n MergeTime=250ms\n PostProcessingTime=85ms"));

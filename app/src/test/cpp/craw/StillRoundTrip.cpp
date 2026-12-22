@@ -1,9 +1,12 @@
 #include "StillReader.hpp"
 #include "CrawPreview.hpp"
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <craw/Writer.h>
+#include <fcntl.h>
 #include <fstream>
+#include <unistd.h>
 #include <iterator>
 #include <random>
 #include <stdexcept>
@@ -50,16 +53,21 @@ void mixedIndexTest(const char* path) {
         writer.close();
     };
     write(0); expectRejected(path);
-    write(129); expectRejected(path);
-    write(128);
+    // Cross both old count limits and several index pages, including non-frame chunks.
+    constexpr size_t count=1025;
+    write(count);
     size_t frames=0, timings=0;
-    // More than 128 entries, but only the frames consume decoded memory.
-    const uint64_t budget=(1u<<20)+128*pixels.size()*sizeof(uint16_t);
+    const uint64_t budget=(1u<<20)+count*pixels.size()*sizeof(uint16_t);
     photon::crawstill::read(path,[](const auto& s){if(s!="meta") throw std::runtime_error("META");},
         [&](const auto& s,auto f){
             if(s!=std::to_string(frames++) || f.pixels!=pixels) throw std::runtime_error("Mixed FRAM");
         },[&](const auto&){++timings;},budget);
-    if (frames!=128 || timings!=128) throw std::runtime_error("Mixed frame count");
+    if (frames!=count || timings!=count) throw std::runtime_error("Mixed frame count");
+    photon::crawstill::IndexedReader indexed(path);
+    indexed.scan([](const auto&){},[](const auto&,auto...){},32u<<10);
+    std::vector<uint16_t> last;
+    indexed.load(count-1,last);
+    if (last!=pixels) throw std::runtime_error("Large indexed burst");
 
     write(2);
     std::ifstream in(path,std::ios::binary);
@@ -91,6 +99,77 @@ void mixedIndexTest(const char* path) {
     corrupt(original.size()-20);  // index CRC
 }
 
+template<class F> void mustFail(F operation, const char* message) {
+    try { operation(); } catch (const std::runtime_error&) { return; }
+    throw std::runtime_error(message);
+}
+
+void indexedTest(const char* path) {
+    using namespace photon::crawstill;
+    craw::FrameDesc d;
+    d.width=64; d.height=32; d.tile=32; d.bitDepth=12; d.cfa=craw::Cfa::GBRG;
+    std::vector<uint16_t> plane(d.width*d.height);
+    auto* storage=plane.data();
+    craw::Writer writer(path,"meta",1);
+    for (unsigned i=0; i<3; ++i) {
+        std::fill(plane.begin(),plane.end(),300+i);
+        writer.addFrame(plane.data(),d.width,d,10+i,std::to_string(i));
+    }
+    writer.close();
+    std::ifstream in(path,std::ios::binary);
+    Bytes bytes((std::istreambuf_iterator<char>(in)),{});
+    in.close();
+    const size_t index=le32(bytes,bytes.size()-16);
+    const auto offset=[&](size_t i){return le32(bytes,index+28+i*24);};
+    const auto payload=std::max({le32(bytes,offset(0)+8),le32(bytes,offset(1)+8),le32(bytes,offset(2)+8)});
+    const auto meta=[](const auto& s){if (s!="meta") throw std::runtime_error("Indexed META");};
+    size_t seen=0;
+    auto info=[&](const auto& s,size_t i,int w,int h,int cfa) {
+        if (s!=std::to_string(i) || seen++!=i || w!=64 || h!=32 || cfa!=int(d.cfa))
+            throw std::runtime_error("Indexed frame description");
+    };
+    const auto budget=plane.size()*sizeof(uint16_t)+payload+3*16;
+    int fd=open(path,O_RDONLY);
+    if (fd<0 || lseek(fd,7,SEEK_SET)!=7) throw std::runtime_error("Fixture open");
+    IndexedReader reader(fd);
+    reader.scan(meta,info,budget);
+    if (reader.maxPayloadBytes()!=payload || seen!=3 || lseek(fd,0,SEEK_CUR)!=7)
+        throw std::runtime_error("Index size or descriptor cursor");
+    close(fd); // Reader must own its descriptor independently.
+    for (int i:{2,0,1,0}) {
+        FrameTiming timing{};
+        reader.load(i,plane,&timing);
+        if (plane.data()!=storage || !timing.decodeNs ||
+            !std::all_of(plane.begin(),plane.end(),[&](auto v){return v==300+i;}))
+            throw std::runtime_error("Random access or decoder allocation");
+    }
+    mustFail([&]{reader.load(3,plane);},"Invalid frame index accepted");
+    mustFail([&]{IndexedReader(path).scan(meta,[](const auto&,auto...){},budget-1);},"Indexed budget ignored");
+    int pipes[2];
+    if (pipe(pipes)) throw std::runtime_error("Fixture pipe");
+    mustFail([&]{IndexedReader input(pipes[0]);},"Non-seekable input accepted");
+    close(pipes[0]); close(pipes[1]);
+
+    // Corrupt only the compressed tail of frame 1; scanning and other loads still succeed.
+    const auto damaged=offset(1)+16+le32(bytes,offset(1)+8)-1;
+    auto update=[&] {
+        std::ofstream(path,std::ios::binary|std::ios::trunc).write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    };
+    bytes.at(damaged)^=1;
+    update();
+    seen=0;
+    IndexedReader deferred(path);
+    deferred.scan(meta,info);
+    deferred.load(2,plane);
+    mustFail([&]{deferred.load(1,plane);},"Deferred FRAM corruption undetected");
+    // A provider rewriting metadata with a matching new CRC must not silently
+    // feed pixels to the previously selected exposure/calibration.
+    bytes.at(offset(0)+16+20)^=1;
+    repairCrc(bytes,offset(0));
+    update();
+    mustFail([&]{deferred.load(0,plane);},"Changed metadata accepted after scan");
+}
+
 void defectTest() {
     using namespace photon::crawstill;
     Frame raw{16,16,0,std::vector<uint16_t>(256,3072)};
@@ -99,7 +178,7 @@ void defectTest() {
     const std::vector<int> shared{0,0, 2,0, -1,1, 16,1, 0,16};
     auto a=raw, b=raw;
     repairHotPixels(a,shared,{0,2, 0,0, 3,6, 3,6});
-    repairHotPixels(b,shared,{});
+    repairHotPixels(b.pixels,b.width,b.height,shared,{});
     if (a.pixels[0]!=120 || a.pixels[2]!=120 || a.pixels[32]!=120 || a.pixels[99]!=3072
             || b.pixels[2]!=120 || b.pixels[32]!=65535 || b.pixels[99]!=65535 || raw.pixels[0]!=65535)
         throw std::runtime_error("CRAW map union, borders, Bayer phase or frame scope");
@@ -121,6 +200,7 @@ void videoTest(const char* path) {
     writer.addShading(0,7,1,1,gains);
     writer.addFrame(pixels.data(),32,d,0,"first");
     writer.addAudio(5,craw::AudioFormat::S16,2,48000,pcm,2);
+    writer.addShading(10,8,1,1,gains);
     writer.addFrame(pixels.data(),32,d,10,"second");
     writer.close();
     expectRejected(path); // still-only clients must not accept audio
@@ -128,7 +208,7 @@ void videoTest(const char* path) {
         photon::crawstill::VideoInput video;
         int count=0;
         photon::crawstill::read(path,[&](const auto&){video.bitDepth=depth;},[&](const auto&,auto f){
-            if (f.pixels!=pixels || video.shadingId!=7 || video.gains!=std::vector<float>(gains,gains+4))
+            if (f.pixels!=pixels || video.shadingId!=7u+count || video.gains!=std::vector<float>(gains,gains+4))
                 throw std::runtime_error("Incorrect video frame or shading");
             ++count;
         },{},UINT64_MAX,&video);
@@ -305,6 +385,7 @@ int main(int argc,char** argv) {
     expectRejected(argv[1]);
     previewTest(argv[1]);
     mixedIndexTest(argv[1]);
+    indexedTest(argv[1]);
     defectTest();
     videoTest(argv[1]);
     parallelCorruptionTest(argv[1]);

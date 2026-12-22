@@ -128,16 +128,17 @@ inline void unpackScalar(const uint8_t* packed, uint16_t* out, int pixels, unsig
 
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
 inline uint16x8x2_t unpackRaw10x16(const uint8_t* group) {
-    // Overlapping loads cover exactly 20 bytes. Gather each fifth byte
-    // four times, then shift its low-bit pairs into their respective lanes.
-    const uint8x16x2_t bytes = {{vld1q_u8(group), vld1q_u8(group + 4)}};
-    const uint8x16_t highs = {0,1,2,3, 5,6,7,8, 10,11,12,13, 27,28,29,30};
-    const uint8x16_t lows = {4,4,4,4, 9,9,9,9, 14,14,14,14, 31,31,31,31};
-    const int8x16_t shifts = {0,-2,-4,-6, 0,-2,-4,-6, 0,-2,-4,-6, 0,-2,-4,-6};
-    const auto high = vqtbl2q_u8(bytes, highs);
-    const auto low = vshlq_u8(vqtbl2q_u8(bytes, lows), shifts);
-    return {{vsliq_n_u16(vmovl_u8(vget_low_u8(low)), vmovl_u8(vget_low_u8(high)), 2),
-             vsliq_n_u16(vmovl_high_u8(low), vmovl_high_u8(high), 2)}};
+    // Two overlapping loads cover exactly 20 bytes. Gather each high byte
+    // beside its group's shared low byte, already in a little-endian u16 lane.
+    // Shift just the low bytes so the selected pair lands in bits 7:6.
+    const uint8x16_t first = {4,0, 4,1, 4,2, 4,3, 9,5, 9,6, 9,7, 9,8};
+    const int8x16_t shifts = {6,0, 4,0, 2,0, 0,0, 6,0, 4,0, 2,0, 0,0};
+    auto eight = [&](uint8x16_t bytes, uint8x16_t index) {
+        const auto pairs = vshlq_u8(vqtbl1q_u8(bytes, index), shifts);
+        return vshrq_n_u16(vreinterpretq_u16_u8(pairs), 6);
+    };
+    return {{eight(vld1q_u8(group), first),
+             eight(vld1q_u8(group + 4), vaddq_u8(first, vdupq_n_u8(6)))}};
 }
 
 template<unsigned bits>

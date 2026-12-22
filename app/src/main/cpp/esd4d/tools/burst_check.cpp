@@ -31,6 +31,8 @@ void require(bool pass, const char* message) {
 
 void testTunables() {
     require(Esd4dTunables{}.mergeType == MergeType::phased, "Unexpected default merge type");
+    require(Esd4dTunables{}.frameBuffers == 3 && !Esd4dTunables{}.prefetchCraw,
+            "Unexpected streaming defaults");
     std::istringstream phased("mergeType=phased\n");
     require(loadTunables(phased).mergeType == MergeType::phased, "Phased is missing from merge settings");
     std::istringstream oldRapid("mergeType=tangent\n"), oldPhased("mergeType=hybrid\n");
@@ -43,7 +45,9 @@ void testTunables() {
                             "MAX_REASONABLE_HOTPIXELS=1600\n");
     auto settings = loadTunables(file);
     std::vector<double> packed{Esd4dSchema::tag};
-    Esd4dSchema::visit(settings, [&](const char*, auto value, double, double, std::initializer_list<std::string_view>) {
+    Esd4dSchema::visit(settings, [&](const char* name, auto value, double, double, std::initializer_list<std::string_view>) {
+        require(std::string_view(name) != "frameBuffers" && std::string_view(name) != "prefetchCraw",
+                "Internal streaming settings exposed as tunables");
         packed.push_back(static_cast<double>(value));
     });
     auto decoded = unpackTunables(packed.data(), packed.size());
@@ -132,6 +136,26 @@ void testBayer() {
     checkGroup(10, {0xff, 0x00, 0x00, 0xff, 0x93}, {1023, 0, 1, 1022});
     checkGroup(12, {0xab, 0x12, 0x3c, 0x45, 0xde, 0xf6}, {0xabc, 0x123, 0x456, 0xdef});
     checkGroup(14, {0xab, 0xcd, 0xef, 0x80, 0x81, 0xb9, 0xfe}, {0x2ac1, 0x3366, 0x3beb, 0x203f});
+    // Exercise every RAW10 code in every vector lane, then all possible shared
+    // low bytes. Offset the first group by one byte and end exactly at the last.
+    {
+        Sensor sensor{32, 1280, 0, {64, 61, 67, 60}, 1023};
+        std::vector<std::uint16_t> samples(sensor.width * sensor.height);
+        for (int y = 0; y < sensor.height; ++y) {
+            for (int x = 0; x < sensor.width; ++x) {
+                const int code = (y + x * 137) & 1023;
+                samples[y * sensor.width + x] = y < 1024 ? code :
+                    (code & ~3) | ((y >> (2 * (x & 3))) & 3);
+            }
+        }
+        auto packed = referencePacked(samples, 10);
+        packed.insert(packed.begin(), 0xff);
+        const auto* src = packed.data() + 1;
+        require(unpackSensorBits(sensor, src, packed.size() - 1, 10) == samples, "RAW10 lane mismatch");
+        normalizeBayer(sensor, samples, SampleFormat::SensorU16);
+        require(unpackNormalizedRaw(sensor, src, packed.size() - 1, 10) == samples,
+                "Fused RAW10 normalization changed a code");
+    }
     // Include SIMD tails, groups spanning rows and rows starting mid-byte.
     std::mt19937 rng(310);
     for (int width : {2, 16, 20, 28, 32, 34, 36, 60, 64, 68, 132, 1022, 1024, 1028, 4096}) {
@@ -157,7 +181,7 @@ void testBayer() {
             require(plane.data() == storage && plane == reference, "RAW reuse reallocated or left stale pixels");
         }
     }
-    // 255-row tasks: alternate CFA phase, a short last task and a SIMD tail.
+    // 127-row tasks: alternate CFA phase, a short last task and a SIMD tail.
     for (unsigned bits : {10u, 12u, 14u}) {
         const unsigned maxCode = (1u << bits) - 1;
         Sensor sensor{1028, 1026, 0, {64, 60, 61, 67}, float(maxCode)};
@@ -212,7 +236,7 @@ void testPackedBurst() {
             throw std::runtime_error("Accepted invalid packed alternate");
         } catch (const std::invalid_argument&) {}
     }
-    for (bool stream : {false, true}) {
+    for (bool halide : {false, true}) {
         auto frames = packed;
         for (int i : {0, 1}) {
             frames[i].packedRaw.clear();
@@ -220,11 +244,12 @@ void testPackedBurst() {
             frames[i].packedSpanBytes = packed[i].packedSize();
         }
         frames.push_back(decoded.front());
-        BurstState state{context, opt, frames, stream};
+        BurstState state{context, opt, frames, halide};
         graph.runAll(state);
         for (std::size_t i = 0; i < frames.size(); ++i) {
-            if (stream && i > 0 && i < packed.size()) {
-                require(frames[i].hasPacked() && frames[i].pixels.empty(), "Decoded Halide alternate early");
+            if (i > 0 && i < packed.size()) {
+                require(state.streamAlternates && frames[i].hasPacked() && frames[i].pixels.empty(),
+                        "Decoded packed alternate early");
                 continue;
             }
             auto expected = decoded[i % decoded.size()].pixels;
@@ -271,12 +296,15 @@ void testPackedBurst() {
         while (auto matched = alignment.awaitNextFrame()) alignment.releasePixels(*matched);
     }
 #endif
-    for (bool repair : {false, true}) {
-        opt.tunables.enableHotPixelCorrection = repair;
-        auto expected = processBurst(opt, decoded);
-        auto actual = processBurst(opt, packed);
-        require(actual.normalizedBayer == expected.normalizedBayer && actual.kernelMap == expected.kernelMap,
-                "Packed RAW burst changed the merge or reference kernels");
+    for (auto aligner : {AlignerSelect::halide, AlignerSelect::off}) {
+        opt.tunables.alignerSelect = aligner;
+        for (bool repair : {false, true}) {
+            opt.tunables.enableHotPixelCorrection = repair;
+            auto expected = processBurst(opt, decoded);
+            auto actual = processBurst(opt, packed);
+            require(actual.normalizedBayer == expected.normalizedBayer && actual.kernelMap == expected.kernelMap,
+                    "Packed RAW burst changed the merge or reference kernels");
+        }
     }
 }
 
@@ -719,6 +747,197 @@ void testKernelNet() {
         }
 }
 
+// A file-order source with no resident Bayer planes in the ESD4D descriptors.
+struct TestLoader final : FrameLoader {
+    explicit TestLoader(const std::vector<BurstFrame>& data) : data(data) {}
+    const std::vector<BurstFrame>& data;
+    std::vector<size_t> reads;
+    std::vector<const uint16_t*> buffers;
+    size_t failAt = SIZE_MAX;
+    std::future<void> finishSecond;
+    void load(size_t id, std::vector<uint16_t>& plane) override {
+        if (id == failAt) throw std::runtime_error("test decode failed");
+        if (reads.size() == 2 && finishSecond.valid()) finishSecond.get();
+        const auto& source = data.at(id).pixels;
+        plane.resize(source.size());
+        std::copy(source.begin(), source.end(), plane.begin());
+        reads.push_back(id);
+        if (std::find(buffers.begin(), buffers.end(), plane.data()) == buffers.end()) buffers.push_back(plane.data());
+    }
+    std::vector<BurstFrame> descriptors() const {
+        std::vector<BurstFrame> metadata;
+        for (const auto& f : data) {
+            BurstFrame d;
+            d.sourceIndex = metadata.size();
+            d.layerMultiplier = f.layerMultiplier;
+            d.format = f.format;
+            d.iso = f.iso;
+            d.exposureNs = f.exposureNs;
+            metadata.push_back(std::move(d));
+        }
+        return metadata;
+    }
+};
+
+void checkSparseReplay(BurstOptions opt, const std::vector<BurstFrame>& frames, const BurstResult& resident) {
+    TestLoader loader(frames);
+    opt.loader = &loader;
+    auto replay = processBurst(opt, loader.descriptors());
+    require(replay.hotPixelSites == resident.hotPixelSites && replay.normalizedBayer == resident.normalizedBayer,
+            "Sparse replay changed temporal votes or pixel correction");
+    // The first two sampled alternates are next in merge order and must be retained.
+    for (size_t i : {0u, 1u, 2u})
+        require(std::count(loader.reads.begin(), loader.reads.end(), i) == 1, "Repeated a cached sample decode");
+}
+
+void testFrameLoader() {
+    BurstOptions opt;
+    opt.sensor = {192, 64, 0, {}, 1024};
+    opt.sensorNoise = {.0004, .000002};
+    opt.tunables.enableAdaptiveNoise = false;
+    std::vector<BurstFrame> input(9);
+    for (size_t i = 0; i < input.size(); ++i) {
+        input[i].pixels.resize(192 * 64);
+        for (size_t p = 0; p < input[i].pixels.size(); ++p)
+            input[i].pixels[p] = 200 + (p * 43 + i) % 130;
+    }
+    input[5].layerMultiplier = 2;
+    const auto context = std::make_shared<photon::gpu::ComputeContext>();
+    {
+        // Release the first plane before the third checkout, while slot two is
+        // still decoding. A slot-bound pool would allocate a third plane here.
+        TestLoader source(input);
+        auto settings = opt;
+        settings.loader = &source;
+        auto frames = source.descriptors();
+        frames.resize(4);
+        BurstState state{*context, settings, frames, false};
+        BurstGraph graph;
+        graph.add(node::NormalizeFrames);
+        graph.runAll(state);
+        std::promise<void> staged;
+        source.finishSecond = staged.get_future();
+        startAlignment(state);
+        auto& worker = *state.alignment;
+        auto first = worker.awaitNextFrame();
+        worker.releasePixels(*first);
+        staged.set_value();
+        while (auto next = worker.awaitNextFrame()) worker.releasePixels(*next);
+        state.alignment.reset();
+        require(source.reads.size() == 4 && source.buffers.size() <= 2, "Ignored a returned plane in a different slot");
+    }
+    for (const auto mode : {MergeType::current, MergeType::cfaCoverage, MergeType::rapid, MergeType::phased}) {
+        opt.tunables.mergeType = mode;
+        opt.tunables.alignerSelect = mode == MergeType::current ? AlignerSelect::off : AlignerSelect::halide;
+        opt.tunables.extendedPrecision = false;
+        auto expected = processBurst(opt, input, context);
+        for (bool prefetch : {false, true}) {
+            TestLoader loader(input);
+            auto stream = opt;
+            stream.loader = &loader;
+            stream.tunables.prefetchCraw = prefetch;
+            stream.tunables.frameBuffers = prefetch ? 2 : 4;
+            size_t done = 0;
+            stream.progress = [&](size_t completed, size_t total) {
+                require(completed == ++done && total == input.size(), "Unexpected merge progress");
+            };
+            const auto actual = processBurst(stream, loader.descriptors(), context);
+            require(actual.normalizedBayer == expected.normalizedBayer && done == input.size(),
+                    "Streaming changed the normalized merge");
+            require(loader.reads == std::vector<size_t>{0, 5, 1, 2, 3, 4, 6, 7, 8}, "Reordered HDR loads");
+            require(loader.buffers.size() <= size_t(stream.tunables.frameBuffers) &&
+                    std::find(loader.buffers.begin(), loader.buffers.end(), actual.normalizedBayer.data()) !=
+                        loader.buffers.end(), "Readback did not reuse the bounded pool");
+        }
+        // Allow one half step for drivers truncating FP32 mix(0.25,0.25,1/3)
+        // at the conversion boundary. The reference itself must round-trip exactly.
+        // Check the first frame, followed by ping-pong and debug readback conversions.
+        BurstFrame flat;
+        flat.pixels.assign(192 * 64, 256);
+        auto precise = opt;
+        precise.tunables.alignerSelect = AlignerSelect::off;
+        precise.tunables.extendedPrecision = true;
+        size_t probes = 0;
+        precise.inspectMerge = [&](size_t, float, float, float, const uint32_t* a, const uint32_t*, const uint32_t* b) {
+            ++probes;
+            auto flatQuad = [](uint32_t xy) {
+                return std::abs(int(xy >> 16) - 0x3400) <= 1 && std::abs(int(xy & 65535) - 0x3400) <= 1;
+            };
+            if ((probes == 1 && a[100] != 0x34003400) || !flatQuad(a[100]) || !flatQuad(b[100])) {
+                std::ostringstream error;
+                error << "Extended inspection mismatch in mode " << int(mode) << " frame " << probes
+                      << ": " << std::hex << a[100] << " -> " << b[100];
+                throw std::runtime_error(error.str());
+            }
+        };
+        for (int count : {1, 4}) {
+            auto out = processBurst(precise, std::vector<BurstFrame>(count, flat), context);
+            require(out.normalizedBayer.size() == flat.pixels.size() &&
+                    std::all_of(out.normalizedBayer.begin(), out.normalizedBayer.end(), [=](uint16_t v) {
+                        return std::abs(int(v) - 0x3400) <= (count == 1 ? 0 : 1);
+                    }),
+                    "Extended accumulation changed a flat image");
+        }
+        require(probes == 3, "Extended inspection skipped an alternate");
+    }
+    // At this point each accepted change is smaller than half a binary16 ULP.
+    // The second half of the burst must still affect the final FP32 mean.
+    {
+        auto longBurst = opt;
+        longBurst.sensor = {48, 38, 0, {}, 1024};
+        longBurst.sensorNoise = {0, 16};
+        longBurst.tunables.mergeType = MergeType::current;
+        longBurst.tunables.alignerSelect = AlignerSelect::off;
+        longBurst.tunables.extendedPrecision = true;
+        std::vector<BurstFrame> levels(2);
+        levels[0].pixels.assign(48 * 38, 256);
+        levels[1].pixels.assign(48 * 38, 264);
+        TestLoader source(levels);
+        longBurst.loader = &source;
+        std::vector<BurstFrame> metadata(256);
+        for (size_t i = 128; i < metadata.size(); ++i) metadata[i].sourceIndex = 1;
+        auto merged = processBurst(longBurst, std::move(metadata), context);
+        require(std::abs(halfValue(merged.normalizedBayer[500]) - 260.f / 1024) < .0003f &&
+                source.buffers.size() <= 3 && source.reads.size() == 256,
+                "Late sub-ULP contributions were lost on a long merge");
+    }
+    opt.tunables.prefetchCraw = true;
+    for (bool cancel : {false, true}) {
+        TestLoader loader(input);
+        opt.loader = &loader;
+        if (cancel) opt.progress = [](size_t, size_t) { throw std::runtime_error("test cancellation"); };
+        else loader.failAt = 3;
+        try {
+            processBurst(opt, loader.descriptors(), context);
+            throw std::runtime_error("Silently accepted incomplete burst");
+        } catch (const std::runtime_error& e) {
+            require(std::string_view(e.what()) == (cancel ? "test cancellation" : "test decode failed"),
+                    "Lost worker or cancellation exception");
+        }
+    }
+    // Many more checkouts than the old 128 limit. Include a non-Halide motion
+    // provider, which must retain its own reference rather than recycling it.
+    TestLoader loader(input);
+    opt.loader = &loader;
+    opt.progress = {};
+    opt.motion = [&](size_t, const BurstFrame& ref, const BurstFrame& alt) {
+        require(ref.pixels[0] == f32ToF16(200.f / 1024) && ref.pixels != alt.pixels,
+                "External matcher lost its reference or alternate");
+        return Warp{};
+    };
+    auto metadata = loader.descriptors();
+    metadata.resize(1025, metadata[1]);
+    BurstState state{*context, opt, metadata, false};
+    BurstGraph graph;
+    graph.add(node::NormalizeFrames);
+    graph.runAll(state);
+    startAlignment(state);
+    state.alignment->releaseReferenceForMerge();
+    while (auto f = state.alignment->awaitNextFrame()) state.alignment->releasePixels(*f);
+    state.alignment.reset();
+    require(loader.reads.size() == 1025 && loader.buffers.size() <= 4, "Unbounded long-burst pool");
+}
+
 void testHotPixels() {
     BurstOptions opt;
     opt.sensor = {48, 38, 1, {}, 4096};
@@ -735,6 +954,7 @@ void testHotPixels() {
     require(output.hotPixelSites == std::vector<std::size_t>{500},
             "Transient or persistent hot-pixel classification failed");
     require(output.normalizedBayer[500] == 0x3400, "Persistent site was not repaired");
+    checkSparseReplay(opt, frames, output);
     opt.tunables.enableHotPixelCorrection = false;
     auto uncorrected = processBurst(opt, frames);
     require(uncorrected.hotPixelSites.empty() && uncorrected.normalizedBayer[500] > output.normalizedBayer[500],
@@ -800,6 +1020,7 @@ void testShadowHotPixels() {
     require(stats.candidates >= 5 && result.hotPixelSites == std::vector<size_t>{persistent, blink, blink + 2},
             "Shadow scan missed a blinking pair or accepted flashes or a light source");
     require(result.normalizedBayer[persistent] == 0, "Shadow repair did not restore black");
+    checkSparseReplay(opt, frames, result);
     // Halide leaves alternates packed for both GPU proposals and sparse CPU
     // verification. Include an LSB-first depth alongside the camera layouts.
     opt.tunables.alignerSelect = AlignerSelect::halide;
@@ -1197,6 +1418,7 @@ int main() try {
     testTunables();
     testBayer();
     testPackedBurst();
+    testFrameLoader();
     testMergeReplay();
     testRapidReconstruction();
     testRapidRejection();

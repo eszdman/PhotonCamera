@@ -14,10 +14,15 @@ public final class RawQueueProgress {
                             GalleryRawReprocessor.State state) {
         String progress = title.getContext().getString(R.string.gallery_reprocess_queue_progress,
                 Math.min(state.completed + 1, state.total), state.total);
+        double partial = 0;
+        if (state.totalFrames > 0) {
+            progress += " · " + state.completedFrames + "/" + state.totalFrames;
+            partial = (double) state.completedFrames / state.totalFrames;
+        }
         title.setText(progress);
         file.setText(state.currentName);
-        indicator.setMax(state.total);
-        indicator.setProgressCompat(state.completed, true);
+        indicator.setMax(10000);
+        indicator.setProgressCompat((int) (10000 * (state.completed + partial) / Math.max(1, state.total)), true);
         indicator.setContentDescription(progress);
     }
 }

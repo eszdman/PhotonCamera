@@ -5,8 +5,9 @@ layout(push_constant) uniform Parameters { ivec2 extent; };
 layout(rgba32f,binding=0) uniform readonly image2D InputStats;
 #if VERTICAL
 layout(rgba32f,binding=1) uniform readonly image2D LocalStats;
-layout(rgba16f,binding=2) uniform readonly image2D Stable;
-layout(rgba16f,binding=3) uniform readonly image2D Direct;
+#include "accumulator.glsl"
+layout(ESD_ACCUMULATOR_FORMAT,binding=2) uniform readonly image2D Stable;
+layout(ESD_ACCUMULATOR_FORMAT,binding=3) uniform readonly image2D Direct;
 layout(r32f,binding=4) uniform writeonly image2D Effective;
 layout(rgba16f,binding=5) uniform writeonly image2D Output;
 const ivec2 axis = ivec2(0,1);

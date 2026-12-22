@@ -19,12 +19,20 @@ inline CombineMode combineMode(bool robust, bool coverage) {
 using MergeImage = std::shared_ptr<kp::Image>;
 using PackedStaging = std::shared_ptr<kp::TensorT<std::uint32_t>>;
 
+// The binding formats are reflected per family. Choose the asset and its port
+// types together; using a half shader with a float storage view is not valid.
+template <class Half, class Full, class Record>
+void recordPrecision(bool extended, gpu::ShaderAsset<Half> half, gpu::ShaderAsset<Full> full, Record record) {
+    if (extended) record(Full{}, full);
+    else record(Half{}, half);
+}
+
 // One sequence per alternate. Each slot owns its host writes and fence.
 class MergeQueue {
   public:
     MergeQueue(gpu::ComputeContext&, Geometry, const PackedQuads& reference, const PackedQuads& kernelMap,
                CombineMode, bool trackDenoiseSupport = false, float sensorS = 0, float sensorO = 0,
-               CaptureTimings* wall = nullptr, CaptureTimings* device = nullptr);
+               CaptureTimings* wall = nullptr, CaptureTimings* device = nullptr, bool extendedPrecision = false);
     ~MergeQueue();
     MergeQueue(const MergeQueue&) = delete;
     MergeQueue& operator=(const MergeQueue&) = delete;
@@ -46,7 +54,7 @@ class MergeQueue {
         MergeImage alignedCoverage, laneSupport, squaredSupport;
         MergeImage guardPrevious, guardNext, guardSupport, guardSquares;
         const RapidCache& rapid;
-        bool trackSupport;
+        bool trackSupport, extendedPrecision;
         std::uint32_t frameIndex;
         std::uint32_t& exposureCount;
 
@@ -67,7 +75,7 @@ class MergeQueue {
     std::vector<float> effectiveCounts();
     PackedStaging readAccumulator(CaptureTimings* timings = nullptr);
     std::array<PackedStaging, 3> inspect(const Recording&);
-    std::vector<std::uint16_t> normalizedBayer(CaptureTimings*);
+    std::vector<std::uint16_t> normalizedBayer(CaptureTimings*, std::vector<std::uint16_t> output = {});
 
   private:
     struct Slot {
@@ -83,7 +91,7 @@ class MergeQueue {
     kp::Manager& gpu;
     Geometry geometry;
     size_t packedWords;
-    bool trackSupport;
+    bool trackSupport, extendedPrecision;
     std::array<MergeImage, 2> accumulator;
     MergeImage aligned, kernelMap, support, sourceFrame, alignedCoverage, laneSupport, squaredSupport;
     RapidCache rapid;

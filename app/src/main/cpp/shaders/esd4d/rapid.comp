@@ -22,7 +22,8 @@ layout(binding=3) uniform sampler2D Reference;
 layout(binding=4) uniform sampler2D Stencil;
 layout(rgba32f, binding=5) uniform image2D Support;
 layout(rgba32f, binding=6) uniform image2D SquaredSupport;
-layout(rgba16f, binding=7) uniform writeonly image2D Output;
+#include "accumulator.glsl"
+layout(ESD_ACCUMULATOR_FORMAT, binding=7) uniform writeonly image2D Output;
 layout(binding=8) uniform sampler2D Proxy;
 #include "rapid_stencil.glsl"
 #include "reconstruct_cfa.glsl"

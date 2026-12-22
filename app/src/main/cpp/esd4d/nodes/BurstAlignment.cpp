@@ -1,5 +1,6 @@
 #include "BurstPipeline.hpp"
 #include "Alignment.hpp"
+#include <algorithm>
 #include <utility>
 
 namespace photon::esd4d {
@@ -33,137 +34,202 @@ Warp matchPreview(const PreciseAlignment& matcher, const BurstOptions& options, 
 #endif
 
 BurstAlignment::BurstAlignment(BurstState& state, std::vector<std::size_t> order, AlignmentPreview preview)
-    : motion_(state.options.motion), frames_(state.frames), order_(std::move(order)) {
-#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
-    if (!state.useHalide) return;
-
-    streamed_.resize(frames_.size());
-    for (auto index : order_) {
-        streamed_[index] = frames_[index].hasPacked();
-        if (streamed_[index]) ++remaining_;
-    }
-    std::vector<std::promise<Warp>> slots(order_.size());
-    for (auto& slot : slots) fields_.push_back(slot.get_future());
-    if (!preview.repairs.valid()) preview.reference = std::move(frames_.front().pixels);
-    worker_ = std::async(std::launch::async, [this, &options = state.options, noise = state.result.appliedNoise,
-                         repair = std::move(state.repairFrame), preview = std::move(preview),
-                         slots = std::move(slots)]() mutable {
-        std::size_t i = 0;
+    : motion_(state.options.motion), frames_(state.frames), order_(std::move(order)), state_(state) {
+    if (order_.empty() || !state.streamAlternates) return;
+    slots_.resize(std::min(order_.size(), std::size_t(std::clamp(state.options.tunables.frameBuffers, 2, 4))));
+    freePlanes_.reserve(slots_.size());
+    if (!preview.repairs.valid() && !motion_) preview.reference = std::move(frames_.front().pixels);
+    worker_ = std::async(std::launch::async, [this, preview = std::move(preview),
+                                             repair = std::move(state.repairFrame)]() mutable {
         try {
-            noise.s *= options.alignmentNoiseScale;
-            noise.o *= options.alignmentNoiseScale;
-            const auto start = CaptureTimings::Clock::now();
-            PreciseAlignment matcher(options, preview.reference, noise);
-            // The pyramid owns its levels now. Seed the first checkout with
-            // the private reference (or repair preview) before publishing any field.
-            if (remaining_) planes_.back().swap(preview.reference);
-            else std::vector<std::uint16_t>().swap(preview.reference);
-            const auto ready = CaptureTimings::Clock::now();
-            CaptureTimings::Duration planeTime{}, decodeTime{}, repairTime{}, repairWait{}, bufferWait{};
-            const bool overlap = preview.repairs.valid();
-            for (; i < order_.size() && !stop_.load(); ++i) {
-                auto& frame = frames_[order_[i]];
-                auto decodeStart = CaptureTimings::Clock::now();
-                // Unpack into private storage. The verifier may still be reading
-                // the original packed bytes or normalized plane until get().
-                std::vector<std::uint16_t> decoded;
-                if (streamed_[order_[i]]) {
-                    std::unique_lock lock(planeMutex_);
-                    planeReady_.wait(lock, [&] { return available_ || stop_.load(); });
-                    if (stop_.load()) break;
-                    decoded.swap(planes_[--available_]);
-                    lock.unlock();
-                    const auto acquired = CaptureTimings::Clock::now();
-                    bufferWait += acquired - decodeStart;
-                    // Separate first-touch costs of a fresh pool slot from the fused decode.
-                    decoded.resize(std::size_t(options.sensor.width) * options.sensor.height);
-                    decodeStart = CaptureTimings::Clock::now();
-                    planeTime += decodeStart - acquired;
-                    decoded = frame.unpackRaw(options.sensor, std::move(decoded));
-                    decodeTime += CaptureTimings::Clock::now() - decodeStart;
-                }
-                std::optional<Warp> early;
-                if (preview.repairs.valid()) {
-                    early = matchPreview(matcher, options, noise, preview, frame, decoded);
-                    const auto waitStart = CaptureTimings::Clock::now();
-                    repair = preview.repairs.get();
-                    repairWait = CaptureTimings::Clock::now() - waitStart;
-                    preview = {};
-                }
-                const auto finishStart = CaptureTimings::Clock::now();
-                if (!decoded.empty()) frame.useDecodedRaw(std::move(decoded));
-                const auto repairStart = CaptureTimings::Clock::now();
-                planeTime += repairStart - finishStart;
-                if (repair) repair(frame, order_[i]);
-                repairTime += CaptureTimings::Clock::now() - repairStart;
-                // Publishing the field hands the Bayer frame over to the merge thread.
-                slots[i].set_value(early ? std::move(*early) : matcher.estimate(frame, options, noise));
-            }
-            if (auto* timings = options.alignmentWorkerTimings) {
-                const auto done = CaptureTimings::Clock::now();
-                timings->add("referencePyramid", ready - start);
-                if (overlap) timings->add("hotPixelWait", repairWait);
-                timings->add("prepareRawPlane", planeTime);
-                timings->add("decodeRaw", decodeTime);
-                timings->add("repairRaw", repairTime);
-                timings->add("decodeBufferWait", bufferWait);
-                timings->add("matchFrames", done - ready - planeTime - decodeTime - repairTime - repairWait - bufferWait);
-            }
+            run(std::move(preview), std::move(repair));
         } catch (...) {
-            if (i == slots.size()) throw;
-            slots[i].set_exception(std::current_exception());
+            stop(std::current_exception());
         }
     });
-#endif
+}
+
+void BurstAlignment::stop(std::exception_ptr error) {
+    {
+        std::lock_guard lock(mutex_);
+        if (error && !error_) error_ = error;
+        stop_ = true;
+    }
+    changed_.notify_all();
 }
 
 BurstAlignment::~BurstAlignment() {
-#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
-    {
-        std::lock_guard lock(planeMutex_);
-        stop_.store(true);
-    }
-    planeReady_.notify_one(); // Merge may have failed with all three planes checked out.
+    // Wake both sides on e.g. a rejected motion field or a failed Vulkan submission.
+    stop();
     if (worker_.valid()) worker_.wait();
+    if (prefetch_.valid()) prefetch_.wait();
+}
+
+// Exactly one producer, either the matcher itself or its optional CRAW prefetcher.
+bool BurstAlignment::prepare(std::size_t position) {
+    using Clock = CaptureTimings::Clock;
+    auto& slot = slots_[position % slots_.size()];
+    const auto index = order_[position];
+    auto& frame = frames_[index];
+    const bool cached = state_.loader && !frame.pixels.empty();
+    const auto start = Clock::now();
+    {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return stop_ || !slot.inUse; });
+        if (stop_) return false;
+        slot.inUse = true;
+        slot.recycle = state_.loader || frame.hasPacked();
+        if (slot.recycle && !cached && !freePlanes_.empty()) {
+            slot.plane.swap(freePlanes_.back());
+            freePlanes_.pop_back();
+        }
+    }
+    const auto acquired = Clock::now();
+    bufferWait_ += acquired - start;
+    if (!slot.recycle) return true;
+    if (cached) {
+        // Already normalized by the detector; repair is still pending.
+        slot.plane.swap(frame.pixels);
+        return true;
+    }
+    const auto& sensor = state_.options.sensor;
+    if (slot.plane.empty()) slot.plane.resize(std::size_t(sensor.width) * sensor.height);
+    const auto decode = Clock::now();
+    planeTime_ += decode - acquired;
+    if (state_.loader) state_.loadNormalized(index, slot.plane);
+    else slot.plane = frame.unpackRaw(sensor, std::move(slot.plane));
+    decodeTime_ += Clock::now() - decode;
+    return true;
+}
+
+void BurstAlignment::run(AlignmentPreview preview, FrameRepair repair) {
+    using Clock = CaptureTimings::Clock;
+    const auto& options = state_.options;
+    const auto start = Clock::now();
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+    auto noise = state_.result.appliedNoise;
+    noise.s *= options.alignmentNoiseScale;
+    noise.o *= options.alignmentNoiseScale;
+    std::optional<PreciseAlignment> matcher;
+    if (state_.useHalide) matcher.emplace(options, preview.reference, noise);
 #endif
+    const auto pyramid = Clock::now();
+    // Don't first-touch several sensor-sized buffers alongside Vulkan image
+    // allocation. The pyramid's input can feed the first decode immediately.
+    if (!preview.reference.empty() && state_.result.frameCacheHits < slots_.size())
+        freePlanes_.push_back(std::move(preview.reference));
+    else std::vector<std::uint16_t>().swap(preview.reference);
+    const bool prefetch = state_.loader && state_.useHalide && options.tunables.prefetchCraw;
+    if (prefetch) {
+        prefetch_ = std::async(std::launch::async, [this] {
+            try {
+                for (std::size_t i = 0; i < order_.size(); ++i) {
+                    if (!prepare(i)) return;
+                    {
+                        std::lock_guard lock(mutex_);
+                        ++loaded_;
+                    }
+                    changed_.notify_all();
+                }
+            } catch (...) {
+                stop(std::current_exception());
+            }
+        });
+    }
+    CaptureTimings::Duration loadWait{}, matchTime{}, repairTime{}, repairWait{};
+    for (std::size_t i = 0; i < order_.size(); ++i) {
+        if (prefetch) {
+            const auto wait = Clock::now();
+            std::unique_lock lock(mutex_);
+            changed_.wait(lock, [&] { return stop_ || loaded_ > i; });
+            if (stop_) return;
+            loadWait += Clock::now() - wait;
+        } else if (!prepare(i)) return;
+        const auto index = order_[i];
+        auto& frame = frames_[index];
+        auto& slot = slots_[i % slots_.size()];
+        std::optional<Warp> early;
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+        if (preview.repairs.valid()) {
+            const auto before = Clock::now();
+            // An unpacked alternate must never see stale data from a packed slot.
+            std::vector<std::uint16_t> empty;
+            early = matchPreview(*matcher, options, noise, preview, frame, slot.recycle ? slot.plane : empty);
+            const auto wait = Clock::now();
+            matchTime += wait - before;
+            repair = preview.repairs.get();
+            repairWait += Clock::now() - wait;
+            preview = {};
+        }
+#endif
+        if (slot.recycle) frame.useDecodedRaw(std::move(slot.plane));
+        const auto before = Clock::now();
+        if (repair) repair(frame, index);
+        const auto match = Clock::now();
+        repairTime += match - before;
+#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
+        if (matcher) slot.warp = early ? std::move(*early) : matcher->estimate(frame, options, noise);
+#endif
+        matchTime += Clock::now() - match;
+        {
+            std::lock_guard lock(mutex_);
+            ++matched_;
+        }
+        changed_.notify_all();
+    }
+    if (auto* timings = options.alignmentWorkerTimings) {
+        timings->add("referencePyramid", pyramid - start);
+        timings->add("prepareRawPlane", planeTime_);
+        timings->add("decodeRaw", decodeTime_);
+        timings->add("decodeBufferWait", bufferWait_);
+        if (prefetch) timings->add("frameLoadWait", loadWait);
+        if (repairWait.count()) timings->add("hotPixelWait", repairWait);
+        timings->add("repairRaw", repairTime);
+        timings->add("matchFrames", matchTime);
+    }
 }
 
 void BurstAlignment::releasePixels(MatchedFrame& matched) {
-#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
-    if (worker_.valid() && streamed_[matched.index] && !matched.frame.pixels.empty()) {
-        // All packed frames have been published by the time the last one
-        // reaches us. Drop the pool before the final full-size readback.
-        if (--remaining_ == 0) {
-            planes_ = {};
-        } else {
-            {
-                std::lock_guard lock(planeMutex_);
-                planes_[available_++].swap(matched.frame.pixels);
-            }
-            planeReady_.notify_one();
-            return;
+    if (!slots_.empty()) {
+        auto& slot = slots_[matched.position % slots_.size()];
+        {
+            std::lock_guard lock(mutex_);
+            if (slot.recycle) freePlanes_.push_back(std::move(matched.frame.pixels));
+            slot.inUse = false;
+            ++released_;
         }
+        changed_.notify_all();
     }
-#endif
     std::vector<std::uint16_t>().swap(matched.frame.pixels);
 }
 
+std::vector<std::uint16_t> BurstAlignment::takeOutputPlane() {
+    // All checkouts have completed; no producer can touch the free list now.
+    if (released_ != order_.size() || freePlanes_.empty()) return {};
+    auto output = std::move(freePlanes_.back());
+    freePlanes_.clear();
+    return output;
+}
+
 void BurstAlignment::releaseReferenceForMerge() {
-    // An external motion provider can read the reference on every invocation.
     if (!motion_) std::vector<std::uint16_t>().swap(frames_.front().pixels);
 }
 
 std::optional<MatchedFrame> BurstAlignment::awaitNextFrame() {
+    if (state_.options.progress) state_.options.progress(nextPosition_ + 1, frames_.size());
     if (nextPosition_ == order_.size()) return std::nullopt;
     const auto index = order_[nextPosition_];
     auto& frame = frames_[index];
     Warp warp;
+    if (!slots_.empty()) {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return error_ || matched_ > nextPosition_; });
+        if (error_) std::rethrow_exception(error_);
+        // With no matcher, keep a fresh identity field even after a ring wrap.
+        if (state_.useHalide) warp = std::move(slots_[nextPosition_ % slots_.size()].warp);
+    }
     if (motion_) warp = motion_(index, frames_.front(), frame);
-#ifdef ESD4D_HAS_PRECISE_ALIGNMENT
-    else if (worker_.valid()) warp = fields_[nextPosition_].get();
-#endif
-    ++nextPosition_;
-    return MatchedFrame{index, std::move(frame), std::move(warp)};
+    return MatchedFrame{index, std::move(frame), std::move(warp), nextPosition_++};
 }
 
 } // namespace photon::esd4d

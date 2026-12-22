@@ -32,6 +32,7 @@ struct BurstFrame {
     const std::uint8_t* packedData() const { return packedSpan != nullptr ? packedSpan : packedRaw.data(); }
     size_t packedSize() const { return packedSpan != nullptr ? packedSpanBytes : packedRaw.size(); }
     std::int64_t exposureNs = 0; // Actual shutter time, not the relative merge weight.
+    std::size_t sourceIndex = 0; // File order, independent of the reference and merge order.
     float exposure() const { return 1.f / layerMultiplier; }
     std::vector<std::uint16_t> unpackRaw(const Sensor& sensor, std::vector<std::uint16_t> output = {},
                                          bool parallelRows = true) const {
@@ -48,6 +49,13 @@ struct BurstFrame {
     void decodeRaw(const Sensor& sensor, bool parallelRows = true) {
         useDecodedRaw(unpackRaw(sensor, std::move(pixels), parallelRows));
     }
+};
+// File-backed frames carry metadata only. One reader at a time writes into a
+// caller-owned plane, including any corrections in the source sample domain.
+// The caller keeps the loader alive for the synchronous processBurst call.
+struct FrameLoader {
+    virtual ~FrameLoader() = default;
+    virtual void load(std::size_t sourceIndex, std::vector<std::uint16_t>& destination) = 0;
 };
 struct NoiseModel {
     double s = 0, o = 0;
@@ -86,6 +94,9 @@ struct BurstOptions {
     CaptureTimings* timings = nullptr;
     CaptureTimings* mergeGpuTimings = nullptr;
     CaptureTimings* alignmentWorkerTimings = nullptr;
+    FrameLoader* loader = nullptr;
+    // Called on the processBurst thread, never the decode/alignment workers.
+    std::function<void(std::size_t, std::size_t)> progress;
 };
 bool usesHalideAlignment(const BurstOptions&, std::size_t frameCount);
 
@@ -98,6 +109,7 @@ struct BurstResult {
     NoiseModel appliedNoise;
     std::optional<NoiseModel> measuredNoise;
     float noiseConfidence = 0;
+    std::size_t frameCacheHits = 0; // Detector planes reused without a second decode.
     float kernelSigma = 0; // Noise standard deviation supplied to the reference-frame KernelNet.
 };
 BurstResult processBurst(const BurstOptions&, std::vector<BurstFrame> frames);

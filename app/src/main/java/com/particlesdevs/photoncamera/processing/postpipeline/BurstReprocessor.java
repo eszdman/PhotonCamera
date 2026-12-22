@@ -2,6 +2,7 @@ package com.particlesdevs.photoncamera.processing.postpipeline;
 
 import android.app.ActivityManager;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import com.particlesdevs.photoncamera.settings.DynamicNoiseStore;
 import androidx.annotation.Keep;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
@@ -23,7 +24,15 @@ import java.util.Locale;
 /** Camera-independent replay through native ESD4D alignment/merge and the current post pipeline. */
 @Keep
 public final class BurstReprocessor {
+    /** Called synchronously on the merge thread. Return false to cancel before publication. */
+    @FunctionalInterface
+    public interface ReplayProgress {
+        boolean onProgress(int completed, int total);
+    }
+
     private final File input, cacheDir;
+    private final ParcelFileDescriptor crawFd;
+    private final ReplayProgress progress;
     private final boolean craw;
     private final String dateFromName;
     private final byte[] mergedPath; // Borrowed by the synchronous native merge only.
@@ -67,8 +76,11 @@ public final class BurstReprocessor {
         return new byte[][]{description.getBytes(StandardCharsets.UTF_8), packet.getBytes(StandardCharsets.UTF_8)};
     }
 
-    private BurstReprocessor(File input, File cacheDir, boolean craw, String displayName, File mergedDng,
-                             ProcessingDescription descriptionSettings) {
+    private BurstReprocessor(File input, ParcelFileDescriptor crawFd, File cacheDir, boolean craw,
+                             String displayName, File mergedDng, ProcessingDescription descriptionSettings,
+                             ReplayProgress progress) {
+        this.crawFd = crawFd;
+        this.progress = progress;
         this.input = input; this.cacheDir = cacheDir; this.craw = craw;
         this.dateFromName = ImagePath.archiveCaptureDateTime(displayName);
         this.mergedPath = mergedDng == null ? null : path(mergedDng);
@@ -88,27 +100,40 @@ public final class BurstReprocessor {
 
     /** Keep the source display name when the input was staged from a content URI. */
     public static NativeFrame render(File input, File cacheDir, String displayName, File mergedDng) throws IOException {
-        return replay(input, cacheDir, mergedDng, null, displayName, true);
+        return replay(input, null, cacheDir, displayName, mergedDng, true, null);
     }
 
     /** Write only the merged Bayer plane, without rendering or allocating an output image. */
     public static void mergeToDng(File input, File cacheDir, String displayName, File mergedDng) throws IOException {
-        if (mergedDng == null) throw new IOException("Missing merged DNG destination");
-        replay(input, cacheDir, mergedDng, null, displayName, false);
+        replay(input, null, cacheDir, displayName, mergedDng, false, null);
+    }
+
+    /** Supply exactly one file or borrowed, whole-file seekable CRAW descriptor. The caller keeps
+     * the descriptor open through this call and closes the returned frame (null for DNG only). */
+    public static NativeFrame replay(File input, ParcelFileDescriptor crawFd, File cacheDir, String displayName,
+                                     File mergedDng, boolean renderImage, ReplayProgress progress) throws IOException {
+        return replay(input, crawFd, cacheDir, displayName, mergedDng, renderImage, progress, null);
     }
 
     /** Package-private benchmark hook: retains the caller's native stage timings. */
     static NativeFrame render(File input, File cacheDir, File mergedDng, NativePost post) throws IOException {
-        return replay(input, cacheDir, mergedDng, post, input == null ? null : input.getName(), true);
+        return replay(input, null, cacheDir, input == null ? null : input.getName(), mergedDng, true, null, post);
     }
 
-    private static NativeFrame replay(File input, File cacheDir, File mergedDng, NativePost post,
-                                      String displayName, boolean renderImage) throws IOException {
-        if (input == null || !input.isFile() || cacheDir == null || !cacheDir.isDirectory())
-            throw new IOException("Missing burst archive or cache directory");
-        int magic;
-        try (DataInputStream stream = new DataInputStream(new FileInputStream(input))) { magic = stream.readInt(); }
-        if (magic != 0x43524157 && magic != 0x504b0304) throw new IOException("Not a CRAW or ZIP burst");
+    private static NativeFrame replay(File input, ParcelFileDescriptor crawFd, File cacheDir, String displayName,
+                                      File mergedDng, boolean renderImage, ReplayProgress progress, NativePost post)
+            throws IOException {
+        if (!renderImage && mergedDng == null) throw new IOException("Missing merged DNG destination");
+        if ((input == null) == (crawFd == null) || cacheDir == null || !cacheDir.isDirectory())
+            throw new IOException("Expected one burst archive and a cache directory");
+        boolean craw = crawFd != null;
+        if (input != null) {
+            if (!input.isFile()) throw new IOException("Missing burst archive");
+            int magic;
+            try (DataInputStream stream = new DataInputStream(new FileInputStream(input))) { magic = stream.readInt(); }
+            craw = magic == 0x43524157;
+            if (!craw && magic != 0x504b0304) throw new IOException("Not a CRAW or ZIP burst");
+        }
         NativeFrame frame = renderImage ? new NativeFrame() : null;
         boolean success = false, reserved = false;
         try {
@@ -117,8 +142,8 @@ public final class BurstReprocessor {
                 reserved = true;
             }
             NativePost replay = post == null ? new NativePost() : post;
-            BurstReprocessor archive = new BurstReprocessor(input, cacheDir, magic == 0x43524157,
-                    displayName, mergedDng, replay.replayDescription);
+            BurstReprocessor archive = new BurstReprocessor(input, crawFd, cacheDir, craw,
+                    displayName, mergedDng, replay.replayDescription, progress);
             replay.runArchive(archive, frame);
             success = true;
             return frame;
@@ -140,7 +165,8 @@ public final class BurstReprocessor {
             ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
             manager.getMemoryInfo(memory);
             // Leave Android's low-memory reserve untouched; these are native buffers.
-            readCraw(handle, path(input), Math.max(0L, memory.availMem - memory.threshold));
+            readCraw(handle, input == null ? null : path(input), crawFd == null ? -1 : crawFd.getFd(),
+                    Math.max(0L, memory.availMem - memory.threshold));
         } else {
             boolean[] first = {true};
             BurstZipReader.read(input, cacheDir, file -> {
@@ -157,7 +183,11 @@ public final class BurstReprocessor {
     }
     private static byte[] path(File f) { return f.getAbsolutePath().getBytes(StandardCharsets.UTF_8); }
     private static native void addDng(long handle, byte[] path) throws IOException;
-    private native void readCraw(long handle, byte[] path, long availableBytes) throws IOException;
+    private native void readCraw(long handle, byte[] filename, int fd, long availableBytes) throws IOException;
+
+    private boolean onReplayProgress(int completed, int total) {
+        return progress == null || progress.onProgress(completed, total);
+    }
 
     private static float[] array(JSONObject object, String key, int size) throws JSONException {
         JSONArray source = object.getJSONArray(key);

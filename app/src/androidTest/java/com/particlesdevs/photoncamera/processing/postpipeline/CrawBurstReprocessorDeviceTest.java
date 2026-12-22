@@ -33,6 +33,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -173,6 +174,39 @@ public class CrawBurstReprocessorDeviceTest {
         }
     }
 
+    @Test public void cancelledDirectReplayKeepsBorrowedFdAndDeletesPartialDng() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        PreferenceManager.setDefaultValues(context, R.xml.preferences, false);
+        PreferenceKeys.setDefaults(context);
+        File dir = Files.createTempDirectory(context.getCacheDir().toPath(), "cancel-replay-").toFile();
+        File input = new File(dir, "input.craw");
+        File merged = new File(dir, "merged.dng");
+        try {
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(input,
+                    ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE)) {
+                writeVideo(fd, 512, 384, "archive-replay-camera", CrawWriter.CODEC_LIVE);
+            }
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                AtomicReference<Thread> callback = new AtomicReference<>();
+                try {
+                    BurstReprocessor.replay(null, fd, dir, input.getName(), merged, false, (completed, total) -> {
+                        callback.set(Thread.currentThread());
+                        return false;
+                    });
+                    fail("Cancellation must abort the merge");
+                } catch (IOException expected) {
+                    assertSame(Thread.currentThread(), callback.get());
+                }
+                assertFalse(merged.exists());
+                assertEquals(input.length(), fd.getStatSize());
+            }
+        } finally {
+            Files.deleteIfExists(merged.toPath());
+            Files.deleteIfExists(input.toPath());
+            Files.delete(dir.toPath());
+        }
+    }
+
     @Test public void galleryMergesRaw10VideoWithAudioAndChangingExposure() throws Exception {
         String before = HotPixelStore.savedHotPixelSummary();
         assertEquals(0, HotPixelStore.snapshot(999999, 512, 384, 512, 384, 0, 0, 0, false).length);
@@ -279,7 +313,9 @@ public class CrawBurstReprocessorDeviceTest {
             GalleryRawReprocessor queue = new GalleryRawReprocessor((Application) context.getApplicationContext());
             CountDownLatch done = new CountDownLatch(1);
             AtomicReference<GalleryRawReprocessor.State> result = new AtomicReference<>();
+            AtomicReference<GalleryRawReprocessor.State> mergeProgress = new AtomicReference<>();
             Observer<GalleryRawReprocessor.State> observer = state -> {
+                if (state.totalFrames > 0) mergeProgress.set(state);
                 if (!state.running && state.completed == 1) { result.set(state); done.countDown(); }
             };
             try {
@@ -289,6 +325,11 @@ public class CrawBurstReprocessorDeviceTest {
                 });
                 assertTrue("Timed out waiting for burst outputs", done.await(120, TimeUnit.SECONDS));
                 assertEquals(String.valueOf(result.get().failure), 1, result.get().succeeded);
+                assertNotNull("Missing merge progress", mergeProgress.get());
+                assertEquals(2, mergeProgress.get().totalFrames);
+                assertEquals(2, mergeProgress.get().completedFrames);
+                assertEquals(0, mergeProgress.get().completed); // Publication is a separate queue step.
+                assertEquals(0, result.get().totalFrames);
             } finally {
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> queue.getState().removeObserver(observer));
             }

@@ -3,6 +3,7 @@ package com.particlesdevs.photoncamera.gallery.helper;
 import android.app.Application;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -10,7 +11,10 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -46,16 +50,19 @@ import java.util.concurrent.Executors;
 /** Activity-owned work: no Activity, Fragment, View or dialog is retained by the worker. */
 public final class GalleryRawReprocessor extends AndroidViewModel {
     private static final String TAG = "GalleryRawReprocessor";
-    // Native rendering is synchronous/non-interruptible; serialize requests across gallery instances.
+    // Native rendering is synchronous; serialize requests across gallery instances.
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final MutableLiveData<State> state = new MutableLiveData<>(new State(false, 0, 0, 0, 0, null, null, null));
     private volatile boolean cleared;
+    private long lastFrameUpdate; // Worker only.
     private final RawReprocessQueue queue = new RawReprocessQueue();
 
     public static final class State {
         public final boolean running;
         public final int total, completed, succeeded, failed;
+        /** Merge progress for the current archive only; zero total outside a merge. */
+        public final int completedFrames, totalFrames;
         public final String currentName;
         /** Last successful output and last failure, retained in the final batch summary. */
         public final String savedName;
@@ -63,6 +70,12 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
         private boolean consumed;
         State(boolean running, int total, int completed, int succeeded, int failed,
               String currentName, String savedName, Throwable failure) {
+            this(running, total, completed, succeeded, failed, currentName, savedName, failure, 0, 0);
+        }
+        private State(boolean running, int total, int completed, int succeeded, int failed,
+                      String currentName, String savedName, Throwable failure, int completedFrames, int totalFrames) {
+            this.completedFrames = completedFrames;
+            this.totalFrames = totalFrames;
             this.running = running;
             this.total = total;
             this.completed = completed;
@@ -114,20 +127,66 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
         return true;
     }
 
+    private boolean onReplayProgress(int completed, int total) {
+        if (cleared) return false;
+        // Always check cancellation, but don't flood the main looper on long bursts.
+        long now = SystemClock.uptimeMillis();
+        if (total > 0 && (lastFrameUpdate == 0 || now - lastFrameUpdate >= 100 || completed == total)) {
+            lastFrameUpdate = now;
+            // Same worker and Handler as queue updates: these cannot overtake item start or completion.
+            main.post(() -> {
+                State s = state.getValue();
+                if (!cleared && s != null && s.running && s.currentName != null)
+                    state.setValue(new State(true, s.total, s.completed, s.succeeded, s.failed,
+                            s.currentName, s.savedName, s.failure, completed, total));
+            });
+        }
+        return true;
+    }
+
+    private static AssetFileDescriptor openCrawAsset(ContentResolver resolver, Uri uri) {
+        try {
+            return resolver.openAssetFileDescriptor(uri, "r");
+        } catch (IOException | UnsupportedOperationException e) {
+            return null; // Let the normal stream path handle providers without a file descriptor.
+        }
+    }
+
+    static boolean isSeekableCraw(AssetFileDescriptor asset) {
+        if (asset == null || asset.getStartOffset() != 0) return false;
+        long size = asset.getParcelFileDescriptor().getStatSize();
+        long length = asset.getDeclaredLength();
+        if (size <= 0 || (length != AssetFileDescriptor.UNKNOWN_LENGTH && length != size)) return false;
+        // Never consume the prefix from pipes. Preserve magic-based ZIP dispatch for renamed files.
+        byte[] magic = new byte[4];
+        try {
+            return Os.pread(asset.getFileDescriptor(), magic, 0, magic.length, 0) == magic.length
+                    && magic[0] == 'C' && magic[1] == 'R' && magic[2] == 'A' && magic[3] == 'W';
+        } catch (ErrnoException | IOException e) {
+            return false;
+        }
+    }
+
     private String process(RawReprocessQueue.Input source, ReprocessOutput output) throws IOException {
         Path staged = null;
         Path encoded = null;
         Path mergedDng = null;
         Path workDir = null;
         Uri uri = source.uri == null ? null : Uri.parse(source.uri);
-        try {
-            if (cleared) return null;
+        if (cleared) return null;
+        RawInputType type = RawInputType.of(source.name);
+        boolean burst = type.isArchive();
+        boolean content = uri != null && "content".equals(uri.getScheme());
+        ContentResolver resolver = getApplication().getContentResolver();
+        try (AssetFileDescriptor asset = content && type == RawInputType.CRAW ? openCrawAsset(resolver, uri) : null) {
             workDir = Files.createTempDirectory(getApplication().getCacheDir().toPath(), "raw-reprocess-");
-            boolean burst = RawInputType.of(source.name).isArchive();
             File input;
-            if (uri != null && "content".equals(uri.getScheme())) {
+            if (isSeekableCraw(asset)) {
+                input = null; // Native borrows the descriptor until replay returns.
+            } else if (content) {
                 staged = workDir.resolve(burst ? "input.burst" : "input.dng");
-                try (InputStream in = getApplication().getContentResolver().openInputStream(uri)) {
+                // Reuse the same open for pipes and subranges, including one-shot providers.
+                try (InputStream in = asset != null ? asset.createInputStream() : resolver.openInputStream(uri)) {
                     if (in == null) throw new IOException("Cannot open RAW input");
                     Files.copy(in, staged);
                 }
@@ -140,22 +199,20 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
                 throw new IOException("RAW input is unavailable");
             }
             if (cleared) return null;
-            if (burst) {
-                // Even image-only replay reads EXIF from the staged merge. It is never published in that mode.
-                mergedDng = workDir.resolve("merged.dng");
-                if (output == ReprocessOutput.DNG) {
-                    BurstReprocessor.mergeToDng(input, workDir.toFile(), source.name, mergedDng.toFile());
-                    return cleared ? null : publish(mergedDng, source.path, source.name);
-                }
-            }
-            boolean heic = PreferenceKeys.isHeicSave();
-            encoded = workDir.resolve(heic ? "render.heic" : "render.jpg");
+            // Even image-only replay reads EXIF from the staged merge. It is never published in that mode.
+            if (burst) mergedDng = workDir.resolve("merged.dng");
+            boolean mergeOnly = burst && output == ReprocessOutput.DNG;
+            lastFrameUpdate = 0;
             try (NativeFrame frame = burst
-                    ? BurstReprocessor.render(input, workDir.toFile(), source.name, mergedDng.toFile())
+                    ? BurstReprocessor.replay(input, input == null ? asset.getParcelFileDescriptor() : null,
+                            workDir.toFile(), source.name, mergedDng.toFile(), !mergeOnly, this::onReplayProgress)
                     : DngReprocessor.render(input)) {
                 if (cleared) return null;
+                if (mergeOnly) return publish(mergedDng, source.path, source.name);
+                boolean heic = PreferenceKeys.isHeicSave();
+                encoded = workDir.resolve(heic ? "render.heic" : "render.jpg");
                 File sourceDirectory = source.path != null && !source.path.isEmpty()
-                        ? new File(source.path).getParentFile() : staged == null ? input.getParentFile() : null;
+                        ? new File(source.path).getParentFile() : content ? null : input.getParentFile();
                 ParseExif.ExifData exif = ParseExif.fromReprocessedDng(
                         burst ? mergedDng.toFile() : input, source.name, sourceDirectory);
                 StillEncoder.Result result = StillEncoder.encodeStill(encoded, frame, exif, heic);
@@ -168,7 +225,7 @@ public final class GalleryRawReprocessor extends AndroidViewModel {
             }
             return publish(encoded, source.path, source.name);
         } catch (IOException | RuntimeException | OutOfMemoryError | LinkageError failure) {
-            Log.e(TAG, "RAW reprocessing failed: " + source.name, failure);
+            if (!cleared) Log.e(TAG, "RAW reprocessing failed: " + source.name, failure);
             throw failure;
         } finally {
             // Only exact paths inside our private, freshly-created work directory are removed.

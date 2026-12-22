@@ -15,7 +15,8 @@ layout(binding=1) uniform sampler2D Aligned;
 layout(binding=2) uniform sampler2D Stencil;
 layout(r32f,binding=3) uniform image2D Support;
 layout(r32f,binding=4) uniform image2D SquaredSupport;
-layout(rgba16f,binding=5) uniform writeonly image2D Output;
+#include "accumulator.glsl"
+layout(ESD_ACCUMULATOR_FORMAT,binding=5) uniform writeonly image2D Output;
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);

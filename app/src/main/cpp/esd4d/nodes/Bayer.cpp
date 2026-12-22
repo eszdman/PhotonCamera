@@ -210,33 +210,36 @@ void decodeCameraNormalizedRow(const std::uint8_t* src, std::uint16_t* dst, int 
         }
         return photon::normalizeRaw8(raw, pedestal, scale);
     };
-    // All three formats have complete groups at four-pixel boundaries.
+    // Android RAW groups are complete at four-pixel boundaries. AArch64 permits
+    // unaligned vector stores, so a full-width row needs no scalar prefix.
     constexpr int lineInput = 32 * bits / 8;
-    auto edge = [&](int count) {
-        alignas(lineBytes) std::uint16_t samples[32];
-        photon::decodeCameraRow<bits>(src, samples, count);
-        for (int i = 0; i < count; ++i)
-            dst[i] = photon::normalizeSample(samples[i], black[i & 1], (i & 1) ? b : a);
-        src += count * bits / 8;
-        dst += count;
-    };
-    const int prefix = std::min(width, bytesToLine(dst) / 8 * 4);
-    if (prefix) edge(prefix);
-    int remaining = width - prefix;
+    int remaining = width;
     auto decodeLine = [&](const std::uint8_t* p) {
         const auto lo = photon::unpackCamera16<bits>(p);
         const auto hi = photon::unpackCamera16<bits>(p + lineInput / 2);
         return uint16x8x4_t{{normalize(lo.val[0]), normalize(lo.val[1]),
                              normalize(hi.val[0]), normalize(hi.val[1])}};
     };
-    for (; remaining >= blockSamples; remaining -= blockSamples, src += blockLines * lineInput, dst += blockSamples) {
-        alignas(lineBytes) uint16x8x4_t block[blockLines];
-        for (int i = 0; i < blockLines; ++i) block[i] = decodeLine(src + i * lineInput);
-        for (int i = 0; i < blockLines; ++i) vst1q_u16_x4(dst + i * 32, block[i]);
+    // Let the compiler pair adjacent stores directly from registers instead of
+    // spilling decoded lines to a stack block before copying them to the plane.
+    for (; remaining >= 32; remaining -= 32, src += lineInput, dst += 32) {
+        const auto result = decodeLine(src);
+        for (int j = 0; j < 4; ++j) vst1q_u16(dst + j * 8, result.val[j]);
     }
-    for (; remaining >= 32; remaining -= 32, src += lineInput, dst += 32)
-        vst1q_u16_x4(dst, decodeLine(src));
-    if (remaining) edge(remaining);
+    if (remaining >= 16) {
+        const auto raw = photon::unpackCamera16<bits>(src);
+        vst1q_u16(dst, normalize(raw.val[0]));
+        vst1q_u16(dst + 8, normalize(raw.val[1]));
+        src += lineInput / 2;
+        dst += 16;
+        remaining -= 16;
+    }
+    if (remaining) {
+        std::uint16_t samples[16];
+        photon::decodeCameraRow<bits>(src, samples, remaining);
+        for (int i = 0; i < remaining; ++i)
+            dst[i] = photon::normalizeSample(samples[i], black[i & 1], (i & 1) ? b : a);
+    }
 }
 
 template<unsigned bits>
@@ -258,9 +261,9 @@ std::vector<std::uint16_t> unpackNormalizedRaw(const Sensor& s, const std::uint8
     if (photon::isCameraRaw(bits) && s.width % 4 == 0) {
         const auto decode = bits == 10 ? cameraDecoder<10>(s) :
                             bits == 12 ? cameraDecoder<12>(s) : cameraDecoder<14>(s);
-        // ~256K pixels per task (64 rows at 4096). Keep the global CFA phase
-        // even when a task starts on an odd row.
-        const int rows = parallelRows && count >= (1 << 20) ? std::max(1, (1 << 18) / s.width) : s.height;
+        // Smaller chunks (32 rows at 4096) reduce waits for slower cores.
+        // Preserve the global CFA phase even when a chunk starts on an odd row.
+        const int rows = parallelRows && count >= (1 << 20) ? std::max(1, (1 << 17) / s.width) : s.height;
         auto* dst = output.data();
         forRawChunks(s.height, rows, [&](int begin, int end) {
             for (int y = begin; y < end; ++y) {
@@ -351,12 +354,13 @@ std::vector<std::uint16_t> unpackBayer(const Geometry& g, const PackedQuads& pac
     return unpackBayer(g, packed.data(), packed.size());
 }
 
-std::vector<std::uint16_t> unpackBayer(const Geometry& g, const std::uint32_t* packed, std::size_t words) {
+std::vector<std::uint16_t> unpackBayer(const Geometry& g, const std::uint32_t* packed, std::size_t words,
+                                       std::vector<std::uint16_t> out) {
     validatePacked(g, words);
     if (!packed) throw std::invalid_argument("Missing packed Bayer data");
     const int width = 2 * g.rawHalfWidth, height = 2 * g.rawHalfHeight;
     const int pitch = g.rawHalfWidth + g.shiftX;
-    std::vector<std::uint16_t> out(std::size_t(width) * height);
+    out.resize(std::size_t(width) * height);
     for (int y = 0; y < height; ++y) {
         const int sy = y + g.shiftY;
         const int rowInQuad = sy % 2;

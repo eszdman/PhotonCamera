@@ -28,6 +28,10 @@ struct Esd4dPipelineSettings {
             "Test mergeAlign with gyro/OIS warping and no local matcher. Overrides Aligner and enables "
             "gyro prealignment; missing gyro data uses identity")
     bool gyroOnly = false;
+
+    // Internal defaults; only native tests vary the pool size and prefetch mode.
+    int frameBuffers = 3;
+    bool prefetchCraw = false;
 };
 
 } // namespace photon::esd4d
