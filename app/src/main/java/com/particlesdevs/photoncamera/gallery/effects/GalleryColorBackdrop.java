@@ -187,9 +187,11 @@ public final class GalleryColorBackdrop implements AutoCloseable, ViewTreeObserv
             lastFingerprint = fingerprint;
             // Keep each tile's point local: a large radius averages whole rows into gray.
             float radius = Math.max(tileWidth * 0.65f, 1f);
-            // Generate ONE unmodified field. The upper layout is a separate,
-            // clipped copy of its edge strip, never a coordinate warp of the grid.
-            background.setSamples(xs, ys, rgb, count, radius);
+            // Don't let synthetic samples displace real photos in the gradient fallback.
+            int limit = background.usesRuntimeShader() ? xs.length : TileColorFieldDrawable.MAX_FALLBACK_SAMPLES;
+            int filled = TileColorInfill.append(xs, ys, rgb, count, limit,
+                    layerWidth, contentTop, layerHeight, radius);
+            background.setSamples(xs, ys, rgb, filled, radius);
             ViewGroup.LayoutParams headerParams = headerView.getLayoutParams();
             if (headerParams.width != root.getWidth() || headerParams.height != (int) contentTop) {
                 headerParams.width = root.getWidth();

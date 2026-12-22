@@ -20,7 +20,7 @@ import androidx.annotation.RequiresApi;
 /** A static sparse-point field: one externally averaged RGB at each visible tile center. */
 public final class TileColorFieldDrawable extends Drawable {
     public static final int MAX_SAMPLES = 64;
-    private static final int MAX_FALLBACK_SAMPLES = 32;
+    static final int MAX_FALLBACK_SAMPLES = 32;
     private static final int SAMPLES_DIRTY = 1;
     private static final int ORIGIN_DIRTY = 2;
     private static final int STRENGTH_DIRTY = 4;
@@ -29,7 +29,6 @@ public final class TileColorFieldDrawable extends Drawable {
     private final float[] centers = new float[MAX_SAMPLES * 2];
     private final float[] rgb = new float[MAX_SAMPLES * 3];
     private final int[] sourceColors = new int[MAX_SAMPLES];
-    private final float[] sampleBounds = new float[4];
     private final RadialGradient[] gradients = new RadialGradient[MAX_FALLBACK_SAMPLES];
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint compositePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -85,7 +84,7 @@ public final class TileColorFieldDrawable extends Drawable {
         if (!changed) return;
         this.count = accepted;
         this.radius = newRadius;
-        updateColorsAndBounds();
+        updateColors();
         gradientsDirty = true;
         dirty |= SAMPLES_DIRTY;
         invalidateSelf();
@@ -115,14 +114,8 @@ public final class TileColorFieldDrawable extends Drawable {
         invalidateSelf();
     }
 
-    private void updateColorsAndBounds() {
-        sampleBounds[0] = sampleBounds[2] = count == 0 ? 0f : centers[0];
-        sampleBounds[1] = sampleBounds[3] = count == 0 ? 0f : centers[1];
+    private void updateColors() {
         for (int i = 0; i < count; i++) {
-            sampleBounds[0] = Math.min(sampleBounds[0], centers[i * 2]);
-            sampleBounds[1] = Math.min(sampleBounds[1], centers[i * 2 + 1]);
-            sampleBounds[2] = Math.max(sampleBounds[2], centers[i * 2]);
-            sampleBounds[3] = Math.max(sampleBounds[3], centers[i * 2 + 1]);
             int color = sourceColors[i];
             float red = Color.red(color) / 255f;
             float green = Color.green(color) / 255f;
