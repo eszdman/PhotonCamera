@@ -3,6 +3,9 @@
     <dimen name="topbar_padding">0dp</dimen>
     <dimen name="viewfinder_top_padding">0dp</dimen>
     <dimen name="gallery_button_size">60dp</dimen>
+    <!-- Match ic_gallery_ring: outer diameter 98% of the button, stroke 4%. -->
+    <dimen name="gallery_ring_diameter">58.8dp</dimen>
+    <dimen name="gallery_ring_stroke">2.4dp</dimen>
     <dimen name="bottombar_padding">0dp</dimen>
     <dimen name="shutter_button_size">80dp</dimen>
     <dimen name="arrow_size">35dp</dimen>

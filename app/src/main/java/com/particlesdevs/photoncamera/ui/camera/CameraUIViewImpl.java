@@ -60,7 +60,6 @@ public class CameraUIViewImpl implements CameraUIView {
     private final CameraFragment cameraFragment;
     private final ProgressBar mCaptureProgressBar;
     private final ImageButton mShutterButton;
-    private final ProgressBar mProcessingProgressBar;
     private final HorizontalPicker mModePicker;
     private final TextView mVideoRecordingInfo;
     private final ShutterFaceDrawable mShutterFace;
@@ -75,7 +74,6 @@ public class CameraUIViewImpl implements CameraUIView {
         this.topbar = cameraFragment.cameraFragmentBinding.layoutTopbar;
         this.bottombuttons = cameraFragment.cameraFragmentBinding.layoutBottombar.bottomButtons;
         this.mCaptureProgressBar = cameraFragment.cameraFragmentBinding.layoutViewfinder.captureProgressBar;
-        this.mProcessingProgressBar = bottombuttons.processingProgressBar;
         this.mShutterButton = bottombuttons.shutterButton;
         this.mShutterFace = new ShutterFaceDrawable(cameraFragment.requireContext());
         this.mShutterButton.setBackground(mShutterFace);
@@ -491,7 +489,12 @@ public class CameraUIViewImpl implements CameraUIView {
 
     @Override
     public void setProcessingProgressBarIndeterminate(boolean indeterminate) {
-        this.mProcessingProgressBar.post(() -> this.mProcessingProgressBar.setIndeterminate(indeterminate));
+        LayoutBottombuttonsBinding buttons = bottombuttons;
+        if (buttons == null) return;
+        buttons.processingProgressBar.post(() -> {
+            buttons.galleryRing.setVisibility(indeterminate ? View.INVISIBLE : View.VISIBLE);
+            buttons.processingProgressBar.setIndeterminate(indeterminate);
+        });
     }
 
     @Override

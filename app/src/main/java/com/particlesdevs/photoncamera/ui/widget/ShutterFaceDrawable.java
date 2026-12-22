@@ -229,7 +229,10 @@ public class ShutterFaceDrawable extends Drawable {
         // inside it, so the radius interpolates with the face.
         float ringStroke = Math.max(2f, lerp(photoRingStrokePx, r * 0.075f, mode));
         ringPaint.setColor(lerpColor(photoStroke, videoIdleColor, mode));
-        ringPaint.setAlpha(alpha);
+        // After release, fade the outline back only in the last fifth of the
+        // return to a circle so it doesn't show through the scalloped edge.
+        float photoOutline = clamp01(1f - form / 0.2f);
+        ringPaint.setAlpha(Math.round(ringPaint.getAlpha() * (alpha / 255f) * lerp(photoOutline, 1f, mode)));
         ringPaint.setColorFilter(colorFilter);
         ringPaint.setStrokeWidth(ringStroke);
         canvas.drawCircle(cx, cy,

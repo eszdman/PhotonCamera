@@ -4,6 +4,8 @@
     <dimen name="viewfinder_top_padding">0dp</dimen>
     <dimen name="bottombar_padding">25dp</dimen>
     <dimen name="gallery_button_size">70dp</dimen>
+    <dimen name="gallery_ring_diameter">68.6dp</dimen>
+    <dimen name="gallery_ring_stroke">2.8dp</dimen>
     <dimen name="shutter_button_size">95dp</dimen>
     <dimen name="focus_circle_size">100dp</dimen>
     <dimen name="mode_chip_text_size">17sp</dimen>

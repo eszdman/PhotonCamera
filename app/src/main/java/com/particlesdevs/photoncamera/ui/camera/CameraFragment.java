@@ -2182,7 +2182,7 @@ public class CameraFragment extends Fragment {
         public void onProcessingFinished(Object obj) {
             logD("onProcessingFinished: " + obj);
             // ZSL still has to encode and save. Keep the ring visible until release.
-            if (captureController == null || !captureController.isZslCapturing()) {
+            if (!isZslCapturing()) {
                 mCameraUIView.setProcessingProgressBarIndeterminate(false);
                 mCameraUIView.activateShutterButton(true);
             }
@@ -2219,12 +2219,16 @@ public class CameraFragment extends Fragment {
 
         //*****************************************************************************************************************
 
+        private boolean isZslCapturing() {
+            return captureController != null && captureController.isZslCapturing();
+        }
+
         /**
          * Implementation of {@link CaptureEventsListener}
          */
         @Override
         public void onFrameCountSet(int frameCount) {
-            mCameraUIView.setCaptureProgressMax(frameCount);
+            if (!isZslCapturing()) mCameraUIView.setCaptureProgressMax(frameCount);
         }
 
         private boolean isStillMode() {
@@ -2239,7 +2243,7 @@ public class CameraFragment extends Fragment {
         @Override
         public void onCaptureStillPictureStarted(Object o) {
             if (PhotonCamera.getSettings().selectedMode != CameraMode.RAWVIDEO) {
-                mCameraUIView.setCaptureProgressBarOpacity(1.0f);
+                if (!isZslCapturing()) mCameraUIView.setCaptureProgressBarOpacity(1.0f);
                 mCameraUIView.lockUIForBurst(true);
             }
             if (isStillBurst()) {
@@ -2272,15 +2276,18 @@ public class CameraFragment extends Fragment {
         @Override
         public void onFrameCaptureCompleted(Object o) {
             if (PhotonCamera.getSettings().selectedMode != CameraMode.RAWVIDEO) {
-                mCameraUIView.incrementCaptureProgressBar(1);
+                // ZSL replays callbacks for already captured frames, not live progress.
+                if (!isZslCapturing()) {
+                    mCameraUIView.incrementCaptureProgressBar(1);
+                    if (o instanceof TimerFrameCountViewModel.FrameCntTime) {
+                        timerFrameCountViewModel.setFrameTimeCnt((TimerFrameCountViewModel.FrameCntTime) o);
+                    }
+                }
                 if (PreferenceKeys.isCameraSoundsOn()) {
                     MediaPlayer player = burstPlayer;
                     if (player != null) {
                         player.start();
                     }
-                }
-                if (o instanceof TimerFrameCountViewModel.FrameCntTime) {
-                    timerFrameCountViewModel.setFrameTimeCnt((TimerFrameCountViewModel.FrameCntTime) o);
                 }
                 if (isStillBurst()) {
                     Vibration vibration = PhotonCamera.getVibration();
