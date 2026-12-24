@@ -17,9 +17,7 @@ float d2v(ivec2 p) { return texelFetch(u_gd, curvatureSlot(p), 0).a; }
 float n2(ivec2 p)  { return texelFetch(u_nyq2, rbSlot(p), 0).r; }
 float Cf(ivec2 p)  { return texelFetch(u_grad, p, 0).a; }
 
-// @post-rg16f img_out
 layout(binding = 0, rgba16f) writeonly uniform image2D img_out;
-void emit(ivec2 p, vec4 v) { imageStore(img_out, p, v); }
 float d0ref(ivec2 s) {   // refined colour difference at a nyquist R/B site
     float gvarh = EPSSQ + (GQUINC[0] * d2h(s)
         + GQUINC[1] * (d2h(s + ivec2(1, 1)) + d2h(s + ivec2(1, -1)) + d2h(s + ivec2(-1, -1)) + d2h(s + ivec2(-1, 1)))
@@ -44,6 +42,6 @@ void main() {
         if (s.x == p.x) base.r = refined;
         else nextGreen = refined;
     }
-    emit(p, vec4(base, 0.0, 0.0));
-    emit(next, vec4(nextGreen, 0.0, 0.0, 0.0));
+    // One difference per R/B site, but a green estimate at both pixels.
+    imageStore(img_out, ivec2(gl_GlobalInvocationID.xy), vec4(base, nextGreen, 0.0));
 }

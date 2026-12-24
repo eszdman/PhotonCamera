@@ -69,7 +69,6 @@ struct LocalLaplacian2 {
 #include "llf_luma.hpp"
 #include "exact_luma.hpp"
 #include "exact_rgb.hpp"
-#include "halfConvert.h"
 #include <algorithm>
 #include <cmath>
 
@@ -82,9 +81,9 @@ class LocalLaplacian2 final : public DisplayNode {
 };
 
 constexpr int anchors = 24, samples = 512, maxLevels = 12;
-SampledR16f remapLut(PostState& s, const settings::LocalLaplacian2& t) {
+SampledR32f remapLut(PostState& s, const settings::LocalLaplacian2& t) {
     const float sigma = std::clamp(t.midtone, .001f, 1.f);
-    std::vector<uint16_t> values(samples * anchors);
+    std::vector<float> values(samples * anchors);
     for (int k = 0; k < anchors; ++k) {
         float anchor = (k + .5f) / anchors;
         for (int i = 0; i < samples; ++i) {
@@ -94,14 +93,14 @@ SampledR16f remapLut(PostState& s, const settings::LocalLaplacian2& t) {
             float v = d > 2 * sigma ? sigma + slope * (d - sigma)
                                     : sigma * 2 * (1 - w) * w + w * w * (sigma + sigma * slope);
             v = anchor + (c > 0 ? v : -v) + t.detail * c * std::exp(-c * c / (2 * sigma * sigma / 3));
-            values[k * samples + i] = f32ToF16(v);
+            values[k * samples + i] = v;
         }
     }
-    return s.uploadLinearR16f(values, {samples, anchors});
+    return s.uploadSampledR32f(values, {samples, anchors});
 }
 
-template <class Pass, Format F> Scalar down(PostState& s, Plane<F> input) {
-    auto out = s.scalar({(input.size.x + 1) / 2, (input.size.y + 1) / 2});
+template <class Pass, Format F> PackedScalar down(PostState& s, Plane<F> input) {
+    auto out = s.packedScalar({(input.size.x + 1) / 2, (input.size.y + 1) / 2});
     FramePasses::Program<Pass> program({s.passes});
     program.setVar(Pass::inputSize, input.size);
     program.bindInputs(Pass::InputBuffer(input)).writeTo(out);
@@ -117,7 +116,7 @@ template <class Params> void setColor(Params& params, const Settings& t) {
 }
 
 template <class Pass, Format F>
-void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, const SampledR16f& lut,
+void reconstruct(PostState& s, Plane<F> fine, PackedScalar coarse, PackedScalar previous, const SampledR32f& lut,
                  const Settings& t, Plane<F> out) {
     typename Pass::Parameters params;
     params.coarseSize = coarse.size;
@@ -128,7 +127,7 @@ void reconstruct(PostState& s, Plane<F> fine, Scalar coarse, Scalar previous, co
 }
 
 template <class Pass, Format F>
-void reconstructExact(PostState& s, Scalar fine, Scalar coarse, Scalar previous, bool deltaIn,
+void reconstructExact(PostState& s, PackedScalar fine, PackedScalar coarse, PackedScalar previous, bool deltaIn,
                       const Settings& t, Plane<F> out) {
     typename Pass::Parameters params;
     params.deltaIn = deltaIn;
@@ -153,14 +152,16 @@ void LocalLaplacian2::run(PostState& s) {
     const auto& t = display.localContrast;
     const bool exact = t.algorithm == Algorithm::vv || t.algorithm == Algorithm::exact;
     auto lut = remapLut(s, t);
-    std::vector<Scalar> gaussian{down<down_rgb>(s, s.rgb)};
+    std::vector<PackedScalar> gaussian{down<down_rgb>(s, s.rgb)};
     while (gaussian.size() < maxLevels && std::max(gaussian.back().size.x, gaussian.back().size.y) > 2)
         gaussian.push_back(down<down_luma>(s, gaussian.back()));
 
     int last = int(gaussian.size()) - 1, start = 0;
     while (start < last - 1 && std::max(gaussian[start].size.x, gaussian[start].size.y) > 64) ++start;
-    auto packedPlane = [&](Size size) { return s.scalar({anchors * size.x, size.y}); };
-    std::vector<Scalar> packed(gaussian.size());
+    // Coarse levels pack four consecutive remap anchors at the same pixel, not four pixels.
+    static_assert(anchors % 4 == 0);
+    auto packedPlane = [&](Size size) { return s.rgba({(anchors / 4) * size.x, size.y}); };
+    std::vector<Rgba> packed(gaussian.size());
     packed[start] = packedPlane(gaussian[start].size);
     auto program = s.passes.useProgram<remap_packed>();
     program.setVar(remap_packed::columnSize, gaussian[start].size);
@@ -176,7 +177,7 @@ void LocalLaplacian2::run(PostState& s) {
 
     auto current = gaussian[last];
     for (int i = last - 1; i >= start; --i) {
-        auto out = s.scalar(gaussian[i].size);
+        auto out = s.packedScalar(gaussian[i].size);
         auto program = s.passes.useProgram<coarse_recon>();
         program.setVar(coarse_recon::fineSize, gaussian[i].size);
         program.setVar(coarse_recon::coarseSize, gaussian[i + 1].size);
@@ -187,7 +188,7 @@ void LocalLaplacian2::run(PostState& s) {
         current = out;
     }
     for (int i = start - 1; i >= 0; --i) {
-        auto out = s.scalar(gaussian[i].size);
+        auto out = s.packedScalar(gaussian[i].size);
         if (exact)
             reconstructExact<exact_luma>(s, gaussian[i], gaussian[i + 1], current, i + 1 < start, t, out);
         else
@@ -196,8 +197,8 @@ void LocalLaplacian2::run(PostState& s) {
     }
     auto out = s.nextRgb();
     if (exact) {
-        auto luma = s.scalar(s.image);
-        s.passes.useProgram<llf_luma>().bindInputs(llf_luma::InputBuffer(s.rgb)).writeTo(luma);
+        auto luma = s.packedScalar(s.image);
+        s.passes.useProgram<llf_luma>().bindInputs(llf_luma::FineBuffer(s.rgb)).writeTo(luma);
         reconstructExact<exact_rgb>(s, luma, gaussian.front(), current, start > 0, t, out);
     } else {
         reconstruct<recon_rgb>(s, s.rgb, gaussian.front(), current, lut, t, out);

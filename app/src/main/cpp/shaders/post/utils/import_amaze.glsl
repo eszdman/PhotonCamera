@@ -30,6 +30,12 @@ int FC(int y, int x) {
 }
 bool isG(int y, int x) { return (FC(y, x) & 1) == 1; }
 
+// Two consecutive vec2 samples per RGBA16F texel, on the caller's grid.
+vec2 pairAt(sampler2D image, ivec2 p) {
+    vec4 v = texelFetch(image, ivec2(p.x >> 1, p.y), 0);
+    return (p.x & 1) == 0 ? v.rg : v.ba;
+}
+
 int lin(ivec2 p) { return p.y * u_size.x + p.x; }
 
 // exact translation of the C++ half-grid: a[indx >> 1] lives at column x & ~1

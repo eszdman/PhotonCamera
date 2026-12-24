@@ -13,9 +13,14 @@
 #include <tuple>
 #include <utility>
 #include <stdexcept>
+#include <string>
 
 namespace photon::post {
-enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, r32ui, rg16f, words, rgba10 };
+enum class Format { r32f, r16f, rgba16f, rgba32f, rgba8, r32ui, words, rgba10, packed4, packed2 };
+
+// Four scalar or two vec2 samples per RGBA texel. Only storage and writes use texel coordinates.
+constexpr Size packedPairExtent(Size pixels) { return {(pixels.x + 1) / 2, pixels.y}; }
+constexpr Size packedExtent(Size pixels) { return {(pixels.x + 3) / 4, pixels.y}; }
 
 template <Format F> struct Plane {
     std::shared_ptr<std::conditional_t<F == Format::words, kp::Tensor, kp::Image>> memory;
@@ -24,7 +29,7 @@ template <Format F> struct Plane {
 
 using Rgba = Plane<Format::rgba16f>;
 
-struct SampledR16f {
+struct SampledR32f {
     std::shared_ptr<kp::Image> image;
     Size size;
 };
@@ -39,14 +44,18 @@ template <class Shader, unsigned Slot, Format F, bool Writable> struct ImageBind
     static constexpr bool writable = Writable;
     using Owner = Shader;
     static constexpr unsigned slot = Slot;
-    BoundImage<ImageBinding> operator()(const Plane<F>& image) const { return {image.memory, image.size}; }
+    BoundImage<ImageBinding> operator()(const Plane<F>& image) const {
+        if constexpr (F == Format::packed4 && Writable) return {image.memory, packedExtent(image.size)};
+        if constexpr (F == Format::packed2 && Writable) return {image.memory, packedPairExtent(image.size)};
+        return {image.memory, image.size};
+    }
 };
 
-template <class Shader, unsigned Slot> struct LinearSamplerBinding {
+template <class Shader, unsigned Slot> struct GatherSamplerBinding {
     static constexpr bool writable = false;
     using Owner = Shader;
     static constexpr unsigned slot = Slot;
-    BoundImage<LinearSamplerBinding> operator()(const SampledR16f& lut) const { return {lut.image, lut.size}; }
+    BoundImage<GatherSamplerBinding> operator()(const SampledR32f& lut) const { return {lut.image, lut.size}; }
 };
 
 struct Tile {
@@ -56,6 +65,7 @@ static_assert(sizeof(Tile) == 40);
 
 using Resources = std::vector<std::shared_ptr<kp::Memory>>;
 using ImageBindings = std::vector<kp::Algorithm::ImageBinding>;
+std::string postImageReport(const kp::Manager& gpu);
 void requirePostImages(const kp::Manager& gpu);
 bool fitsPostImage(const vk::PhysicalDeviceLimits& limits, Size size);
 std::vector<uint32_t> shaderWords(const char* name);

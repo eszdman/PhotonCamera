@@ -39,10 +39,10 @@ class CopyTextureToHost final : public kp::OpBase {
 };
 }
 
-std::shared_ptr<kp::Image> PostState::postImage(Size size, unsigned channels, DataType type) const {
+std::shared_ptr<kp::Image> PostState::postImage(Size size, unsigned channels, DataType type, bool preferLinearR32f) const {
     if (!fitsPostImage(gpu.getDeviceProperties().limits, size))
         throw std::length_error("Post image exceeds Vulkan image dimensions");
-    return gpu.postImage(size.x, size.y, channels, type);
+    return gpu.postImage(size.x, size.y, channels, type, false, preferLinearR32f);
 }
 
 Sdr PostState::sdr(Size size) const {
@@ -68,8 +68,8 @@ Plane<Format::r32ui> PostState::uintImage(Size size) const {
     return {postImage(size, 1, DataType::eUnsignedInt), size};
 }
 
-Plane<Format::r32f> PostState::fullFloat(Size size) const {
-    return {postImage(size, 1, DataType::eFloat), size};
+Plane<Format::r32f> PostState::fullFloat(Size size, bool preferLinear) const {
+    return {postImage(size, 1, DataType::eFloat, preferLinear), size};
 }
 
 Plane<Format::r32f> PostState::uploadR32f(const std::vector<float>& values, Size size) const {
@@ -96,7 +96,10 @@ const DenoiseSupport* PostState::validDenoiseSupport() const {
 }
 
 std::shared_ptr<kp::Image> PostState::uploadHalf(const void* data, Size size, unsigned channels) const {
-    auto image = postImage(size, channels);
+    if (!fitsPostImage(gpu.getDeviceProperties().limits, size))
+        throw std::length_error("Post image exceeds Vulkan image dimensions");
+    // Single-channel uploads are read-only lookup tables, never storage images.
+    auto image = channels == 1 ? gpu.sampledR16f(size.x, size.y) : gpu.halfImage(size.x, size.y, channels);
     const size_t elements = size_t(size.x) * size.y * channels;
     auto staging = gpu.tensorT<uint16_t>(elements, MemoryType::eHost);
     std::memcpy(staging->data(), data, elements * sizeof(uint16_t));
@@ -104,10 +107,29 @@ std::shared_ptr<kp::Image> PostState::uploadHalf(const void* data, Size size, un
     return image;
 }
 
-Scalar PostState::uploadCalibrated(const std::vector<float>& values, Size size) const {
-    // A floating-point sampler can also read the full-precision CFA checkpoint input.
-    return {uploadR32f(values, size).memory, size};
+template <class T> PackedScalar PostState::uploadPacked(const T* samples, Size size) const {
+    // The calibrated checkpoint uses FP32; the capture path preserves the original FP16 bits.
+    constexpr auto type = std::is_same_v<T, float> ? DataType::eFloat : DataType::eUnsignedShort;
+    const auto extent = packedExtent(size);
+    auto image = postImage(extent, 4, type);
+    const size_t stride = size_t(extent.x) * 4;
+    auto staging = gpu.tensorT<T>(stride * size.y, MemoryType::eHost);
+    T* dst = staging->data();
+    if (stride == size_t(size.x)) {
+        std::memcpy(dst, samples, stride * size.y * sizeof(T));
+    } else {
+        for (int y = 0; y < size.y; ++y) {
+            std::copy_n(samples, size.x, dst);
+            std::fill(dst + size.x, dst + stride, T{});
+            samples += size.x;
+            dst += stride;
+        }
+    }
+    sequence.record<kp::OpCopy>(Resources{staging, image});
+    return {image, size};
 }
+template PackedScalar PostState::uploadPacked(const uint16_t*, Size) const;
+template PackedScalar PostState::uploadPacked(const float*, Size) const;
 
 void PostState::upload(const Resources& buffers) const {
     sequence.record<kp::OpSyncDevice>(buffers);
@@ -118,10 +140,14 @@ void PostState::upload(const Resources& buffers) const {
                                          vk::PipelineStageFlagBits::eComputeShader);
 }
 
-SampledR16f PostState::uploadLinearR16f(const std::vector<uint16_t>& texels, Size size) const {
+SampledR32f PostState::uploadSampledR32f(const std::vector<float>& texels, Size size) const {
     if (size.x <= 0 || size.y <= 0 || texels.size() != uint64_t(size.x) * size.y)
-        throw std::invalid_argument("Invalid R16F texture dimensions");
-    return {uploadHalf(texels.data(), size, 1), size};
+        throw std::invalid_argument("Invalid R32F texture dimensions");
+    if (!fitsPostImage(gpu.getDeviceProperties().limits, size))
+        throw std::length_error("Post image exceeds Vulkan image dimensions");
+    auto image = gpu.sampledR32f(size.x, size.y);
+    uploadImage(texels, image);
+    return {image, size};
 }
 
 template <class T>

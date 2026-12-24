@@ -1,0 +1,12 @@
+diff --git a/src/Manager.cpp b/src/Manager.cpp
+--- a/src/Manager.cpp
++++ b/src/Manager.cpp
+@@ -525,7 +525,7 @@
+     const auto halfFlags = imageFlags | vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
+     mHalfImages = physicalDevice.getFeatures().shaderStorageImageExtendedFormats &&
+       limits.maxPerStageDescriptorSamplers >= 8 && limits.maxDescriptorSetSamplers >= 8;
+-    for (auto format : {vk::Format::eR16Sfloat, vk::Format::eR16G16Sfloat, vk::Format::eR16G16B16A16Sfloat})
++    for (auto format : {vk::Format::eR16Sfloat, vk::Format::eR16G16B16A16Sfloat})
+         mHalfImages &= (physicalDevice.getFormatProperties(format).optimalTilingFeatures & halfFlags) == halfFlags;
+     for (auto format : {vk::Format::eR32Uint, vk::Format::eR32Sfloat, vk::Format::eR32G32B32A32Sfloat})
+         mHalfImages &= (physicalDevice.getFormatProperties(format).optimalTilingFeatures & imageFlags) == imageFlags;

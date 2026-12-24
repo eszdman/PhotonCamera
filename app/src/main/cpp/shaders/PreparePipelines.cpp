@@ -40,8 +40,7 @@ constexpr Variant variants[] = {
 std::shared_ptr<kp::Image> dummyPostImage(kp::Manager& gpu, vk::Format format) {
     using Type = kp::Memory::DataTypes;
     switch (format) {
-    case vk::Format::eR16Sfloat: return gpu.postImage(1, 1, 1, Type::eUnsignedShort);
-    case vk::Format::eR16G16Sfloat: return gpu.postImage(1, 1, 2, Type::eUnsignedShort);
+    case vk::Format::eR16Sfloat: return gpu.sampledR16f(1, 1);
     case vk::Format::eR16G16B16A16Sfloat: return gpu.postImage(1, 1, 4, Type::eUnsignedShort);
     case vk::Format::eR32Sfloat: return gpu.postImage(1, 1, 1, Type::eFloat);
     case vk::Format::eR32G32B32A32Sfloat: return gpu.postImage(1, 1, 4, Type::eFloat);
@@ -104,7 +103,7 @@ size_t prepareShaders(kp::Manager& gpu, const std::vector<uint64_t>& cached, std
     const bool useRows = esd4d::usesRowShaders(gpu);
     for (const auto& variant : variants) {
         if (variant.row && !useRows) continue;
-        // Unlike PostPipeline, merge needs no extended storage-image formats or linear sampler.
+        // Merge does not require the linear samplers used by PostPipeline.
         prepare(variant.name, variant.layout, esd4d::shader, variant.images());
     }
 

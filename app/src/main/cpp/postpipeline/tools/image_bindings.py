@@ -2,7 +2,8 @@
 
 FORMATS = {
     'r16f': ('r16f', 'eR16Sfloat'),
-    'rg16f': ('rg16f', 'eR16G16Sfloat'),
+    'packed4': ('rgba16f', 'eR16G16B16A16Sfloat'),
+    'packed2': ('rgba16f', 'eR16G16B16A16Sfloat'),
     'rgba16f': ('rgba16f', 'eR16G16B16A16Sfloat'),
     'r32f': ('r32f', 'eR32Sfloat'),
     'rgba32f': ('rgba32f', 'eR32G32B32A32Sfloat'),
@@ -14,7 +15,14 @@ FORMATS = {
 }
 
 
+def packed_fetch(name):
+    """Fetch one logical scalar after the caller applies its border policy."""
+    return f'vec4(texelFetch({name}, ivec2(p.x >> 2, p.y), 0)[p.x & 3], 0, 0, 1)'
+
+
 def image_resource(slot, fmt, writable, name):
+    if fmt == 'r16f' and writable:
+        raise ValueError(f'{name}: R16F is sampled-only; use packed4 for FP16 storage')
     gl_format, vk_format = FORMATS[fmt]
     prefix = 'u' if gl_format == 'r32ui' else ''
     if writable:

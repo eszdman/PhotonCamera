@@ -27,9 +27,6 @@ struct Bayer2Float {
 #include "dilate.hpp"
 #include "accum_bayer.hpp"
 #include "tofloat_bayer.hpp"
-#include "tofloat_repaired.hpp"
-#include "mask_repaired.hpp"
-#include "accum_repaired.hpp"
 #include <optional>
 
 namespace photon::post {
@@ -130,28 +127,21 @@ void Bayer2Float::run(PostState& s) {
         program.bindInputs(tofloat_rgb::InputBuffer(s.rgb), tofloat_rgb::GainMap(map)).writeTo(out);
         s.rgb = out;
     } else {
-        auto calibrate = [&](auto input, auto shader, auto mask, auto accum) {
-            using Convert = decltype(shader);
-            auto chroma = opposedHighlights<decltype(mask), decltype(accum)>(s, settings_, input);
-            typename Convert::Parameters params;
-            configure(params, chroma);
-            params.QuadBayer = s.settings.demosaicing == Demosaicing::quad;
-            params.RawSize = s.image;
-            params.whitePoint = s.settings.whitePoint;
-            if (chroma) {
-                for (float wp : s.settings.whitePoint)
-                    if (wp > 0 && wp < 1) s.rawClipLevel = std::max(s.rawClipLevel, 1.f / wp);
-            }
-            auto calibrated = s.scalar(s.image);
-            FramePasses::Program<Convert> program({s.passes});
-            program.setVars(params);
-            program.bindInputs(Convert::InputBuffer(input), Convert::GainMap(map)).writeTo(calibrated);
-            s.cfa = calibrated;
-        };
-        if (s.cfa.memory)
-            calibrate(s.cfa, tofloat_repaired{}, mask_repaired{}, accum_repaired{});
-        else
-            calibrate(s.mergedBayer, tofloat_bayer{}, mask_bayer{}, accum_bayer{});
+        auto chroma = opposedHighlights<mask_bayer, accum_bayer>(s, settings_, s.mergedBayer);
+        tofloat_bayer::Parameters params;
+        configure(params, chroma);
+        params.QuadBayer = s.settings.demosaicing == Demosaicing::quad;
+        params.RawSize = s.image;
+        params.whitePoint = s.settings.whitePoint;
+        if (chroma) {
+            for (float wp : s.settings.whitePoint)
+                if (wp > 0 && wp < 1) s.rawClipLevel = std::max(s.rawClipLevel, 1.f / wp);
+        }
+        auto calibrated = s.packedScalar(s.image);
+        auto program = s.passes.useProgram<tofloat_bayer>();
+        program.setVars(params);
+        program.bindInputs(tofloat_bayer::InputBuffer(s.mergedBayer), tofloat_bayer::GainMap(map)).writeTo(calibrated);
+        s.cfa = calibrated;
         s.mergedBayer = {};
     }
 }

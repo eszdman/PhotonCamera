@@ -9,6 +9,9 @@
 #include "Burst.hpp"
 #include "halfConvert.h"
 #include "remap_packed.hpp"
+#include "down_luma.hpp"
+#include "convdiff.hpp"
+#include "kernel_pyramid_predict.hpp"
 #include "shaders/PreparePipelines.hpp"
 #include <algorithm>
 #include <cmath>
@@ -61,23 +64,25 @@ void checkRemapSampler(photon::gpu::ComputeContext& context) {
     constexpr Size lutSize{4, 24};
     const std::vector<float> input{0.f, .125f, .25f, .375f, .5f, .875f, 1.f};
     const Size size{int(input.size()), 1};
-    std::vector<uint16_t> texels;
+    std::vector<float> texels;
     for (int y = 0; y < lutSize.y; ++y)
         for (int x = 0; x < lutSize.x; ++x)
-            texels.push_back(f32ToF16(y / 16.f + x / 8.f));
+            texels.push_back(y / 16.f + x / 8.f);
     auto& gpu = context.device();
     auto seq = gpu.sequence();
     LinearSettings settings;
     PostState state{gpu, *seq, size, settings, {}, {}, {}};
-    auto image = state.uploadLinearR16f(texels, lutSize);
-    auto src = state.uploadCalibrated(input, size);
-    const auto dst = state.scalar({size.x * lutSize.y, 1});
+    auto image = state.uploadSampledR32f(texels, lutSize);
+    require(image.image->dataType() == kp::Memory::DataTypes::eFloat && image.image->getNumChannels() == 1,
+            "LLF remap LUT must retain FP32 precision");
+    const auto src = state.uploadPacked(input.data(), size);
+    const auto dst = state.rgba({size.x * (lutSize.y / 4), 1});
     using Pass = shaders::remap_packed;
     Pass::Parameters params;
     params.columnSize = size;
     params.lutTexel = 1.f / lutSize.x;
     state.passes.dispatch(params, Pass::InputBuffer(src), Pass::RemapLut(image), Pass::Output(dst));
-    auto host = gpu.tensorT<uint16_t>(dst.size.x, kp::Memory::MemoryTypes::eHost);
+    auto host = gpu.tensorT<uint16_t>(4 * dst.size.x, kp::Memory::MemoryTypes::eHost);
     seq->record<kp::OpMemoryBarrier>(Resources{dst.memory}, vk::AccessFlagBits::eShaderWrite,
         vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
     seq->record<kp::OpCopy>(Resources{dst.memory, host});
@@ -88,44 +93,140 @@ void checkRemapSampler(photon::gpu::ComputeContext& context) {
             float tap = input[x] * (lutSize.x - 1);
             float expected = row / 16.f + tap / 8.f;
             // A row center (row + 0.5) / 24 may round in normalized coordinates.
-            const float value = halfValue(host->data()[row * size.x + x]);
+            const float value = halfValue(host->data()[4 * ((row / 4) * size.x + x) + row % 4]);
             if (!(std::abs(value - expected) < 1e-6f))
                 throw std::runtime_error("Remap LUT row " + std::to_string(row) + ", column " +
                                          std::to_string(x) + ": expected " + std::to_string(expected) +
                                          ", got " + std::to_string(value));
         }
 }
+
+void checkContextSampling(photon::gpu::ComputeContext& context) {
+    // All prediction taps around (3,3) are 1/4; the center impulse is 1/2.
+    // The context sample is 3/8 of the way across each axis of the 2x2 grid.
+    constexpr Size size{8, 8};
+    constexpr int center = 3 * size.x + 3;
+    RgbaImage source{size, std::vector<uint32_t>(size.x * size.y * 2, 0x34003400u)};
+    source.pixels[2 * center] = source.pixels[2 * center + 1] = 0x38003800u;
+    const float evidence = .375f * (.5f + .25f);
+    const float odds = std::pow(evidence / .31f, 4.f), support = odds / (1.f + odds);
+    const float wide = 2.f * (1.f - support) / (1.f + 8.f * support);
+    constexpr float keep = 1.f / (1.f + 2.f * 2.f * 2.f); // scaled residual = 2
+    const float expected = .25f + .25f * (keep + support * support * (1.f / (1.f + wide * wide) - keep));
+    auto& gpu = context.device();
+    for (bool preferLinear : {false, true}) {
+        auto seq = gpu.sequence();
+        LinearSettings settings;
+        PostState state{gpu, *seq, size, settings, {}, {}, {}};
+        auto src = state.uploadRgba(source), map = state.uploadRgba({{1, 1}, {0x3c003c00u, 0u}});
+        auto grid = state.fullFloat({2, 2}, preferLinear);
+        auto data = gpu.tensorT<float>(std::vector<float>{0.f, .5f, .25f, .75f}, kp::Memory::MemoryTypes::eHost);
+        seq->record<kp::OpCopy>(Resources{data, grid.memory});
+        const bool hardware = grid.memory->usesLinearFiltering();
+        require(hardware == (preferLinear && postImageReport(gpu).find("r32fLinear=1") != std::string::npos),
+                "R32F sampler did not match device capabilities");
+        auto dst = state.rgba(size);
+        using Pass = shaders::kernel_pyramid_predict;
+        auto pass = state.passes.useProgram<Pass>();
+        pass.setVar(Pass::NoiseModel, {0.f, 1.f / 256.f});
+        pass.setVar(Pass::MapOrigin, {0.f, 0.f});
+        pass.setVar(Pass::MapExtent, {8.f, 8.f});
+        pass.setVar(Pass::ContextLinear, int32_t(hardware));
+        pass.bindInputs(Pass::Source(src), Pass::KernelsMap(map), Pass::Context(grid)).writeTo(dst);
+        auto pixels = state.readbackRgba(dst);
+        const float actual = halfValue(uint16_t(pixels[2 * center]));
+        if (!(std::abs(actual - expected) < .0005f))
+            throw std::runtime_error(std::string("R32F context interpolation (") + (hardware ? "hardware" : "gather") +
+                                     "): expected " + std::to_string(expected) + ", got " + std::to_string(actual));
+    }
+}
+
+void checkPackedBayer2Float(photon::gpu::ComputeContext& context) {
+    // Known source shifts and colour origins for the scalar Bayer2Float convention.
+    // With pattern 2, the first padding lane would read the last valid input if not masked.
+    constexpr struct {
+        int width, pattern;
+        Size offset;
+        bool quad;
+        Size sourceShift, colorOrigin;
+    } cases[] = {
+        {36, 0, {0, 0}, false, {0, 0}, {0, 0}},
+        {38, 1, {0, 1}, false, {1, -1}, {0, 1}},
+        {38, 2, {1, 0}, false, {-1, 1}, {1, 0}},
+        {38, 3, {1, 1}, true, {2, 2}, {0, 0}},
+    };
+    for (const auto& test : cases) {
+        const Size size{test.width, 10}, packed{(size.x + 3) / 4, size.y};
+        std::vector<uint16_t> raw(size.x * size.y);
+        // Unique, exactly representable samples; channel gains stay below clipping.
+        for (size_t i = 0; i < raw.size(); ++i) raw[i] = f32ToF16((i + 1) / 2048.f);
+        BayerSettings sensor; // Neutral 1x1 gain map.
+        sensor.cfaPattern = test.pattern;
+        sensor.hlInpaintOpposed = false;
+        LinearSettings settings;
+        settings.demosaicing = test.quad ? Demosaicing::quad : Demosaicing::tca3fast;
+        settings.whitePoint = {.25f, .5f, 1.f};
+        auto& gpu = context.device();
+        auto seq = gpu.sequence();
+        PostState s{gpu, *seq, size, settings, {}, {}, {}};
+        s.mergedBayer = s.uploadPacked(raw.data(), size);
+        PostGraph graph;
+        graph.add(node::Bayer2Float, sensor, test.offset);
+        graph.runAll(s);
+        const auto& image = s.cfa.memory;
+        require(image && s.cfa.size.x == size.x && s.cfa.size.y == size.y, "Lost logical Bayer extent");
+        require(image->getX() == unsigned(packed.x) && image->getY() == unsigned(packed.y) &&
+                image->getNumChannels() == 4 && image->dataType() == kp::Memory::DataTypes::eUnsignedShort,
+                "Bayer2Float must store four horizontal samples per RGBA16F texel");
+        const auto words = s.readbackRgba({image, packed});
+        const int step = test.quad ? 2 : 1;
+        for (int y = 0; y < size.y; ++y) for (int x = 0; x < packed.x * 4; ++x) {
+            const auto word = words[2 * (y * packed.x + x / 4) + (x % 4) / 2];
+            const auto lane = uint16_t(word >> (16 * (x & 1)));
+            const int sx = x + test.sourceShift.x, sy = y + test.sourceShift.y;
+            uint16_t expected = 0;
+            if (x < size.x && sx >= 0 && sx < size.x && sy >= 0 && sy < size.y) {
+                const int color = (((x - test.colorOrigin.x) / step) & 1) + (((y - test.colorOrigin.y) / step) & 1);
+                expected = f32ToF16(halfValue(raw[sy * size.x + sx]) / settings.whitePoint[color]);
+            }
+            if (lane != expected)
+                throw std::runtime_error("Bayer2Float pattern " + std::to_string(test.pattern) + " mismatch at " +
+                                         std::to_string(x) + "," + std::to_string(y));
+        }
+    }
+}
+
 void checkKernelBayerRepair(photon::gpu::ComputeContext& context) {
-    constexpr Size size{38, 18}; // Partial workgroups and four distinct CFA phases.
+    constexpr Size size{70, 18}; // Cross a 64-site workgroup and end on a partial texel.
     std::vector<uint16_t> expected(size.x * size.y);
     for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x)
         expected[y*size.x+x] = f32ToF16(.125f * (1 + (x & 1) + 2*(y & 1)));
     auto raw = expected;
     raw.front() = f32ToF16(1.f);
-    raw[8*size.x+15] = f32ToF16(0.f);
+    raw[8*size.x+63] = f32ToF16(0.f);
     raw.back() = f32ToF16(1.f);
     auto& gpu = context.device();
     auto seq = gpu.sequence();
     LinearSettings settings;
     settings.noiseO = 0.000001f;
     PostState s{gpu, *seq, size, settings, {}, {}, {}};
-    s.mergedBayer = {s.uploadHalf(raw.data(), size, 1), size};
+    s.mergedBayer = s.uploadPacked(raw.data(), size);
+    const auto original = s.mergedBayer.memory;
     PostGraph repair;
     repair.add(node::KernelBayerRepair);
     repair.runAll(s);
-    require(!s.cfa.memory, "Bayer repair changed the no-map ESD3D2 fallback");
+    require(s.mergedBayer.memory == original, "Bayer repair changed the no-map ESD3D2 fallback");
     RgbaImage map{{1, 1}, {0x3c003c00u, 0x3c000000u}};
     s.mergeKernelMap = &map;
     repair.runAll(s);
-    auto host = gpu.tensorT<uint16_t>(expected.size(), kp::Memory::MemoryTypes::eHost);
-    seq->record<kp::OpMemoryBarrier>(Resources{s.cfa.memory}, vk::AccessFlagBits::eShaderWrite,
-        vk::AccessFlagBits::eTransferRead, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer);
-    seq->record<kp::OpCopy>(Resources{s.cfa.memory, host});
-    seq->record<kp::OpMemoryBarrier>(Resources{host}, vk::AccessFlagBits::eTransferWrite,
-        vk::AccessFlagBits::eHostRead, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost)->eval();
-    for (size_t i = 0; i < expected.size(); ++i) {
-        const float value = halfValue(host->data()[i]);
-        require(value == halfValue(expected[i]), "CFA repair missed an impulse or changed another phase");
+    constexpr Size packed = packedExtent(size);
+    require(s.mergedBayer.memory != original && s.mergedBayer.memory->getX() == unsigned(packed.x) &&
+            s.mergedBayer.memory->getNumChannels() == 4, "Bayer repair did not produce packed output");
+    const auto words = s.readbackRgba({s.mergedBayer.memory, packed});
+    for (int y = 0; y < size.y; ++y) for (int x = 0; x < packed.x * 4; ++x) {
+        const uint16_t sample = uint16_t(words[2 * packed.x * y + x / 2] >> (16 * (x & 1)));
+        if (x >= size.x) require(sample == 0, "Nonzero Bayer repair padding");
+        else require(sample == expected[y * size.x + x], "CFA repair missed an impulse or changed another phase");
     }
 }
 
@@ -189,7 +290,7 @@ void checkHistogram(photon::gpu::ComputeContext& context, Size size) {
     state.displayOutput = state.uploadSdr(bitmap);
     gather(HistogramSource::sdr);
     require(sdrHistogram(state, 256) == expected, "RGBA8 data/texture parity");
-    state.sceneLuma = {state.uploadHalf(luma.data(), size, 1), size};
+    state.sceneLuma = state.uploadPacked(luma.data(), size);
     gather(HistogramSource::gainMap);
     require(gainmapHistogram(state) == pooled, "Gain-map histogram parity");
     require(state.outputReadback->vector() == bitmap.pixels, "Gain-map base readback changed SDR pixels");
@@ -281,7 +382,7 @@ void checkPostLifetimes(photon::gpu::ComputeContext& context) {
     auto seq = gpu.sequence();
     PostState s{gpu, *seq, size, settings, {}, {}, {}};
     s.rgb = s.destination = s.rgba(size);
-    s.mergedBayer = {s.uploadHalf(raw.data(), size, 1), size};
+    s.mergedBayer = s.uploadPacked(raw.data(), size);
     std::weak_ptr<kp::Image> input = s.mergedBayer.memory, calibrated;
     const LinearStages linear{settings, &shot.bayer, {}};
     const CaptureStages capture{shot, size, false, nullptr, 6.f};
@@ -306,6 +407,72 @@ void checkPostLifetimes(photon::gpu::ComputeContext& context) {
     auto hdr = renderPostPipeline(context, size, raw, shot, &gain);
     require(hdr.size.x == oriented.x && hdr.size.y == oriented.y && hdr.pixels == base &&
             gain.pixels.size() == raw.size(), "HDR quantization replaced the 10-bit output");
+}
+
+void checkPackedGradients(photon::gpu::ComputeContext& context) {
+    // A subsampled color guide can end on an even x without an odd partner.
+    constexpr Size size{19, 7};
+    constexpr Size packed = packedPairExtent(size);
+    RgbaImage input{size, {}};
+    auto value = [](int x, int y) { return float((x * x + 7 * y) % 32) / 32.f; };
+    for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x) {
+        uint32_t v = f32ToF16(value(x, y));
+        input.pixels.push_back(v | (v << 16));
+        input.pixels.push_back(v | 0x3c000000u);
+    }
+    auto& gpu = context.device();
+    auto seq = gpu.sequence();
+    LinearSettings settings;
+    PostState state{gpu, *seq, size, settings, {}, {}, {}};
+    auto src = state.uploadRgba(input);
+    auto dst = state.packedPair(size);
+    using Pass = shaders::convdiff;
+    state.passes.useProgram<Pass>().bindInputs(Pass::InputBuffer(src)).writeTo(dst);
+    require(dst.memory->getX() == unsigned(packed.x) && dst.memory->getNumChannels() == 4,
+            "ESD3D2 gradient is not packed by two");
+    const auto words = state.readbackRgba({dst.memory, packed});
+    for (int y = 0; y < size.y; ++y) {
+        for (int x = 0; x < size.x; ++x) {
+            // The negative taps mirror at zero and the positive taps clamp at the last pixel.
+            float gx = (value(std::abs(x-1), y) - value(std::min(x+1, size.x-1), y)) * .5f;
+            float gy = (value(x, std::abs(y-1)) - value(x, std::min(y+1, size.y-1))) * .5f;
+            auto pair = words[2 * packed.x * y + x];
+            require(std::abs(halfValue(uint16_t(pair)) - gx) < .0003f &&
+                    std::abs(halfValue(pair >> 16) - gy) < .0003f, "Packed ESD3D2 gradient lane mismatch");
+        }
+        require(words[2 * packed.x * y + size.x] == 0, "Nonzero gradient padding");
+    }
+}
+
+void checkPackedLuma(photon::gpu::ComputeContext& context) {
+    // An odd last column must be replicated by the stencil, not replaced by zero padding.
+    constexpr Size size{19, 7}, reduced{10, 4};
+    std::vector<uint16_t> pixels(size.x * size.y);
+    for (int i = 0; i < int(pixels.size()); ++i) pixels[i] = f32ToF16(float(1 + i % 7) / 8.f);
+    auto& gpu = context.device();
+    auto seq = gpu.sequence();
+    LinearSettings settings;
+    PostState state{gpu, *seq, size, settings, {}, {}, {}};
+    auto input = state.uploadPacked(pixels.data(), size);
+    auto dst = state.packedScalar(reduced);
+    using Pass = shaders::down_luma;
+    auto program = state.passes.useProgram<Pass>();
+    program.setVar(Pass::inputSize, size);
+    program.bindInputs(Pass::InputBuffer(input)).writeTo(dst);
+    const auto words = state.readbackRgba({dst.memory, packedExtent(reduced)});
+    constexpr int weights[] = {1, 4, 6, 4, 1};
+    constexpr int stride = 4 * packedExtent(reduced).x;
+    for (int y = 0; y < reduced.y; ++y) for (int x = 0; x < stride; ++x) {
+        float sum = 0;
+        if (x < reduced.x) {
+            for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
+                int sx = std::clamp(2*x + i, 0, size.x - 1), sy = std::clamp(2*y + j, 0, size.y - 1);
+                sum += halfValue(pixels[sy * size.x + sx]) * weights[i+2] * weights[j+2];
+            }
+        }
+        auto lane = uint16_t(words[(y * stride + x) / 2] >> (16 * (x & 1)));
+        require(halfValue(lane) == sum / 256.f, "Packed LLF reduction changed a tap or padding lane");
+    }
 }
 
 void checkLocalLaplacian(photon::gpu::ComputeContext& context) {
@@ -388,12 +555,21 @@ int main(int argc, char** argv) try {
     }
     checkTunables();
     photon::gpu::ComputeContext context;
+    const auto report = postImageReport(context.device());
+    for (auto field : {"VulkanPost gpu=", "samplers=", "storageImages=", "shaderStorageImageExtendedFormats=",
+                       " R16F=", " RG16F=", " RGBA16F=", " R32UI=", " R32F=", " RGBA32F="})
+        require(report.find(field) != std::string::npos, "Missing Vulkan post diagnostic");
+    std::cout << report << '\n';
     checkHostReadback(context);
     checkRemapSampler(context);
+    checkContextSampling(context);
+    checkPackedLuma(context);
+    checkPackedGradients(context);
     checkLocalLaplacian(context);
     checkHistogram(context, {101, 103}); // Partial workgroups, even sample width.
     checkHistogram(context, {103, 101}); // Odd sample width: ignore the last half-word of each row.
     checkHistogram(context, {1, 1});
+    checkPackedBayer2Float(context);
     checkKernelBayerRepair(context);
     checkPostLifetimes(context);
     DisplaySettings display;
@@ -431,6 +607,7 @@ int main(int argc, char** argv) try {
     auto tca = renderLinear(context, image, cfa, s);
     checkFinite(tca);
     require(tca != reference, "TCA3Fast did not change chroma");
+    require(renderMergedLinear(context, image, raw, sensor, s) == tca, "TCA3Fast packed Bayer calibration parity");
     s.tileSize = 1024;
     require(tca == renderLinear(context, image, cfa, s), "TCA tile seam");
     for (int y = 0; y < image.y; ++y) for (int x = 0; x < image.x; ++x) {

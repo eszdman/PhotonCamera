@@ -1,4 +1,3 @@
-#define FINE_RGB 0
 #define FINAL_OUTPUT 0
 
 uniform sampler2D FineBuffer;
@@ -14,8 +13,6 @@ uniform ivec2 coarseSize;
 #if FINAL_OUTPUT == 1
 #include "color.glsl"
 out vec4 Output;
-#else
-out float Output;
 #endif
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -84,14 +81,7 @@ void expandPair(ivec2 p, float anchor, out float rebuiltBase, out float remapped
     }
 }
 
-void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy);
-#if FINE_RGB == 1
-    vec4 source = texelFetch(FineBuffer, p, 0);
-    float luma = dot(source.rgb, LUMA);
-#else
-    float luma = texelFetch(FineBuffer, p, 0).r;
-#endif
+float rebuild(ivec2 p, float luma) {
     float g = clamp(luma, 0.0, 1.0);
     float anchor = g;
 
@@ -100,11 +90,19 @@ void main() {
     expandPair(p, anchor, rebuiltBase, remappedCoarseSum);
 
     float fineRemapped = remap(g, anchor);
-    float rebuilt = rebuiltBase + fineRemapped - remappedCoarseSum;
+    return rebuiltBase + fineRemapped - remappedCoarseSum;
+}
 
 #if FINAL_OUTPUT == 1
-    Output = transferColor(source, luma, rebuilt);
-#else
-    Output = rebuilt;
-#endif
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 source = texelFetch(FineBuffer, p, 0);
+    float luma = dot(source.rgb, LUMA);
+    Output = transferColor(source, luma, rebuild(p, luma));
 }
+#else
+float lumaAt(ivec2 p) {
+    return rebuild(p, texelFetch(FineBuffer, p, 0).r);
+}
+#include "packed_output.glsl"
+#endif

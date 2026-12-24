@@ -17,8 +17,9 @@ void KernelBayerRepair::run(PostState& s) {
     using Pass = shaders::kernel_impulse_bayer;
     auto repair = s.passes.useProgram<Pass>();
     repair.setVar(Pass::NoiseModel, {s.settings.noiseS, s.settings.noiseO});
-    s.cfa = s.scalar(s.image);
-    repair.bindInputs(Pass::InputBuffer(s.mergedBayer)).writeTo(s.cfa);
+    auto repaired = s.packedScalar(s.image);
+    repair.bindInputs(Pass::InputBuffer(s.mergedBayer)).writeTo(repaired);
+    s.mergedBayer = repaired;
 }
 
 PHOTON_NODE(KernelBayerRepair, ());

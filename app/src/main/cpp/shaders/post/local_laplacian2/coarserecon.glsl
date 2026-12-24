@@ -7,24 +7,21 @@ uniform sampler2D FineBuffer;   // luma Gaussian at level l (anchor source)
 uniform ivec2 fineSize;         // level l size (== one PackedFine column)
 uniform ivec2 coarseSize;       // level l+1 size (== one PackedCoarse column)
 
-out float Output;
-
 float reconAt(ivec2 q) {
     return texelFetch(PrevRecon, clamp(q, ivec2(0), coarseSize - ivec2(1)), 0).r;
 }
 
 float packedFineAt(int k, ivec2 q) {
     q = clamp(q, ivec2(0), fineSize - ivec2(1));
-    return texelFetch(PackedFine, ivec2(k * fineSize.x + q.x, q.y), 0).r;
+    return texelFetch(PackedFine, ivec2((k >> 2) * fineSize.x + q.x, q.y), 0)[k & 3];
 }
 
 float packedCoarseAt(int k, ivec2 q) {
     q = clamp(q, ivec2(0), coarseSize - ivec2(1));
-    return texelFetch(PackedCoarse, ivec2(k * coarseSize.x + q.x, q.y), 0).r;
+    return texelFetch(PackedCoarse, ivec2((k >> 2) * coarseSize.x + q.x, q.y), 0)[k & 3];
 }
 
-void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy);
+float lumaAt(ivec2 p) {
     float v = clamp(texelFetch(FineBuffer, p, 0).r, 0.0, 1.0);
     // anchor brackets, gamma_k = (k + 0.5) / ANCHORS rows
     float t = v * float(ANCHORS) - 0.5;
@@ -84,5 +81,7 @@ void main() {
               + mix(packedCoarseAt(lo, q11), packedCoarseAt(hi, q11), a));
     }
 
-    Output = rebuiltBase + fineRemapped - remappedCoarse;
+    return rebuiltBase + fineRemapped - remappedCoarse;
 }
+
+#include "packed_output.glsl"

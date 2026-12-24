@@ -1,7 +1,8 @@
-uniform sampler2D InputBuffer;
-out float Output;
+uniform sampler2D FineBuffer;
 
-void main() {
-    vec3 rgb = texelFetch(InputBuffer, ivec2(gl_FragCoord.xy), 0).rgb;
-    Output = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+float lumaAt(ivec2 p) {
+    vec3 rgb = texelFetch(FineBuffer, p, 0).rgb;
+    return dot(rgb, vec3(0.2126, 0.7152, 0.0722));
 }
+
+#include "packed_output.glsl"

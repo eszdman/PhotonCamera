@@ -18,7 +18,7 @@ class DemosaicQuad final : public PostNode {
 
 void DemosaicQuad::run(PostState& s) {
     auto grad = s.rgba(s.image);
-    auto green = s.scalar(s.image);
+    auto green = s.packedScalar(s.image);
     s.passes.useProgram<demosaicp0quad>().bindInputs(demosaicp0quad::RawBuffer(s.cfa)).writeTo(grad);
     auto program = s.passes.useProgram<demosaicp12quad>();
     program.setVar(demosaicp12quad::GRADSIZE, s.settings.quadGradSize);

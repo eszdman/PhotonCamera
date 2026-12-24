@@ -43,7 +43,7 @@ vec3 hue2rgb(float h) {
 #if RGBLAYOUT == 1
 out vec3 Output;
 #else
-out float Output;
+out vec4 Output;
 #endif
 
 uniform vec3 Chrominance;
@@ -98,24 +98,58 @@ float hlRefavg(ivec2 p, int c) {
 }
 
 
-void main() {
-    ivec2 xy = ivec2(gl_FragCoord.xy) + ivec2(0, yOffset) - ivec2(OFFSET);
-    ivec2 fact = (xy)%2;
-    xy+=ivec2(CfaPattern%2,CfaPattern/2);
-    if (QuadBayer == 1) {
-        fact = (xy/2)%2;
-        xy+=ivec2(CfaPattern%2,CfaPattern/2)*2;
-    }
-    float balance;
+#if TESTPATTERN == 1
+vec3 testColor(ivec2 xy) {
+    ivec2 diag = ivec2(xy.x+xy.y,xy.x-xy.y);
+    float t = float(xy.x)*RawInvSize.x;
+    float u = float(xy.y)*RawInvSize.y;
+    vec3 col2;
+    float l;
+    vec3 base;
+    #if TP == 0
+        // gray smooth ramp along x, 0..3
+        l = t*3.0;
+        col2 = vec3(l);
+    #elif TP == 1
+        // hue ramp along x, luminance 0..3 along y
+        base = mix(vec3(1.0), hue2rgb(t), 1.0-WHITE);
+        l = u*3.0;
+        col2 = base*l;
+    #elif TP == 2
+        // constant-hue luminance ramps: hue smooth with y, ramp 0..3 along x
+        base = mix(vec3(1.0), hue2rgb(u), 1.0-WHITE);
+        l = t*3.0;
+        col2 = base*l;
+    #elif TP == 3
+        // radial hue sweep: hue from angle, luminance from radius, clipped rim
+        vec2 c = (vec2(xy)+vec2(0.5))*vec2(RawInvSize);
+        float ang = atan(c.y-0.5, c.x-0.5)/6.28318530718 + 0.5;
+        base = mix(vec3(1.0), hue2rgb(ang), 1.0-WHITE);
+        l = min(length(c-vec2(0.5))*2.2, 3.0);
+        col2 = base*l;
+    #endif
+    return col2;
+}
+#endif
+
+vec3 gainsAt(ivec2 xy) {
     vec4 gains;
     // GainMap has already been resampled to this RAW buffer's crop.
     gains = texture(GainMap, vec2(xy)*vec2(RawInvSize));
     gains.rgb = vec3(gains.r,(gains.g+gains.b)/2.0,gains.a);
     // Prevent division by zero
     gains.rgb /= max(dot(gains.rgb,vec3(1.0/3.0)), 1e-4);
-    //gains.rgb = vec3(1.f);
-    vec3 level = vec3(blackLevel.r,(blackLevel.g+blackLevel.b)/2.0,blackLevel.a);
-    #if RGBLAYOUT == 1
+    return gains.rgb;
+}
+
+#if RGBLAYOUT == 1
+void main() {
+    ivec2 xy = ivec2(gl_FragCoord.xy) + ivec2(0, yOffset) - OFFSET;
+    ivec2 phase = ivec2(CfaPattern % 2, CfaPattern / 2);
+    xy += phase;
+    if (QuadBayer == 1) xy += phase * 2;
+    vec3 gains = gainsAt(xy);
+    vec3 level = vec3(blackLevel.r, (blackLevel.g+blackLevel.b)/2.0, blackLevel.a);
     vec3 hlRGB = texelFetch(InputBuffer, (xy), 0).rgb;
     hlRGB = (hlRGB - level.rgb)/(vec3(1.0)-level.rgb);
     if (ReconstructHighlights != 0) {
@@ -127,79 +161,61 @@ void main() {
         hlRGB = mix(u, rec, step(vec3(HLCLIP), u));
     }
     Output = gains.rgb*hlRGB;
-    #else
-    vec3 col = vec3(0.0);
-    float levelC;
-    float gainC;
-    int ci;
-    if(fact.x+fact.y == 1){
-            col.g = 1.0;
-            balance = whitePoint.g;
-            ci = 1; levelC = level.g; gainC = gains.g;
-        } else {
-            if(fact.x == 0){
-                col.r = 1.0;
-                balance = whitePoint.r;
-                ci = 0; levelC = level.r; gainC = gains.r;
-            } else {
-                col.b = 1.0;
-                balance = whitePoint.b;
-                ci = 2; levelC = level.b; gainC = gains.b;
-            }
-        }
-        
-    // Input is pre-normalized fp16: sample straight through
-    Output = texelFetch(InputBuffer, (xy), 0).x;
-    
-    // Safeguard balance and denominator from zero division
-    balance = max(balance, 1e-4);
-    float denom = max(1.0 - levelC, 1e-4);
-    float hlVal = (Output - levelC)/denom/balance;
-    
-    if (ReconstructHighlights != 0 && hlVal >= HLCLIP) {
-        // inpaint the clipped photosite from its opposed colours; the value
-        // stays scene-referred and may exceed 1.0 instead of clipping
-        
-        // Prevent dynamic vector indexing issues on some mobile drivers
-        float chromaC = (ci == 0) ? Chrominance.r : ((ci == 1) ? Chrominance.g : Chrominance.b);
-        Output = gainC * max(hlVal, hlRefavg(xy, ci) + chromaC);
-    } else {
-        Output = clamp(gainC * hlVal, 0.0, 1.0);
-    }
-    #endif
-    #if TESTPATTERN == 1
-        ivec2 diag = ivec2(xy.x+xy.y,xy.x-xy.y);
-        float t = float(xy.x)*RawInvSize.x;
-        float u = float(xy.y)*RawInvSize.y;
-        vec3 col2;
-        float l;
-        vec3 base;
-        #if TP == 0
-            // gray smooth ramp along x, 0..3
-            l = t*3.0;
-            col2 = vec3(l);
-        #elif TP == 1
-            // hue ramp along x, luminance 0..3 along y
-            base = mix(vec3(1.0), hue2rgb(t), 1.0-WHITE);
-            l = u*3.0;
-            col2 = base*l;
-        #elif TP == 2
-            // constant-hue luminance ramps: hue smooth with y, ramp 0..3 along x
-            base = mix(vec3(1.0), hue2rgb(u), 1.0-WHITE);
-            l = t*3.0;
-            col2 = base*l;
-        #elif TP == 3
-            // radial hue sweep: hue from angle, luminance from radius, clipped rim
-            vec2 c = (vec2(xy)+vec2(0.5))*vec2(RawInvSize);
-            float ang = atan(c.y-0.5, c.x-0.5)/6.28318530718 + 0.5;
-            base = mix(vec3(1.0), hue2rgb(ang), 1.0-WHITE);
-            l = min(length(c-vec2(0.5))*2.2, 3.0);
-            col2 = base*l;
-        #endif
-        #if RGBLAYOUT == 1
-        Output = col2;
-        #else
-        Output = length(col*col2)*balance;
-        #endif
-    #endif
+#if TESTPATTERN == 1
+    Output = testColor(xy);
+#endif
 }
+#else
+// Uploaded and repaired RAW rows are zero-padded to a whole texel. The CFA
+// phase and crop may shift the first site across a packed texel boundary.
+vec4 rawRow(ivec2 p) {
+    if (p.y < 0 || p.y >= RawSize.y || p.x >= RawSize.x || p.x < -3) return vec4(0);
+    ivec2 q = ivec2(p.x >> 2, p.y);
+    vec4 a = p.x < 0 ? vec4(0) : block_InputBuffer(q);
+    int shift = p.x & 3;
+    if (shift == 0) return a;
+    vec4 b = (q.x + 1) * 4 < RawSize.x ? block_InputBuffer(q + ivec2(1,0)) : vec4(0);
+    if (shift == 1) return vec4(a.yzw, b.x);
+    if (shift == 2) return vec4(a.zw, b.xy);
+    return vec4(a.w, b.xyz);
+}
+
+vec4 channels(vec3 rgb, ivec4 c) {
+    return mix(mix(vec4(rgb.b), vec4(rgb.r), equal(c, ivec4(0))), vec4(rgb.g), equal(c, ivec4(1)));
+}
+
+void main() {
+    ivec2 dst = ivec2(gl_FragCoord.xy) * ivec2(4, 1) + ivec2(0, yOffset);
+    const ivec4 lanes = ivec4(0, 1, 2, 3);
+    ivec2 xy = dst - OFFSET;
+    ivec2 phase = ivec2(CfaPattern % 2, CfaPattern / 2);
+    ivec4 fx = (xy.x + lanes) % 2;
+    int fy = xy.y % 2;
+    xy += phase;
+    if (QuadBayer == 1) {
+        fx = ((xy.x + lanes) / 2) % 2;
+        fy = (xy.y / 2) % 2;
+        xy += phase * 2;
+    }
+    ivec4 c = fx + fy;
+    vec4 level = channels(vec3(blackLevel.r, (blackLevel.g + blackLevel.b) * .5, blackLevel.a), c);
+    vec4 balance = max(channels(whitePoint, c), vec4(1e-4));
+    vec4 value = (rawRow(xy) - level) / max(1.0 - level, vec4(1e-4)) / balance;
+    vec4 result;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 p = xy + ivec2(i, 0);
+        vec3 gains = gainsAt(p);
+        float gain = c[i] == 0 ? gains.r : (c[i] == 1 ? gains.g : gains.b);
+        if (ReconstructHighlights != 0 && value[i] >= HLCLIP) {
+            float chroma = c[i] == 0 ? Chrominance.r : (c[i] == 1 ? Chrominance.g : Chrominance.b);
+            result[i] = gain * max(value[i], hlRefavg(p, c[i]) + chroma);
+        } else {
+            result[i] = clamp(gain * value[i], 0.0, 1.0);
+        }
+#if TESTPATTERN == 1
+        result[i] = abs(testColor(p)[c[i]]) * balance[i];
+#endif
+    }
+    Output = mix(vec4(0), result, lessThan(dst.x + lanes, ivec4(RawSize.x)));
+}
+#endif

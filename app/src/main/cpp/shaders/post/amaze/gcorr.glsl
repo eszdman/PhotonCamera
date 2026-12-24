@@ -1,8 +1,6 @@
 #include <utils/import_amaze.glsl>
 // AMaZE pass 12: G interpolation using R+B, and Dgrb split (C++ lines 1312-1400)
-// @post-rg16f u_pmrbint
 uniform sampler2D u_pmrbint;   // pmwt', rbint (half-grid)
-// @post-rg16f u_gd2
 uniform sampler2D u_gd2;       // rgbgreen', dgrb0'
 uniform sampler2D u_hvwt; // @post-r32f — firmed hvwt
 uniform sampler2D u_grad;
@@ -10,8 +8,9 @@ uniform sampler2D u_grad;
 // The two horizontal pixels share one R/B entry at the even column.
 ivec2 rbSlot(ivec2 p) { return ivec2(p.x & ~1, p.y); }
 float hv(ivec2 p)    { return texelFetch(u_hvwt, rbSlot(p), 0).r; }
-float pm(ivec2 p)    { return texelFetch(u_pmrbint, rbSlot(p), 0).r; }
-float rbint(ivec2 p) { return texelFetch(u_pmrbint, rbSlot(p), 0).g; }
+vec2 rbAt(ivec2 p)   { return pairAt(u_pmrbint, ivec2(p.x >> 1, p.y)); }
+float pm(ivec2 p)    { return rbAt(p).r; }
+float rbint(ivec2 p) { return rbAt(p).g; }
 float dw0(ivec2 p)   { return texelFetch(u_grad, p, 0).r; }
 float dw1(ivec2 p)   { return texelFetch(u_grad, p, 0).g; }
 float Cf(ivec2 p)    { return texelFetch(u_grad, p, 0).a; }
@@ -58,8 +57,9 @@ void main() {
     if (any(greaterThanEqual(p, u_size))) return;
     ivec2 next = p + ivec2(1, 0);
     ivec2 s = ivec2(site_x(p), p.y);
-    vec2 base = texelFetch(u_gd2, p, 0).rg;
-    float nextGreen = texelFetch(u_gd2, next, 0).r;
+    vec3 refined = texelFetch(u_gd2, ivec2(gl_GlobalInvocationID.xy), 0).rgb;
+    vec2 base = refined.rg;
+    float nextGreen = refined.b;
     float d0 = base.g;
     bool correct = inside(s, 12) && !(abs(0.5 - pm(s)) < abs(0.5 - hv(s)));
     if (correct) d0 = d0_new(s);

@@ -9,15 +9,14 @@
 // run unconditionally on every tile (measured: the bbox almost always
 // covered the whole window on real content anyway).
 uniform sampler2D u_cd2;   // vcd', hcd', cddiffsq
-// @post-rg16f u_cdb
 uniform sampler2D u_cdb;   // dgintv, dginth
 uniform sampler2D u_grad;
 
 // All taps are inside the six-pixel guard in main.
 float V(ivec2 p)   { return texelFetch(u_cd2, p, 0).r; }
 float H(ivec2 p)   { return texelFetch(u_cd2, p, 0).g; }
-float dgi(ivec2 p) { return texelFetch(u_cdb, p, 0).r; }
-float dgh(ivec2 p) { return texelFetch(u_cdb, p, 0).g; }
+float dgi(ivec2 p) { return pairAt(u_cdb, p).r; }
+float dgh(ivec2 p) { return pairAt(u_cdb, p).g; }
 float dw0(ivec2 p) { return texelFetch(u_grad, p, 0).r; }
 float dw1(ivec2 p) { return texelFetch(u_grad, p, 0).g; }
 float cds(ivec2 p) { return texelFetch(u_cd2, p, 0).b; }

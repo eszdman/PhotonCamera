@@ -7,7 +7,7 @@ import argparse
 import re
 import subprocess
 from pathlib import Path
-from image_bindings import binding_list, image_resource
+from image_bindings import packed_fetch, binding_list, image_resource
 from shader_includes import expand, write_if_changed
 
 TYPES = {
@@ -80,7 +80,10 @@ def generate(args):
     if not set(args.gather_sampler) <= set(inputs):
         raise ValueError(f"{args.source}: gather sampler must name an active sampler2D input")
     if not set(args.linear_sampler) <= set(inputs) - set(args.gather_sampler):
-        raise ValueError(f"{args.source}: linear filtering requires an active half image sampler")
+        raise ValueError(f"{args.source}: linear filtering requires an active image sampler")
+    # Linear R32F is optional in Vulkan. The bound sampler decides which path to use.
+    filtered_float = [key for key in args.linear_sampler if key in args.r32f]
+    params.extend(('int', f'{key}Linear') for key in filtered_float)
     n = len(resources)
     shader = args.name
     cpp = ['#pragma once', '#include "postpipeline/PostPass.hpp"', 'namespace photon::post::shaders {',
@@ -144,15 +147,16 @@ uint packRGBA1010102(vec4 v) {
             cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}, {str(writable).lower()}> {key}{{}};')
             continue
         if key in args.gather_sampler:
-            cpp.append(f'    static constexpr LinearSamplerBinding<{shader}, {i}> {key}{{}};')
-            declaration, binding = image_resource(i, 'r16f', False, key)
+            cpp.append(f'    static constexpr GatherSamplerBinding<{shader}, {i}> {key}{{}};')
+            declaration, binding = image_resource(i, 'r32f', False, key)
             gl.append(declaration)
             bindings.append(binding)
             continue
         unorm = (args.unorm_output and key == output) or key in args.unorm
         unorm10 = key in args.unorm10 or (args.unorm10_output and key == output)
         fmt = ('rgba32f' if key in args.float_image else 'rgba10' if unorm10 else 'rgba8' if unorm else 'r32f' if key in args.r32f else
-               'r16f' if key in args.scalar else 'rg16f' if key in args.rg16f else 'rgba16f')
+               'packed4' if key in args.packed4 else 'packed2' if key in args.packed2 else
+               'r16f' if key in args.scalar else 'rgba16f')
         writable = key == output or key in images
         cpp.append(f'    static constexpr ImageBinding<{shader}, {i}, Format::{fmt}, {str(writable).lower()}> {key}{{}};')
         name = f'postImage{i}'
@@ -160,9 +164,13 @@ uint packRGBA1010102(vec4 v) {
         gl.append(declaration)
         bindings.append(binding)
         if key in args.linear_sampler:
-            if fmt not in ('r16f', 'rg16f', 'rgba16f'):
-                raise ValueError(f"{key}: linear filtering requires a sampled half image")
-            linear.append(f'if (id == {i}) return textureLod({name}, uv, 0.0);')
+            if fmt == 'r32f':
+                linear.append(f'if (id == {i}) {{ if ({key}Linear != 0) return textureLod({name}, uv, 0.0); '
+                              f'return postSample({name}, uv); }}')
+            elif fmt in ('r16f', 'rgba16f'):
+                linear.append(f'if (id == {i}) return textureLod({name}, uv, 0.0);')
+            else:
+                raise ValueError(f"{key}: unsupported format for linear filtering")
         if writable:
             value = ('uvec4(packUnorm4x8(v), 0u, 0u, 0u)' if fmt == 'rgba8' else
                      'uvec4(packRGBA1010102(v), 0u, 0u, 0u)' if fmt == 'rgba10' else 'v')
@@ -173,7 +181,16 @@ uint packRGBA1010102(vec4 v) {
         else:
             gl.append(f'const int {key} = {i};')
             value = f'texelFetch({name}, p, 0)'
-            if fmt == 'rgba8':
+            if fmt == 'packed4':
+                value = packed_fetch(name)
+                # Aligned vector loads can bypass the single-sample accessor.
+                gl.append(f'vec4 block_{key}(ivec2 q) {{ return texelFetch({name}, q, 0); }}')
+            elif fmt == 'packed2':
+                # postFetch clamps p in logical coordinates before selecting the RG/BA pair.
+                gl.append(f'vec4 pair_{key}(ivec2 p) {{ vec4 v = texelFetch({name}, ivec2(p.x >> 1, p.y), 0); '
+                          'return vec4((p.x & 1) == 0 ? v.rg : v.ba, 0, 1); }')
+                value = f'pair_{key}(p)'
+            elif fmt == 'rgba8':
                 value = f'unpackUnorm4x8({value}.r)'
             elif fmt == 'rgba10':
                 value = f'unpackRGBA1010102({value}.r)'
@@ -181,6 +198,10 @@ uint packRGBA1010102(vec4 v) {
     cpp.append(binding_list(bindings))
     zero_border = [f'if (id == {resources.index(name)} && (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,s)))) return vec4(0);'
                    for name in args.zero_border]
+    if args.gather_sampler or filtered_float:
+        sampling = (args.root / 'gather_linear.glsl').resolve()
+        dependencies.add(sampling)
+        gl.append(sampling.read_text())
     # Direct fetches may request a zero border. Filtered taps always clamp to the edge.
     gl += ['ivec2 postSize(int id, int lod) { return sizes[id]; }',
            'vec4 postFetch(int id, ivec2 p, int lod) { ivec2 s = sizes[id];',
@@ -191,10 +212,6 @@ uint packRGBA1010102(vec4 v) {
            'ivec2 a = ivec2(floor(p)), m = sizes[id]-1; vec2 f=fract(p);',
            'return mix(mix(postFetch(id,clamp(a,ivec2(0),m),0),postFetch(id,clamp(a+ivec2(1,0),ivec2(0),m),0),f.x),',
            'mix(postFetch(id,clamp(a+ivec2(0,1),ivec2(0),m),0),postFetch(id,clamp(a+1,ivec2(0),m),0),f.x),f.y); }']
-    if args.gather_sampler:
-        sampling = (args.root / 'gather_linear.glsl').resolve()
-        dependencies.add(sampling)
-        gl.append(sampling.read_text())
     substitutions = {'sampler2D':'int', 'sampler':'samplerIndex', 'texelFetch':'postFetch',
                      'textureSize':'postSize', 'texture':'postSample', 'main':'runFragment',
                      'gl_FragCoord':'(vec4(vec2(gl_GlobalInvocationID.xy)+0.5,0,1))'}
@@ -222,7 +239,7 @@ if __name__ == '__main__':
         parser.add_argument(key, type=Path)
     parser.add_argument('name')
     parser.add_argument('compiler')
-    for key in ('define','scalar','rg16f','unorm','gather-sampler','linear-sampler'):
+    for key in ('define','scalar','packed4','packed2','unorm','gather-sampler','linear-sampler'):
         parser.add_argument('--'+key, action='append', default=[])
     parser.add_argument('--float-image', action='append', default=[])
     parser.add_argument('--r32f', action='append', default=[])

@@ -34,17 +34,23 @@ float cubicWeight(int offset) {
 
 void main() {
     ivec2 origin = ivec2(gl_WorkGroupID.xy) * ivec2(LW, LH) + u_inner - halo;
+#ifdef TCA_PHASE
+    // LW, the tile skirt and the halo are even, so every shared row starts on a pair.
+    for (int i = 2 * int(gl_LocalInvocationIndex); i < count; i += 2 * LW * LH) {
+        ivec2 q = origin + ivec2(i % stride, i / stride);
+        vec4 pair = texelFetch(u_pair, ivec2(q.x >> 1, q.y), 0);
+        guide[i] = encode(pair.x);
+        cfa[i] = pair.y;
+        guide[i+1] = encode(pair.z);
+        cfa[i+1] = pair.w;
+    }
+#else
     for (int i = int(gl_LocalInvocationIndex); i < count; i += LW * LH) {
         ivec2 q = clamp(origin + ivec2(i % stride, i / stride), ivec2(0), u_size - 1);
-#ifdef TCA_PHASE
-        vec2 pair = texelFetch(u_pair, q, 0).rg;
-        cfa[i] = pair.y;
-        guide[i] = encode(pair.x);
-#else
         cfa[i] = texelFetch(u_grad, q, 0).a;
         guide[i] = encode(texelFetch(u_green, q, 0).r);
-#endif
     }
+#endif
     barrier();
 #ifdef TCA_PHASE
     stageRB();

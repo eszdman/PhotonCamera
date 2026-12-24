@@ -1,0 +1,62 @@
+diff --git a/src/include/kompute/Manager.hpp b/src/include/kompute/Manager.hpp
+--- a/src/include/kompute/Manager.hpp
++++ b/src/include/kompute/Manager.hpp
+@@ -300,8 +300,10 @@
+         return postImage(width, height, channels, Memory::DataTypes::eUnsignedShort);
+     }
+     std::shared_ptr<Image> postImage(uint32_t width, uint32_t height, uint32_t channels,
+-                                     Memory::DataTypes type, bool hostReadable = false) {
+-        auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height, channels, true, type, hostReadable);
++                                     Memory::DataTypes type, bool hostReadable = false,
++                                     bool preferLinearR32f = false) {
++        auto image = std::make_shared<Image>(mPhysicalDevice, mDevice, width, height, channels, true,
++                                             type, hostReadable, preferLinearR32f);
+         if (mManageResources) mManagedMemObjects.push_back(image);
+         return image;
+     }
+diff --git a/src/include/kompute/Image.hpp b/src/include/kompute/Image.hpp
+--- a/src/include/kompute/Image.hpp
++++ b/src/include/kompute/Image.hpp
+@@ -26,7 +26,9 @@
+           uint32_t channels = 1, bool storage = false, bool fullPrecision = false);
+     Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
+           std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height,
+-          uint32_t channels, bool storage, DataTypes type, bool hostReadable = false);
++          uint32_t channels, bool storage, DataTypes type, bool hostReadable = false,
++          bool preferLinearR32f = false);
++    bool usesLinearFiltering() const { return mLinearFiltering; }
+
+     // Call only after a GENERAL-layout device-to-host barrier and its fence.
+     class UnsupportedHostImage : public std::runtime_error {
+@@ -335,6 +337,7 @@
+     uint8_t* mHostMapping = nullptr;
+     vk::SubresourceLayout mHostLayout{};
+     void prepareHostMapping();
++    bool mLinearFiltering = false;
+     vk::UniqueSampler mLinearSampler;
+     vk::DescriptorImageInfo mDescriptorImageInfo;
+     vk::ImageLayout mPrimaryImageLayout = vk::ImageLayout::eUndefined;
+diff --git a/src/Image.cpp b/src/Image.cpp
+--- a/src/Image.cpp
++++ b/src/Image.cpp
+@@ -14,12 +14,18 @@
+ Image::Image(std::shared_ptr<vk::PhysicalDevice> physicalDevice,
+              std::shared_ptr<vk::Device> device, uint32_t width, uint32_t height,
+-             uint32_t channels, bool storage, DataTypes type, bool hostReadable)
++             uint32_t channels, bool storage, DataTypes type, bool hostReadable, bool preferLinearR32f)
+   : Memory(physicalDevice, device, type, MemoryTypes::eStorage, width, height)
+ {
+     mHalfStorage = storage;
+     mHostReadable = hostReadable;
++    mLinearFiltering = type == DataTypes::eUnsignedShort;
++    if (preferLinearR32f && type == DataTypes::eFloat && channels == 1 && !hostReadable) {
++        const auto flags = physicalDevice->getFormatProperties(vk::Format::eR32Sfloat).optimalTilingFeatures;
++        mLinearFiltering = static_cast<bool>(flags & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
++    }
++
+     vk::SamplerCreateInfo info;
+-    info.magFilter = info.minFilter = type == DataTypes::eUnsignedShort ? vk::Filter::eLinear : vk::Filter::eNearest;
++    info.magFilter = info.minFilter = mLinearFiltering ? vk::Filter::eLinear : vk::Filter::eNearest;
+     info.addressModeU = info.addressModeV = info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+     mLinearSampler = device->createSamplerUnique(info);
+     try {

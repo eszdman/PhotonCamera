@@ -7,18 +7,15 @@
 // (q +/- 2) exactly fill the staged tile.  The grad texture is still written
 // (hvwt / gcorr consume it later).
 const int HALO = 4;
-const int TW = LW + 2 * HALO;
+const int BW = 2 * LW; // Two horizontal sites per invocation.
+const int TW = BW + 2 * HALO;
 const int TH = LH + 2 * HALO;
 const int TN = TW * TH;
 
 // origin (incl. halo) of this workgroup's input tile
-ivec2 T0() { return ivec2(gl_WorkGroupID.xy * uvec2(LW, LH)) - HALO; }
+ivec2 T0() { return ivec2(gl_WorkGroupID.xy * uvec2(BW, LH)) - HALO; }
 // shared-array index of global texel q (q must lie inside the tile)
 int SIDX(ivec2 q) { ivec2 l = q - T0(); return l.y * TW + l.x; }
-// half-grid index of q: hpos(lin(q)) == (q.x & ~1, q.y) for in-image q
-// (lin(q)>>1 = y*(W/2) + (x>>1), and x>>1 < W/2 makes the mod a no-op),
-// so the div/mod of hpos are skipped; all call sites are post-guard
-int SIDX_H(ivec2 q) { ivec2 l = ivec2(q.x & ~1, q.y) - T0(); return l.y * TW + l.x; }
 
 shared float s_cfa[TN];
 shared vec4 s_grad[TN];
@@ -39,7 +36,6 @@ void load_tile() {
 
 layout(binding = 0, rgba16f) writeonly uniform image2D img_grad;
 layout(binding = 1, rgba16f) writeonly uniform image2D img_a;
-// @post-rg16f img_b
 layout(binding = 2, rgba16f) writeonly uniform image2D img_b;
 // img_grad: d0, d1, delhvsqsum, cfa (in .a); img_a: vcd, hcd, vcdalt, hcdalt; img_b: dgintv, dginth
 
@@ -53,28 +49,12 @@ vec4 grad_val(ivec2 q) {
     return vec4(d0, d1, delh * delh + delv * delv, 0.0);
 }
 
-void main() {
-    load_tile();
-    ivec2 t0 = T0();
-    ivec2 b0 = ivec2(gl_WorkGroupID.xy * uvec2(LW, LH));
-    for (int i = int(gl_LocalInvocationIndex); i < TN; i += LW * LH) {
-        ivec2 q = t0 + ivec2(i % TW, i / TW);
-        vec4 g = vec4(0.0);
-        if (q.x >= b0.x - 2 && q.x <= b0.x + LW + 1 && q.y >= b0.y - 2 && q.y <= b0.y + LH + 1) {
-            g = grad_val(q);
-        }
-        s_grad[i] = g;
-    }
-    memoryBarrierShared();
-    barrier();
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (p.x >= u_size.x || p.y >= u_size.y) return;
+vec2 colorDifferences(ivec2 p) {
     // Later passes read the CFA from grad.a at the original FP16 checkpoint.
     imageStore(img_grad, p, vec4(s_grad[SIDX(p)].rgb, Cf(p)));
     if (!inside(p, 4)) {
         imageStore(img_a, p, vec4(0.0));
-        imageStore(img_b, p, vec4(0.0));
-        return;
+        return vec2(0.0);
     }
     float c = Cf(p);
     float clip8 = CLIP8_MULT * u_clip;
@@ -115,5 +95,28 @@ void main() {
     float dgi1 = sq(guha - gdha), dgi2 = sq(guar - gdar);
     float dgh1 = sq(glha - grha), dgh2 = sq(glar - grar);
     imageStore(img_a, p, vec4(vcd, hcd, vcdalt, hcdalt));
-    imageStore(img_b, p, vec4(min(dgi1, dgi2), min(dgh1, dgh2), 0.0, 0.0));
+    return vec2(min(dgi1, dgi2), min(dgh1, dgh2));
+}
+
+void main() {
+    load_tile();
+    ivec2 t0 = T0();
+    ivec2 b0 = ivec2(gl_WorkGroupID.xy * uvec2(BW, LH));
+    for (int i = int(gl_LocalInvocationIndex); i < TN; i += LW * LH) {
+        ivec2 q = t0 + ivec2(i % TW, i / TW);
+        vec4 g = vec4(0.0);
+        if (q.x >= b0.x - 2 && q.x <= b0.x + BW + 1 && q.y >= b0.y - 2 && q.y <= b0.y + LH + 1) {
+            g = grad_val(q);
+        }
+        s_grad[i] = g;
+    }
+    memoryBarrierShared();
+    barrier();
+    ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = dst * ivec2(2, 1);
+    if (any(greaterThanEqual(p, u_size))) return;
+    // The padded window is even. One invocation owns both halves of img_b.
+    vec2 left = colorDifferences(p);
+    vec2 right = colorDifferences(p + ivec2(1, 0));
+    imageStore(img_b, dst, vec4(left, right));
 }

@@ -9,12 +9,14 @@ import sys
 from pathlib import Path
 
 STORAGE_FORMATS = {
-    'R16f': 'eR16Sfloat', 'Rg16f': 'eR16G16Sfloat', 'Rgba16f': 'eR16G16B16A16Sfloat',
+    'Rgba16f': 'eR16G16B16A16Sfloat',
     'R32f': 'eR32Sfloat', 'Rgba32f': 'eR32G32B32A32Sfloat', 'R32ui': 'eR32Uint',
 }
 
 
 def reflect(module, assembly, header, shader, block):
+    if 'OpCapability StorageImageExtendedFormats' in assembly:
+        raise ValueError(f'{module}: post shaders must use core storage image formats')
     members = {int(index): name for index, name in re.findall(rf'OpMemberName %{block} (\d+) "(\w+)"', assembly)}
     offsets = {int(i): int(n) for i, n in re.findall(rf'OpMemberDecorate %{block} (\d+) Offset (\d+)', assembly)}
     if not members or members.keys() != offsets.keys():

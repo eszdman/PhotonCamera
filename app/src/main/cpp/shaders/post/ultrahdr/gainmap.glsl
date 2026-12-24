@@ -58,8 +58,7 @@ void main() {
         for (int dx = 0; dx < uDown; dx++) {
             ivec2 p = ivec2(sx + dx, sy + dy);
             vec3 s = texelFetch(InputBuffer, p - uInOrigin, 0).rgb;
-            // Scene plane is scalar gray (vec4(l,l,l,1)) whether stored RGBA16F
-            // or single-channel R16F: .r holds linear luminance either way.
+            // LBuffer addresses individual pixels in the packed scene plane.
             float hL = max(texelFetch(LBuffer, ivec2(p.x, p.y + yOffset), 0).r, 0.0) * uAnchor;
 
             // SDR luminance in linear light, measured in the base image's

@@ -1,6 +1,5 @@
 uniform sampler2D RawBuffer;
 #define QUAD 0
-out float Output;
 float dxf(ivec2 coords){
     return (float(texelFetch(RawBuffer, (coords+ivec2(-1,0)), 0).x)-float(texelFetch(RawBuffer, (coords+ivec2(1,0)), 0).x))/2.;
 }
@@ -16,8 +15,7 @@ float dydf(ivec2 coords){
     return (float(texelFetch(RawBuffer, (coords+ivec2(1,-1)), 0).x)-float(texelFetch(RawBuffer, (coords+ivec2(-1,1)),0).x))/2.82842;
 }
 #define demosw (1.0/10000.0)
-void main() {
-    ivec2 xy = ivec2(gl_FragCoord.xy);
+float greenAt(ivec2 xy) {
     xy+=ivec2(0,yOffset);
     int fact1 = xy.x%2;
     int fact2 = xy.y%2;
@@ -79,9 +77,11 @@ void main() {
         E[5] = 1.0/sqrt(E[5]);
         E[7] = 1.0/sqrt(E[7]);
         float all = (E[1]+E[3]+E[5]+E[7]);
-        Output = (E[1]*P[1] + E[3]*P[3] + E[5]*P[5] + E[7]*P[7])/all;
+        return (E[1]*P[1] + E[3]*P[3] + E[5]*P[5] + E[7]*P[7])/all;
     }
     else {
-        Output = float(texelFetch(RawBuffer, (xy), 0).x);
+        return float(texelFetch(RawBuffer, (xy), 0).x);
     }
 }
+
+#include "packed_green.glsl"

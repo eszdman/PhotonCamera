@@ -35,7 +35,7 @@ void Amaze::run(PostState& state) {
     TilePasses passes(state.gpu);
     if (state.settings.demosaicing == Demosaicing::tca3fast) {
         auto axes = state.rgba(window);
-        auto guide = state.rg(window);
+        auto guide = state.rgba(pairs);
         passes.useProgram<tca_axes>(window)
             .bindInputs(tca_axes::u_cfa(state.cfa))
             .writeTo(tca_axes::img_axes(axes));
@@ -51,12 +51,14 @@ void Amaze::run(PostState& state) {
         auto nyquist = state.fullFloat(pairs);
         auto greenWeights = nyquistTest;
         auto grad = state.rgba(window), cdA = state.rgba(window), cd2 = state.rgba(window);
-        auto cdB = state.rg(window), refinedGreen = cdB;
+        auto cdB = state.rgba(pairs), refinedGreen = cdB;
         auto greenD = cdA, diagonal = cd2;
-        auto rb = state.rg(window);
+        // nyqref is the last reader of greenD. Reuse its left quarter for
+        // two (weight, R+B) samples per texel, one per R/B site.
+        auto rb = greenD;
         auto correctedGreen = diagonal, chromaD = grad;
 
-        passes.useProgram<gradcd>(window)
+        passes.useProgram<gradcd>(pairs)
             .bindInputs(gradcd::u_cfa(state.cfa))
             .writeTo(gradcd::img_grad(grad), gradcd::img_a(cdA), gradcd::img_b(cdB));
         passes.useProgram<bound>(window)
@@ -76,7 +78,7 @@ void Amaze::run(PostState& state) {
             .bindInputs(nyqref::u_grad(grad), nyqref::u_gd(greenD), nyqref::u_cd2(cd2), nyqref::u_nyq2(nyquist))
             .writeTo(nyqref::img_out(refinedGreen));
         passes.useProgram<rbpm>(pairs).bindInputs(rbpm::u_grad(grad)).writeTo(rbpm::img_out(diagonal));
-        passes.useProgram<pmrbint>(pairs)
+        passes.useProgram<pmrbint>(packedExtent(window))
             .bindInputs(pmrbint::u_grad(grad), pmrbint::u_rbpm(diagonal))
             .writeTo(pmrbint::img_out(rb));
         passes.useProgram<gcorr>(pairs)

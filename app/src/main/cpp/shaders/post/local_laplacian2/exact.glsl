@@ -14,12 +14,10 @@ uniform float detail;
 uniform sampler2D Source;
 #include "color.glsl"
 out vec4 Output;
-#else
-out float Output;
 #endif
 
 // Only the first fine level receives an absolute reconstruction. Subsequent
-// levels carry D = reconstruction - Gaussian directly in R16F.
+// levels carry D = reconstruction - Gaussian in four FP16 lanes.
 float expandDelta(ivec2 p) {
     ivec2 phase = p & 1;
     float sum = 0.0;
@@ -64,15 +62,19 @@ float localDeviation(ivec2 p, float g) {
     return sum / (mass[phase.x] * mass[phase.y]);
 }
 
+float lumaAt(ivec2 p) {
+    float g = texelFetch(FineBuffer, p, 0).r;
+    return expandDelta(p) - localDeviation(p, g);
+}
+
+#if FINAL_OUTPUT == 1
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
-    float g = texelFetch(FineBuffer, p, 0).r;
-    float delta = expandDelta(p) - localDeviation(p, g);
-#if FINAL_OUTPUT == 1
+    float delta = lumaAt(p);
     vec4 source = texelFetch(Source, p, 0);
     float luma = dot(source.rgb, vec3(0.2126, 0.7152, 0.0722));
     Output = transferColor(source, luma, luma + delta);
-#else
-    Output = delta;
-#endif
 }
+#else
+#include "packed_output.glsl"
+#endif

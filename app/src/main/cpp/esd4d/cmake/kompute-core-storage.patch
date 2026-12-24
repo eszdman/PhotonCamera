@@ -1,0 +1,35 @@
+diff --git a/src/Manager.cpp b/src/Manager.cpp
+--- a/src/Manager.cpp
++++ b/src/Manager.cpp
+@@ -518,21 +518,21 @@
+                                           validExtensions.data());
+
+     const auto limits = physicalDevice.getProperties().limits;
+-    vk::PhysicalDeviceFeatures enabled{};
+     const auto imageFlags = vk::FormatFeatureFlagBits::eSampledImage |
+       vk::FormatFeatureFlagBits::eStorageImage |
+       vk::FormatFeatureFlagBits::eTransferSrc | vk::FormatFeatureFlagBits::eTransferDst;
+     const auto halfFlags = imageFlags | vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
+-    mHalfImages = physicalDevice.getFeatures().shaderStorageImageExtendedFormats &&
+-      limits.maxPerStageDescriptorSamplers >= 8 && limits.maxDescriptorSetSamplers >= 8;
+-    for (auto format : {vk::Format::eR16Sfloat, vk::Format::eR16G16B16A16Sfloat})
+-        mHalfImages &= (physicalDevice.getFormatProperties(format).optimalTilingFeatures & halfFlags) == halfFlags;
++    // Exposure LUTs are sampled only. Packed RGBA16F is the sole FP16 storage format.
++    const auto lutFlags = vk::FormatFeatureFlagBits::eSampledImage |
++      vk::FormatFeatureFlagBits::eTransferDst | vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
++    const auto optimal = [&](vk::Format format) {
++        return physicalDevice.getFormatProperties(format).optimalTilingFeatures;
++    };
++    mHalfImages = limits.maxPerStageDescriptorSamplers >= 8 && limits.maxDescriptorSetSamplers >= 8 &&
++      (optimal(vk::Format::eR16Sfloat) & lutFlags) == lutFlags &&
++      (optimal(vk::Format::eR16G16B16A16Sfloat) & halfFlags) == halfFlags;
+     for (auto format : {vk::Format::eR32Uint, vk::Format::eR32Sfloat, vk::Format::eR32G32B32A32Sfloat})
+-        mHalfImages &= (physicalDevice.getFormatProperties(format).optimalTilingFeatures & imageFlags) == imageFlags;
+-    if (mHalfImages) {
+-        enabled.shaderStorageImageExtendedFormats = VK_TRUE;
+-        deviceCreateInfo.pEnabledFeatures = &enabled;
+-    }
++        mHalfImages &= (optimal(format) & imageFlags) == imageFlags;
+     this->mDevice = std::make_shared<vk::Device>();
+     auto result = physicalDevice.createDevice(&deviceCreateInfo, nullptr, this->mDevice.get());
+     if (result != vk::Result::eSuccess && deviceQueueCreateInfos.front().pNext == &priority) {

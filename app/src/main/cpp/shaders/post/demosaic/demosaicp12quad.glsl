@@ -4,10 +4,8 @@ uniform sampler2D GradBuffer;
 uniform float GRADSIZE;
 uniform float NOISEO;
 uniform float NOISES;
-out float Output;
 float normpdf(in float x, in float sigma){return 0.39894*exp(-0.5*x*x/(sigma*sigma))/sigma;}
-void main() {
-    ivec2 xy = ivec2(gl_FragCoord.xy);
+float greenAt(ivec2 xy) {
     int fact1 = (xy.x/2)%2;
     int fact2 = (xy.y/2)%2;
     ivec2 shift = xy%2;
@@ -78,14 +76,14 @@ void main() {
                 float grad1 = texelFetch(GradBuffer, xy+ivec2(-1-shift.x, 0), 0).x-0.5;
                 float grad2 = texelFetch(GradBuffer, xy+ivec2(2-shift.x, 0), 0).x-0.5;
                 grad1 = mix(grad1,grad2,distsp);
-                Output = (green[1]*grad[1] + green[2]*grad[2])/(grad[1]+grad[2]);
+                return (green[1]*grad[1] + green[2]*grad[2])/(grad[1]+grad[2]);
                 //Output = (green[1] + green[2])/(2.0);
             } else {
                 float distsp = float(shift.y);
                 float grad0 = texelFetch(GradBuffer, xy+ivec2(0, -1-shift.y), 0).y-0.5;
                 float grad3 = texelFetch(GradBuffer, xy+ivec2(0, 2-shift.y), 0).y-0.5;
                 grad0 = mix(grad0,grad3,distsp);
-                Output = (green[0]*grad[0] + green[3]*grad[3])/(grad[0]+grad[3]);
+                return (green[0]*grad[0] + green[3]*grad[3])/(grad[0]+grad[3]);
                 //Output = (green[0] + green[3])/(2.0);
             }
         /*} else {
@@ -100,6 +98,8 @@ void main() {
         }*/
     }
     else {
-        Output = float(texelFetch(RawBuffer, (xy), 0).x);
+        return float(texelFetch(RawBuffer, (xy), 0).x);
     }
 }
+
+#include "packed_green.glsl"

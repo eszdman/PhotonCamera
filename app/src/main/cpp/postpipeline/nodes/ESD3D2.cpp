@@ -106,7 +106,7 @@ auto gradient(PostState& state, Rgba input) {
         program.bindInputs(esd_gradient_luma::InputBuffer(input)).writeTo(result);
         return result;
     } else {
-        auto result = state.rg(input.size);
+        auto result = state.packedPair(input.size);
         auto program = state.passes.useProgram<convdiff>();
         program.bindInputs(convdiff::InputBuffer(input)).writeTo(result);
         return result;

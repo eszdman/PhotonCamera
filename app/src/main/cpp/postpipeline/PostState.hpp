@@ -8,6 +8,8 @@
 namespace photon { class GpuTimings; }
 namespace photon::post {
 using Scalar = Plane<Format::r16f>;
+using PackedScalar = Plane<Format::packed4>;
+using PackedPair = Plane<Format::packed2>;
 using Sdr = Plane<Format::rgba8>;
 using Sdr10 = Plane<Format::rgba10>;
 
@@ -29,10 +31,10 @@ struct PostState {
     kp::Sequence& sequence;
     Size image;
     const LinearSettings& settings;
-    Scalar cfa;
+    PackedScalar cfa;
     Rgba rgb;
     Rgba destination;
-    Scalar mergedBayer{};
+    PackedScalar mergedBayer{};
     Rgba alternate{};
     Sdr display8{};
     Sdr10 display10{};
@@ -51,7 +53,8 @@ struct PostState {
     Rgba resolveKernelMap();
     Rgba resolveFreshKernelMap();
     Size captureSize = image;
-    Scalar sceneLuma{}, exposureCurve{};
+    PackedScalar sceneLuma{};
+    Scalar exposureCurve{};
     Rgba gainMap{};
     float sharpenScale = 1.f;
     float adaptiveWhitePoint = 1, rawClipLevel = 1;
@@ -61,16 +64,18 @@ struct PostState {
     Rgba uploadRgba(const RgbaImage& data) const {
         return {uploadHalf(data.pixels.data(), data.size, 4), data.size};
     }
-    Scalar uploadCalibrated(const std::vector<float>& values, Size size) const;
+    template <class T> PackedScalar uploadPacked(const T* samples, Size size) const;
+    PackedScalar packedScalar(Size size) const { return {postImage(packedExtent(size), 4), size}; }
+    PackedPair packedPair(Size size) const { return {postImage(packedPairExtent(size), 4), size}; }
     Sdr sdr(Size size) const;
     Sdr10 sdr10(Size size) const;
     Sdr uploadSdr(const SdrImage& image) const;
     Plane<Format::r32f> uploadR32f(const std::vector<float>& values, Size size) const;
     Plane<Format::rgba32f> uploadRgba32f(const std::vector<float>& values, Size size) const;
     Plane<Format::r32ui> uintImage(Size size) const;
-    Plane<Format::r32f> fullFloat(Size size) const;
+    Plane<Format::r32f> fullFloat(Size size, bool preferLinear = false) const;
     void upload(const Resources& buffers) const;
-    SampledR16f uploadLinearR16f(const std::vector<uint16_t>& texels, Size size) const;
+    SampledR32f uploadSampledR32f(const std::vector<float>& texels, Size size) const;
     void submitBatch(bool resumeStage);
     void download(const Resources& buffers, bool resumeStage = true);
     std::shared_ptr<kp::TensorT<uint32_t>> readbackSdr(const Sdr& plane, bool resumeStage = true);
@@ -92,17 +97,13 @@ struct PostState {
         return alternate;
     }
 
-    Scalar scalar(Size size) const {
-        return {postImage(size, 1), size};
-    }
-    Plane<Format::rg16f> rg(Size size) const { return {postImage(size, 2), size}; }
     Rgba rgba(Size size) const {
         return {postImage(size, 4), size};
     }
 
   private:
     std::shared_ptr<kp::Image> postImage(Size size, unsigned channels,
-        kp::Memory::DataTypes type = kp::Memory::DataTypes::eUnsignedShort) const;
+        kp::Memory::DataTypes type = kp::Memory::DataTypes::eUnsignedShort, bool preferLinearR32f = false) const;
     template <class T> void uploadImage(const std::vector<T>& values, const std::shared_ptr<kp::Image>& image) const {
         auto host = gpu.tensorT(values, kp::Memory::MemoryTypes::eHost);
         sequence.record<kp::OpCopy>(Resources{host, image});

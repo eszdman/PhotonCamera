@@ -62,7 +62,10 @@ void KernelDenoiseV3::run(PostState &s) const {
     const auto quarter = s.rgba(grid);
     s.passes.useProgram<kernel_pyramid_quarter>()
         .bindInputs(kernel_pyramid_quarter::Source(s.rgb)).writeTo(quarter);
-    const auto context = s.scalar(grid);
+    // R32F storage doesn't imply linear filter support. Match both readers
+    // to the actual sampler; on nearest-only devices they interpolate a gather.
+    const auto context = s.fullFloat(grid, true);
+    const int32_t linear = context.memory->usesLinearFiltering();
     auto measure = s.passes.useProgram<kernel_pyramid_context>();
     measure.setVar(kernel_pyramid_context::NoiseModel, noise);
     measure.setVar(kernel_pyramid_context::SensorGain, gains);
@@ -71,6 +74,7 @@ void KernelDenoiseV3::run(PostState &s) const {
     const auto output = s.nextRgb();
     auto predict = s.passes.useProgram<kernel_pyramid_predict>();
     predict.setVar(kernel_pyramid_predict::NoiseModel, noise);
+    predict.setVar(kernel_pyramid_predict::ContextLinear, linear);
     predict.setVar(kernel_pyramid_predict::MapOrigin, {float(origin.x), float(origin.y)});
     predict.setVar(kernel_pyramid_predict::MapExtent, {4.f * map.size.x, float(fresh ? s.image.y : s.kernelExtentY)});
     predict.bindInputs(kernel_pyramid_predict::Source(s.rgb), kernel_pyramid_predict::KernelsMap(map),
@@ -108,6 +112,7 @@ void KernelDenoiseV3::run(PostState &s) const {
         pass.setVar(Shader::LocalBandSupport, revised && i < 2 ? 1.f : 0.f);
         pass.setVar(Shader::DetailStrength, i < 2 ? std::clamp(wienerStrength, 0.f, 1.f) : 1.f);
         const float step = float(1 << i) * .25f;
+        pass.setVar(Shader::ContextLinear, linear);
         pass.setVar(Shader::ContextScale, {step / grid.x, step / grid.y});
         pass.bindInputs(Shader::Bands(level.band), Shader::Base(base), Shader::Low(level.low), Shader::Context(context))
             .writeTo(restored);

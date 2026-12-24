@@ -77,9 +77,9 @@ std::vector<uint32_t> run(gpu::ComputeContext& context, Size image, const std::v
     const auto output = state.rgba(image);
     state.rgb = state.destination = output;
     if constexpr (std::is_same_v<Sample, uint16_t>) {
-        state.mergedBayer = {state.uploadHalf(cfa.data(), image, 1), image};
+        state.mergedBayer = state.uploadPacked(cfa.data(), image);
     } else {
-        state.cfa = state.uploadCalibrated(cfa, image);
+        state.cfa = state.uploadPacked(cfa.data(), image);
     }
     if (settings.esd3d.enabledFor(settings) != settings.blackLevels.enable) state.rgb = state.nextRgb();
     const LinearStages linear{settings, raw, raw ? raw->offset : Size{}};
@@ -178,7 +178,7 @@ SdrReadback renderPostReadback(gpu::ComputeContext& context, Size image, const u
         }
         s.rgb = {s.uploadHalf(input.data(), image, 4), image};
     } else {
-        s.mergedBayer = {s.uploadHalf(merged, image, 1), image};
+        s.mergedBayer = s.uploadPacked(merged, image);
     }
     s.sharpenScale = cropped ? p.graph.upscaleSharpenScale : 1.f;
     const LinearStages linear{linearSettings, &p.bayer, offset};

@@ -3,6 +3,5 @@
 #define TCA_ALIAS
 #define TCA_PHASE
 #include <utils/import_amaze.glsl>
-// @post-rg16f u_pair
-uniform sampler2D u_pair; // linear guide, measured CFA
+uniform sampler2D u_pair; // RG = even-x (guide, CFA), BA = odd-x (guide, CFA)
 #include <amaze/tca_reconstruct.glsl>

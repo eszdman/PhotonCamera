@@ -43,7 +43,7 @@ void load_tile() {
 }
 
 layout(binding = 0, rgba16f) writeonly uniform image2D img_out;
-void emit(ivec2 p, vec4 v) { imageStore(img_out, p, v); }
+void emit(ivec2 p, vec4 v) { imageStore(img_out, ivec2(p.x >> 1, p.y), v); }
 
 // delp/delm + Dgrbsq1p/1m at half-grid slot q (even column); both pattern
 // branches share the Dgrbsq1p/1m formulas evaluated around column q.x+1
@@ -77,7 +77,6 @@ void main() {
     compute_delpm();
     ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(2, 1);
     if (p.x >= u_size.x || p.y >= u_size.y) return;
-    emit(p + ivec2(1, 0), vec4(0.0));
     ivec2 s = ivec2(site_x(p), p.y);
     if (!inside(s, 8)) { emit(p, vec4(0.0)); return; }
     float c = Cf(s);

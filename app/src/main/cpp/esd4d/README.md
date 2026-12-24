@@ -120,9 +120,17 @@ cmp build/post-reference/sdr.rgba8 build/esd4d-pc/sdr.rgba8
 cmp build/post-reference/gain.rgba8 build/esd4d-pc/gain.rgba8
 ```
 
-LocalLaplacian2 uploads its remap table once per render as a 512 × 24 R16F
+Post-processing writes FP16 samples only to RGBA16F storage images. Scalar
+planes pack four horizontal pixels per texel; two-channel gradients pack two.
+Clamp or apply the border policy in logical pixel coordinates before selecting
+a lane. Writers own a complete texel and zero unused lanes at the right edge.
+R16F is sampled-only for the exposure curve. Neither merge nor post requires
+Vulkan's shaderStorageImageExtendedFormats feature.
+
+LocalLaplacian2 uploads its remap table once per render as a 512 × 24 R32F
 texture. The packed remap and both reconstruction passes use a hardware texture
-gather and apply the original bilinear weights.
+gather and apply the original bilinear weights. Kernel denoise uses hardware
+R32F filtering when supported and interpolates four gathered taps otherwise.
 
 A replay manifest starts with width, height, CFA (RGGB=0, GRBG=1, GBRG=2,
 BGGR=3), white level, four black levels in sensor raster order, shot and read

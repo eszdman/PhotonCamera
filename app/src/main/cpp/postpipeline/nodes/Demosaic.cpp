@@ -16,7 +16,7 @@ class Demosaic final : public PostNode {
 } // namespace
 
 void Demosaic::run(PostState& s) {
-    auto green = s.scalar(s.image);
+    auto green = s.packedScalar(s.image);
     s.passes.useProgram<demosaicp1>().bindInputs(demosaicp1::RawBuffer(s.cfa)).writeTo(green);
     const auto& wp = s.settings.whitePoint;
     auto program = s.passes.useProgram<demosaicp2>();

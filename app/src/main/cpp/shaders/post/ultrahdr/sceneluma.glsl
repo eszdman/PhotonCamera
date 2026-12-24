@@ -86,9 +86,7 @@ float sceneLumaAt(ivec2 xy, ivec2 texSize) {
     return (OUTPUT_P3 == 1 ? lumP3(displayLinear(c)) : lum709(max(c, vec3(0.0)))) * gainsVal;
 }
 
-void main() {
-    ivec2 outXY = ivec2(gl_FragCoord.xy);
-
+float gridLuma(ivec2 outXY) {
     // Integer boundaries partition [0, uLinFullSize) exactly over the final
     // grid. This handles dimensions not divisible by down without dropping
     // or stretching the final right/bottom source regions.
@@ -111,6 +109,14 @@ void main() {
         }
     }
 
-    float l = sum / float(count);
-    Output = vec4(l, l, l, 1.0);
+    return sum / float(count);
+}
+
+void main() {
+    // Pack in display order, after the rotation and mirror transforms.
+    ivec2 p = ivec2(gl_FragCoord.xy) * ivec2(4, 1);
+    Output = vec4(0.0);
+    for (int lane = 0; lane < 4; ++lane) {
+        if (p.x + lane < uLinGridSize.x) Output[lane] = gridLuma(p + ivec2(lane, 0));
+    }
 }
