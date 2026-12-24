@@ -17,7 +17,7 @@ struct DeconvolutionSharpening {
     TUNABLE("Capture Deconvolution", "Contrast ratio",
             "Contrast-to-noise confidence: 0 is least protective, 1 disables sharpening",
             0, 1, 0.01f)
-    float contrastRatio = 0.5f;
+    float contrastRatio = 0.2f;
 
     TUNABLE("Capture Deconvolution", "Amount", "Final luminance blend strength", 0, 1, 0.05f)
     float amount = 1;

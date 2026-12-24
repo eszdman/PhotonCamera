@@ -184,12 +184,12 @@ public class CameraUIViewImpl implements CameraUIView {
     @Override
     public void activateShutterButton(boolean status) {
         postShutterState(mShutterButton, status, () -> cameraFragment.captureController != null
-                && cameraFragment.captureController.isZslCapturing());
+                && cameraFragment.captureController.isZslShutterBlocked());
     }
 
     static void postShutterState(View shutter, boolean requested, BooleanSupplier zslBusy) {
         shutter.post(() -> {
-            // Processing callbacks can request activation before the ZSL saver returns.
+            // A queued save only blocks the shutter if capacity or fresh frames ran out.
             // Recheck on the UI thread so a queued refresh can't unlock a newer shot.
             boolean ready = requested && !zslBusy.getAsBoolean();
             shutter.setActivated(ready);
@@ -480,7 +480,10 @@ public class CameraUIViewImpl implements CameraUIView {
         }
         currentState.reConfigureModeViews(current);
         this.resetCaptureProgressBar();
-        if (!processing) {
+        if (cameraFragment.captureController != null && cameraFragment.captureController.isZslCapturing()) {
+            this.activateShutterButton(true);
+            this.setProcessingProgressBarIndeterminate(true);
+        } else if (!processing) {
             this.activateShutterButton(true);
             this.setProcessingProgressBarIndeterminate(false);
             this.lockUIForBurst(false);

@@ -68,6 +68,9 @@ public class PreferenceKeys {
         COMMON_KEYS.add(Key.KEY_FPS_PREVIEW.mValue);
         COMMON_KEYS.add(Key.KEY_SAVE_RAW.mValue);
         COMMON_KEYS.add(Key.KEY_SAVE_HEIC.mValue);
+        // Gallery preferences are shared across all lenses, including launcher visibility.
+        COMMON_KEYS.add(Key.KEY_HIDE_GALLERY_ICON.mValue);
+        COMMON_KEYS.add(Key.FOLDERS_LIST.mValue);
         COMMON_KEYS.add(Key.GALLERY_EDGE_TAPS.mValue);
         COMMON_KEYS.add(Key.GALLERY_REPROCESS_OUTPUT.mValue);
         COMMON_KEYS.add(Key.KEY_SAVE_HEIC_10BIT.mValue);
@@ -111,8 +114,14 @@ public class PreferenceKeys {
 
     public static void initialise(SettingsManager settingsManager) {
         preferenceKeys = new PreferenceKeys(settingsManager);
-        // Normalize before ListPreference reads the former switch's key.
         Map<String, ?> preferences = settingsManager.getDefaultPreferences().getAll();
+        // Older per-lens snapshots restored the folder set as a List.toString() value.
+        // Repair it before either the gallery or MultiSelectListPreference reads it.
+        Object folders = preferences.get(Key.FOLDERS_LIST.mValue);
+        if (folders != null && !(folders instanceof Set<?>)) {
+            settingsManager.set(SCOPE_GLOBAL, Key.FOLDERS_LIST, recoverGalleryFolderIds(folders));
+        }
+        // Normalize before ListPreference reads the former switch's key.
         Object stored = preferences.get(Key.KEY_SAVE_BURST_DNGS.mValue);
         String mode = BurstSaveMode.parse(stored).value;
         if (stored != null && !mode.equals(stored)) {
@@ -124,6 +133,28 @@ public class PreferenceKeys {
             settingsManager.set(SCOPE_GLOBAL, Key.KEY_RAWVIDEO_CONTAINER, available);
         }
     }
+
+    private static Set<String> recoverGalleryFolderIds(Object stored) {
+        Set<String> ids = new HashSet<>();
+        if (!(stored instanceof String)) return ids;
+        String list = ((String) stored).trim();
+        if (list.startsWith("[") && list.endsWith("]")) {
+            list = list.substring(1, list.length() - 1);
+        }
+        for (String token : list.split(",")) {
+            String id = token.trim();
+            if (id.length() >= 2 && id.startsWith("\"") && id.endsWith("\"")) {
+                id = id.substring(1, id.length() - 1);
+            }
+            try {
+                ids.add(Long.toString(Long.parseLong(id)));
+            } catch (NumberFormatException ignored) {
+                // Keep other valid bucket IDs; an empty selection uses the gallery defaults.
+            }
+        }
+        return ids;
+    }
+
     public static void setDefaults(Context context) {
         SettingsManager settingsManager = preferenceKeys.settingsManager;
         Resources resources = context.getResources();

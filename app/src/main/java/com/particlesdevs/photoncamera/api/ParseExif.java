@@ -56,12 +56,13 @@ public class ParseExif {
     }
 
     public static ExifData parse(CaptureResult result, CaptureRequest request) {
-        ExifData data = new ExifData();
+        return parse(result, request, PhotonCamera.getCaptureController().cameraRotation, System.currentTimeMillis());
+    }
 
-        int rotation = PhotonCamera.getCaptureController().cameraRotation;
+    public static ExifData parse(CaptureResult result, CaptureRequest request, int rotation, long captureTimeMs) {
+        ExifData data = new ExifData();
         String TAG = "ParseExif";
         Log.d(TAG, "Gravity rotation:" + PhotonCamera.getGravity().getRotation());
-        Log.d(TAG, "Sensor rotation:" + PhotonCamera.getCaptureController().mSensorOrientation);
         int orientation = ORIENTATION_NORMAL;
         switch (rotation) {
             case 90:
@@ -103,7 +104,7 @@ public class ParseExif {
         if (awbMode != null) {
             data.WHITE_BALANCE = (awbMode == CONTROL_AWB_MODE_AUTO) ? "0" : "1";
         }
-        data.DATETIME = sFormatter.format(new Date(System.currentTimeMillis()));
+        data.DATETIME = sFormatter.format(new Date(captureTimeMs));
         data.GPS_LOCATION = currentLocation();
         /*
         //saving for later use

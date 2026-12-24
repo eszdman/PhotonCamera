@@ -1,11 +1,14 @@
 package com.particlesdevs.photoncamera.settings;
 
+import android.util.Pair;
 import androidx.annotation.Keep;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.annotations.TunableAction;
 
 import java.io.File;
+import java.nio.ByteBuffer;
 
 /** Capture and settings must address the same device-local profile tree. */
 @Keep
@@ -19,6 +22,23 @@ public final class HotPixelStore {
     public static String profileDirectory(int physicalID, int width, int height) {
         return new File(root(), physicalID + "-" + width + "x" + height).getAbsolutePath();
     }
+
+    /** Unlimited averages the full sensor plane, with no software crop or binning. */
+    public static void repairUnlimited(ByteBuffer output, Parameters p, long exposureNs) {
+        if (exposureNs <= 0) return;
+        double s = 0, o = 0;
+        for (Pair<Double, Double> n : p.noiseModeler.computeModel) {
+            s += n.first;
+            o += n.second;
+        }
+        double[] tuning = TunableSettingsAdapter.mergePacket(
+                PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll());
+        repairStack(profileDirectory(p.physicalID, p.rawSize.x, p.rawSize.y), p.rawSize.x, p.rawSize.y,
+                p.cfaPattern, exposureNs, s / 3, o / 3, tuning, output);
+    }
+
+    private static native void repairStack(String directory, int width, int height, int cfa,
+            long exposureNs, double s, double o, double[] tuning, ByteBuffer output);
 
     /** Trusted [stored x, stored y, minimum shutter ns] triples, in raster order. */
     public static long[] snapshot(int physicalId, int sourceWidth, int sourceHeight,

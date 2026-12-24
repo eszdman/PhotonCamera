@@ -1078,6 +1078,10 @@ void testAdaptiveHotPixels() {
             frame.pixels[y * 288 + x] = 1023;
         }
         saveHotPixels(large, frame, defects);
+        auto stacked = frame.pixels;
+        repairMappedStack(large, frame.exposureNs, stacked.data());
+        require(stacked == std::vector<uint16_t>(stacked.size(), 256),
+                "Unlimited correction read an adjacent defect");
         auto result = processBurst(large, {packFrame(frame, 10)});
         require(stats.correctedPerFrame == std::vector<int>{4201} &&
                 result.normalizedBayer == std::vector<uint16_t>(frame.pixels.size(), 0x3400),
@@ -1107,6 +1111,26 @@ void testAdaptiveHotPixels() {
     const auto file = std::filesystem::directory_iterator(opt.hotPixelDirectory)->path();
     std::filesystem::last_write_time(file, std::filesystem::last_write_time(file) - std::chrono::hours(1));
     const auto stamp = std::filesystem::last_write_time(file);
+    {
+        // Unlimited uses the individual shutter, not total integration time.
+        // Give other CFA colors distinct levels and retain all 16 bits of precision.
+        auto expected = raw.pixels;
+        for (size_t i = 0; i < expected.size(); ++i)
+            expected[i] = (i % 2 == 1 && (i / 192) % 2 == 0) ? 45679 : 12345;
+        expected[point] = 65535; // Unmapped bright site.
+        auto input = expected;
+        input[site] = 65535;
+        auto stacked = input;
+        auto options = opt;
+        options.tunables.enableHotPixelCorrection = false;
+        repairMappedStack(options, raw.exposureNs, stacked.data());
+        require(stacked == input, "Disabled Unlimited correction changed the stack");
+        repairMappedStack(opt, raw.exposureNs / 2 - 1, stacked.data());
+        require(stacked == input, "Unlimited applied a map below its shutter threshold");
+        repairMappedStack(opt, raw.exposureNs / 2, stacked.data());
+        require(stacked == expected && std::filesystem::last_write_time(file) == stamp,
+                "Unlimited failed to apply the learned map read-only at its shutter threshold");
+    }
     processBurst(opt, std::vector<BurstFrame>(5, raw));
     require(std::filesystem::last_write_time(file) == stamp, "Identical evidence rewrote a fully confident map");
     opt.tunables.enableHotPixelDetection = false;

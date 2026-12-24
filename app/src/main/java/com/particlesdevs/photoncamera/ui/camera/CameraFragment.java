@@ -2091,17 +2091,24 @@ public class CameraFragment extends Fragment {
         @Override
         public void onProcessingStarted(String processName) {
             logD("onProcessingStarted: " + processName + " Processing Started");
-            mCameraUIView.setProcessingProgressBarIndeterminate(true);
-            mCameraUIView.activateShutterButton(true);
+            CameraUIView ui = mCameraUIView;
+            if (ui == null) return;
+            if (!isZslCapturing()) {
+                ui.setProcessingProgressBarIndeterminate(true);
+                ui.activateShutterButton(true);
+            }
             showNotification(processName);
         }
 
         @Override
-        public void onZslCaptureReleased() {
+        public void onZslQueueChanged() {
             CameraUIView ui = mCameraUIView;
             if (ui == null) return;
-            ui.setProcessingProgressBarIndeterminate(false);
+            // Read the live queue, not a snapshot from before a newer tap.
+            boolean pending = isZslCapturing();
+            ui.setProcessingProgressBarIndeterminate(pending);
             ui.activateShutterButton(true);
+            if (!pending) stopNotification();
         }
 
         @Override
@@ -2181,12 +2188,14 @@ public class CameraFragment extends Fragment {
         @Override
         public void onProcessingFinished(Object obj) {
             logD("onProcessingFinished: " + obj);
-            // ZSL still has to encode and save. Keep the ring visible until release.
-            if (!isZslCapturing()) {
-                mCameraUIView.setProcessingProgressBarIndeterminate(false);
-                mCameraUIView.activateShutterButton(true);
+            // HDRX finishes before encoding. Only the queue can clear the ZSL ring.
+            if (isZslCapturing()) return;
+            CameraUIView ui = mCameraUIView;
+            if (ui != null) {
+                ui.setProcessingProgressBarIndeterminate(false);
+                ui.activateShutterButton(true);
+                ui.lockUIForBurst(false);
             }
-            mCameraUIView.lockUIForBurst(false);
             stopNotification();
 
         }
@@ -2213,7 +2222,7 @@ public class CameraFragment extends Fragment {
                 showToast((String) obj);
             Vibration vibration = PhotonCamera.getVibration();
             if (vibration != null) vibration.error();
-            mCameraUIView.lockUIForBurst(false);
+            if (mCameraUIView != null) mCameraUIView.lockUIForBurst(false);
             onProcessingFinished("Processing Finished Unexpectedly!!");
         }
 

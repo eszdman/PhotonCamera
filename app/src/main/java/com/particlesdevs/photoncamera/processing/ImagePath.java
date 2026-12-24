@@ -22,7 +22,7 @@ public class ImagePath {
     private static final Pattern VIDEO_NAME = Pattern.compile(
             "VID_([0-9]{8}_[0-9]{6})(?:_[0-9]+)?(?: \\([0-9]+\\))?\\.craw", Pattern.CASE_INSENSITIVE);
     private static final DateTimeFormatter CAPTURE_STEM = DateTimeFormatter
-            .ofPattern("'IMG_'uuuuMMdd_HHmmss", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
+            .ofPattern("'IMG_'uuuuMMdd_HHmmss['_'SSS]", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
     private static final DateTimeFormatter EXIF_DATE = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss", Locale.ROOT);
 
     /** Original capture's stem for an app-named burst archive or merged DNG. */
@@ -62,16 +62,21 @@ public class ImagePath {
         return getNewImageFilePath("");
     }
 
+    /** Queued shots can share a second. Use the same shutter time for all outputs. */
+    static String zslStem(long captureTimeMs) {
+        return new SimpleDateFormat("'IMG_'yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date(captureTimeMs));
+    }
+
     public static Path getNewImageFilePath(String extension) {
+        return imageFilePath(generateNewFileName("IMG"), extension);
+    }
+
+    static Path imageFilePath(String stem, String extension) {
         File dir = FileManager.sDCIM_CAMERA;
         if (extension.equalsIgnoreCase("dng")) {
             dir = FileManager.sPHOTON_RAW_DIR;
         }
-        if(!extension.isEmpty()) {
-            return Paths.get(dir.getAbsolutePath(), generateNewFileName("IMG") + '.' + extension);
-        } else {
-            return Paths.get(dir.getAbsolutePath(), generateNewFileName("IMG"));
-        }
+        return dir.toPath().resolve(extension.isEmpty() ? stem : stem + '.' + extension);
     }
 
     public static Path getNewImageFolderPath() {

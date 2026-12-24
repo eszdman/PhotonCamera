@@ -35,8 +35,8 @@ public abstract class CameraEventsListener implements CaptureEventsListener, Pro
 
     public abstract void onRequestTriggerMediaScanner(Uri f);
 
-    /** ZSL can accept another shot, including after an aborted on-demand burst. */
-    public void onZslCaptureReleased() {}
+    /** A ZSL burst was queued, saved or aborted. Recheck capacity on the UI thread. */
+    public void onZslQueueChanged() {}
 
     /** Fired when MediaRecorder video capture actually starts. */
     public void onVideoRecordingStarted() {}

@@ -25,6 +25,8 @@ extern std::mutex hotPixelStorageMutex;
 std::uint64_t countSavedHotPixels(const std::filesystem::path& root);
 void resetHotPixelMaps(const std::filesystem::path& root);
 
+// In-place correction of an uncropped, unbinned, normalized U16 Bayer average.
+void repairMappedStack(const BurstOptions&, std::int64_t exposureNs, std::uint16_t* pixels);
 HotPixelMap loadHotPixels(const BurstOptions&, const BurstFrame&);
 void saveHotPixels(const BurstOptions&, const BurstFrame&, const HotPixelMap&);
 } // namespace photon::esd4d

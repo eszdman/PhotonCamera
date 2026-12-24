@@ -18,6 +18,7 @@ import com.particlesdevs.photoncamera.processing.postpipeline.PostPipeline;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
+import com.particlesdevs.photoncamera.settings.HotPixelStore;
 import com.particlesdevs.photoncamera.util.Allocator;
 import com.particlesdevs.photoncamera.util.Log;
 
@@ -125,6 +126,10 @@ public class UnlimitedProcessor extends ProcessorBase {
         try {
             stack.finish(unlimitedBuffer);
             closeStack();
+            Long exposureNs = captureResult.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            if (exposureNs == null && captureRequest != null)
+                exposureNs = captureRequest.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+            if (exposureNs != null) HotPixelStore.repairUnlimited(unlimitedBuffer, parameters, exposureNs);
             parameters.mergeTimeNs += SystemClock.elapsedRealtimeNanos() - mergeStartNs;
             IncreaseWLBL(parameters);
             if (ImageFormatConfig.savesRaw(saveMode)) {

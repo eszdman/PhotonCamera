@@ -45,6 +45,14 @@ void* buffer(JNIEnv* env, jobject object, std::size_t bytes) {
     }
     throw std::invalid_argument("Invalid direct camera buffer");
 }
+void readTunables(JNIEnv* env, jdoubleArray tunables, Esd4dTunables& settings) {
+    std::array<double, Esd4dSchema::packedSize> values;
+    if (!tunables || env->GetArrayLength(tunables) != static_cast<jsize>(values.size()))
+        throw std::invalid_argument("Wrong ESD4D tunables array size");
+    env->GetDoubleArrayRegion(tunables, 0, values.size(), values.data());
+    checkJava(env);
+    photon::tuning::inject(settings, values);
+}
 std::filesystem::path directory(JNIEnv* env, jstring value) {
     if (!value) throw std::invalid_argument("Missing directory");
     auto path = env->GetStringUTFChars(value, nullptr);
@@ -59,6 +67,23 @@ std::filesystem::path directory(JNIEnv* env, jstring value) {
     }
 }
 } // namespace
+
+extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_settings_HotPixelStore_repairStack(
+        JNIEnv* env, jclass, jstring path, jint width, jint height, jint cfa, jlong exposureNs,
+        jdouble s, jdouble o, jdoubleArray tunables, jobject output) {
+    try {
+        BurstOptions opt;
+        readTunables(env, tunables, opt.tunables);
+        if (!opt.tunables.enableHotPixelCorrection) return;
+        if (width <= 0 || height <= 0 || int64_t(width) * height > INT32_MAX / 2)
+            throw std::invalid_argument("Invalid Unlimited RAW dimensions");
+        opt.sensor = {width, height, cfa};
+        opt.sensorNoise = {s, o};
+        opt.hotPixelDirectory = directory(env, path);
+        auto* pixels = static_cast<uint16_t*>(buffer(env, output, size_t(width) * height * 2));
+        repairMappedStack(opt, exposureNs, pixels);
+    } catch (const std::exception& e) { report(env, e); }
+}
 
 // Snapshot once per recording, under the same lock as live merges and reset.
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_particlesdevs_photoncamera_settings_HotPixelStore_snapshot(
@@ -164,12 +189,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
             throw std::invalid_argument("Burst exceeds Java buffer size");
         opt.binned = binned;
         opt.sensorNoise = {s, o};
-        std::array<double, Esd4dSchema::packedSize> values;
-        if (!tunables || env->GetArrayLength(tunables) != static_cast<jsize>(values.size()))
-            throw std::invalid_argument("Wrong ESD4D tunables array size");
-        env->GetDoubleArrayRegion(tunables, 0, values.size(), values.data());
-        checkJava(env);
-        photon::tuning::inject(opt.tunables, values);
+        readTunables(env, tunables, opt.tunables);
         opt.pipelineCacheDirectory = directory(env, cache);
 #if ESD4D_FLOWNET
         if (opt.tunables.alignerSelect == AlignerSelect::flownet && !opt.tunables.gyroOnly)

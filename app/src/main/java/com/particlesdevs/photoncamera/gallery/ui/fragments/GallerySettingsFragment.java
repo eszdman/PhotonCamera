@@ -9,7 +9,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.preference.MultiSelectListPreference;
-import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 
 import com.particlesdevs.photoncamera.R;
@@ -17,12 +16,8 @@ import com.particlesdevs.photoncamera.gallery.files.GalleryFileOperations;
 import com.particlesdevs.photoncamera.gallery.viewmodel.GalleryViewModel;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
-import java.util.TreeSet;
-import java.util.stream.Collectors;
+import java.util.Set;
 
 public class GallerySettingsFragment extends PreferenceFragmentCompat {
     private GalleryViewModel viewModel;
@@ -42,37 +37,37 @@ public class GallerySettingsFragment extends PreferenceFragmentCompat {
             // main thread and populate the picker once it arrives.
             viewModel.loadAllFolders(folders -> {
                 if (folders == null || !isAdded()) return;
-                CharSequence[] folderNames = folders.stream().map(GalleryFileOperations.ImagesFolder::getFolderName).collect(Collectors.toList()).toArray(new String[]{});
-                CharSequence[] folderIds = folders.stream().map(imagesFolder -> String.valueOf(imagesFolder.getFolderId())).collect(Collectors.toList()).toArray(new String[]{});
-                foldersList.setEntries(folderNames);
-                foldersList.setEntryValues(folderIds);
-                HashMap<Long, String> entrymap = new HashMap<>();
-                folders.forEach(f -> entrymap.put(f.getFolderId(), f.getFolderName()));
-
-                foldersList.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-                    @Override
-                    public boolean onPreferenceChange(@NonNull Preference preference, Object newValue) {
-                        foldersList.setSummary(updateValuesAndGetSummaryText((MultiSelectListPreference) preference, (HashSet<String>) newValue, entrymap));
-                        viewModel.setUpdatePending(true);
-                        return true;
-                    }
+                foldersList.setEntries(folders.stream().map(GalleryFileOperations.ImagesFolder::getFolderName).toArray(String[]::new));
+                foldersList.setEntryValues(folders.stream().map(f -> String.valueOf(f.getFolderId())).toArray(String[]::new));
+                foldersList.setOnPreferenceChangeListener((preference, newValue) -> {
+                    foldersList.setSummary(updateValuesAndGetSummaryText(foldersList, (Set<?>) newValue));
+                    viewModel.setUpdatePending(true);
+                    return true;
                 });
-                foldersList.setSummary(updateValuesAndGetSummaryText(foldersList, (HashSet<String>) foldersList.getValues(), entrymap));
+                foldersList.setSummary(updateValuesAndGetSummaryText(foldersList, foldersList.getValues()));
             });
         }
         return super.onCreateView(inflater, container, savedInstanceState);
     }
-    private String updateValuesAndGetSummaryText(MultiSelectListPreference pref, HashSet<String> values, HashMap<Long, String> entrymap) {
-        ArrayList<String> l = new ArrayList<>();
-        HashSet<String> newVals = new HashSet<>();
-        values.forEach(val -> {
-            String name = entrymap.get(Long.valueOf(val));
-            if (name != null) newVals.add(val);
-            else viewModel.setUpdatePending(true);
-        });
-        pref.setValues(newVals);
-        newVals.forEach(v -> l.add(entrymap.get(Long.valueOf(v))));
-        l.sort(String::compareTo);
-        return String.join(", ", l);
+
+    private String updateValuesAndGetSummaryText(MultiSelectListPreference pref, Set<?> values) {
+        CharSequence[] ids = pref.getEntryValues();
+        CharSequence[] names = pref.getEntries();
+        ArrayList<String> selectedNames = new ArrayList<>();
+        Set<String> selectedIds = new HashSet<>();
+        for (int i = 0; i < ids.length; i++) {
+            // Match the picker strings directly; stale or malformed IDs need not be parsed.
+            String id = ids[i].toString();
+            if (values.contains(id)) {
+                selectedIds.add(id);
+                selectedNames.add(names[i].toString());
+            }
+        }
+        if (!selectedIds.equals(values)) {
+            pref.setValues(selectedIds);
+            viewModel.setUpdatePending(true);
+        }
+        selectedNames.sort(String::compareTo);
+        return String.join(", ", selectedNames);
     }
 }
