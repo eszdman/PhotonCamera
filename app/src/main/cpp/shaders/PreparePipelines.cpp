@@ -120,7 +120,10 @@ size_t prepareShaders(kp::Manager& gpu, const std::vector<uint64_t>& cached, std
 }
 } // namespace
 
-std::size_t preparePipelines(const std::filesystem::path& directory) {
-    return gpu::warmPipelineCache(directory, prepareShaders);
+std::size_t preparePipelines(const std::filesystem::path& directory, std::string* postReport) {
+    return gpu::warmPipelineCache(directory, [postReport](kp::Manager& gpu, const auto& cached, auto& current) {
+        if (postReport) *postReport = post::postImageReport(gpu);
+        return prepareShaders(gpu, cached, current);
+    });
 }
 } // namespace photon

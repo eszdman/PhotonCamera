@@ -141,7 +141,7 @@ void initializePipelineCache(kp::Manager& gpu, const std::filesystem::path& dire
     initialize(gpu, directory, true);
 }
 
-std::size_t warmPipelineCache(const std::filesystem::path& directory, PreparePipelines& prepare) {
+std::size_t warmPipelineCache(const std::filesystem::path& directory, const PreparePipelines& prepare) {
     if (directory.empty())
         throw std::invalid_argument("Missing pipeline cache directory");
     static std::mutex preparation;

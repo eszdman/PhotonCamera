@@ -239,7 +239,7 @@ public class PhotonCamera extends Application {
         TunableSettingsManager.migrateTunables(this);
         initModules();
     }
-    private static native int prepareVulkanPipelines(String cacheDirectory);
+    private static native int prepareVulkanPipelines(String cacheDirectory, String[] diagnostics);
     private static native boolean prepareBurstKernelNet(int rawWidth, int rawHeight, int cfa);
     private final CompletableFuture<Boolean> vulkanPipelinesReady = new CompletableFuture<>();
 
@@ -276,7 +276,9 @@ public class PhotonCamera extends Application {
             try {
                 System.loadLibrary("ncnnMl");
                 long start = System.nanoTime();
-                int prepared = prepareVulkanPipelines(getCacheDir().getAbsolutePath());
+                String[] diagnostics = new String[1];
+                int prepared = prepareVulkanPipelines(getCacheDir().getAbsolutePath(), diagnostics);
+                Log.d("PhotonCamera", diagnostics[0]);
                 Log.d("PhotonCamera", "Prepared " + prepared + " Vulkan merge/post pipelines in "
                         + (System.nanoTime() - start) / 1_000_000 + " ms");
                 ready = true;

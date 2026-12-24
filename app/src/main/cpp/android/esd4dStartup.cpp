@@ -19,13 +19,16 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_particlesdevs_photoncamera_app_Ph
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_com_particlesdevs_photoncamera_app_PhotonCamera_prepareVulkanPipelines(
-    JNIEnv *env, jclass, jstring directory) {
+    JNIEnv *env, jclass, jstring directory, jobjectArray diagnostics) {
     const char *path = env->GetStringUTFChars(directory, nullptr);
     if (!path)
         return 0;
     jint prepared = 0;
     try {
-        prepared = static_cast<jint>(photon::preparePipelines(path));
+        std::string report;
+        prepared = static_cast<jint>(photon::preparePipelines(path, &report));
+        if (auto message = env->NewStringUTF(report.c_str()))
+            env->SetObjectArrayElement(diagnostics, 0, message);
     } catch (const std::exception &error) {
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), error.what());
     }
