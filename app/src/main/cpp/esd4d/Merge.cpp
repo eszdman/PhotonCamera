@@ -20,7 +20,7 @@ void checkMergeLimits(const gpu::ComputeContext& context, const Geometry& g, boo
         throw std::length_error("Bayer or kernel plane exceeds Vulkan image/staging extent");
     if ((width + 7) / 8 > limits.maxComputeWorkGroupCount[0] ||
         (height + 7) / 8 > limits.maxComputeWorkGroupCount[1] ||
-        limits.maxPerStageDescriptorStorageImages < 8 || limits.maxDescriptorSetStorageImages < 8 ||
+        limits.maxPerStageDescriptorStorageImages < 4 || limits.maxDescriptorSetStorageImages < 4 ||
         limits.maxPerStageDescriptorSampledImages < 6 || limits.maxDescriptorSetSampledImages < 6 ||
         limits.maxPerStageDescriptorSamplers < 6 || limits.maxDescriptorSetSamplers < 6 ||
         limits.maxPerStageResources < 9)

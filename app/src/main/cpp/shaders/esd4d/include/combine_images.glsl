@@ -10,8 +10,8 @@
 ivec2 outputSize() { return rawHalf + cfaShift; }
 bool outsideQuad(ivec2 p) { return any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,outputSize())); }
 // Combine kernels use zero extension for halo taps.
-vec4 readBase(ivec2 p) { return outsideQuad(p) ? vec4(0) : imageLoad(Base,p); }
-vec4 readAligned(ivec2 p) { return outsideQuad(p) ? vec4(0) : imageLoad(Aligned,p); }
+vec4 readBase(ivec2 p) { return outsideQuad(p) ? vec4(0) : texelFetch(Base,p,0); }
+vec4 readAligned(ivec2 p) { return outsideQuad(p) ? vec4(0) : texelFetch(Aligned,p,0); }
 vec4 supportTexture(ivec2 p) { return imageLoad(Support,p); }
 void supportTexture(ivec2 p, vec4 v) {
     if (squaredSupportEnabled != 0u) {
@@ -22,8 +22,8 @@ void supportTexture(ivec2 p, vec4 v) {
     imageStore(Support,p,v);
 }
 void writeMerged(ivec2 p, vec4 v) { imageStore(Output,p,v); }
-vec4 kernelTexel(ivec2 p) { return imageLoad(KernelMap,clamp(p,ivec2(0),kernelSize-1)); }
-// Bilinear sampling with clamp-to-edge on the storage image.
+vec4 kernelTexel(ivec2 p) { return texelFetch(KernelMap,clamp(p,ivec2(0),kernelSize-1),0); }
+// Explicit bilinear sampling with clamp-to-edge.
 vec4 sampleKernel(vec2 uv) {
     vec2 pos = uv*vec2(kernelSize) - 0.5;
     ivec2 i = ivec2(floor(pos));
@@ -32,7 +32,7 @@ vec4 sampleKernel(vec2 uv) {
                mix(kernelTexel(i+ivec2(0,1)), kernelTexel(i+1), f.x), f.y);
 }
 #if CFA_COVERAGE
-vec4 readMass(ivec2 p) { return imageLoad(AlignedCoverage,p); }
+vec4 readMass(ivec2 p) { return texelFetch(AlignedCoverage,p,0); }
 vec4 readLaneSupport(ivec2 p) { return imageLoad(LaneSupport,p); }
 void writeLaneSupport(ivec2 p, vec4 v) { imageStore(LaneSupport,p,v); }
 #endif

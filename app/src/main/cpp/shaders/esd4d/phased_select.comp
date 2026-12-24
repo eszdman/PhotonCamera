@@ -2,9 +2,9 @@
 #extension GL_GOOGLE_include_directive : require
 #include "workgroup.glsl"
 layout(push_constant) uniform Parameters { ivec2 extent; };
-layout(rgba32f,binding=0) uniform readonly image2D InputStats;
+layout(binding=0) uniform sampler2D InputStats;
 #if VERTICAL
-layout(rgba32f,binding=1) uniform readonly image2D LocalStats;
+layout(binding=1) uniform sampler2D LocalStats;
 #include "accumulator.glsl"
 layout(ESD_ACCUMULATOR_FORMAT,binding=2) uniform readonly image2D Stable;
 layout(ESD_ACCUMULATOR_FORMAT,binding=3) uniform readonly image2D Direct;
@@ -26,10 +26,10 @@ void main() {
     if (any(greaterThanEqual(p,extent))) return;
     // Normalized 13-tap Gaussian, sigma = 2.25 packed quads.
     const float w[7] = float[7](.17794521,.16121039,.11987074,.07315546,.03664323,.01506448,.00508309);
-    vec3 stats = w[0]*imageLoad(InputStats,p).xyz;
+    vec3 stats = w[0]*texelFetch(InputStats,p,0).xyz;
     for (int k=1; k<=6; ++k) {
         ivec2 d = k*axis;
-        stats += w[k]*(imageLoad(InputStats,mirror(p-d)).xyz+imageLoad(InputStats,mirror(p+d)).xyz);
+        stats += w[k]*(texelFetch(InputStats,mirror(p-d),0).xyz+texelFetch(InputStats,mirror(p+d),0).xyz);
     }
 #if VERTICAL
     // The four-neighbor Laplacian has squared norm 20; a quad averages four sites.
@@ -44,7 +44,7 @@ void main() {
                              unpackHalf2x16(packHalf2x16(result.zw))));
     // Both estimates use the same sensor frames. Assume full correlation
     // rather than claiming independent samples in the transition region.
-    vec2 sigma = sqrt(imageLoad(LocalStats,p).yz);
+    vec2 sigma = sqrt(texelFetch(LocalStats,p,0).yz);
     float noise = mix(sigma.x,sigma.y,alpha);
     imageStore(Effective,p,vec4(1./(noise*noise)));
 #else

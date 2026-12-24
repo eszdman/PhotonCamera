@@ -86,6 +86,9 @@ def main():
         layout = reflect(dis, catalog.parent / (name + '.spv'))
         if family in ('warp', 'combine') and not all(port[4] for port in layout[0]):
             raise ValueError(f'{name}: warp/combine must use images only')
+        # Match checkMergeLimits even for variants not exercised on the build host.
+        if sum(port[4] == 'eStorageImage' for port in layout[0]) > 4:
+            raise ValueError(f'{name}: exceeds four storage images per merge pass')
         if families.setdefault(family, layout) != layout:
             raise ValueError(f'{name}: interface differs from other {family} variants')
         if row == "false":  # The runtime picks the matching workgroup for the physical device.

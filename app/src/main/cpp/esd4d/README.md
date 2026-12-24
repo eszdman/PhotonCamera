@@ -58,12 +58,13 @@ same guide and its noise sigma. Optional hot-pixel repair uses the resolved
 coefficients and refreshes the packed Bayer reference for merging. It matches each
 alternate to the reference, warps the CFA samples and accumulates on Vulkan.
 Warp and Rapid share motion evaluation in `include/motion.glsl`.
-Warp, Rapid and Phased guard use `texelFetch` for
+Warp, Combine, Rapid and Phased guard use `texelFetch` for
 read-only inputs; interpolation is still explicit. Outputs and read/write support
 planes remain storage images. Rapid computes one RGBA16F comparison proxy per
 quad instead of recomputing workgroup halos. Phased reuses that plane for warp
-after the stencil reads finish. The frame must fit a 2D image. Combine uses eight
-storage images; Rapid merge uses six combined samplers and three storage images.
+after the stencil reads finish. The frame must fit a 2D image. Each pass uses at
+most four storage images. Combine uses four combined samplers and four storage
+images; Rapid merge uses six combined samplers and three storage images.
 
 The profiled Radeon RX 9070 XT uses 64 × 1 for robust combine and the Lanczos2
 warp with per-tile motion and zero residual fusion. The same passes use 8 × 8

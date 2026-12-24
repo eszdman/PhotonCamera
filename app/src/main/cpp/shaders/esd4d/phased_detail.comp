@@ -12,8 +12,8 @@ layout(push_constant) uniform Parameters {
 layout(ESD_ACCUMULATOR_FORMAT,binding=0) uniform readonly image2D Stable;
 layout(r32f,binding=1) uniform readonly image2D StableMass;
 layout(r32f,binding=2) uniform readonly image2D StableSquares;
-layout(rgba32f,binding=3) uniform readonly image2D Mass;
-layout(rgba32f,binding=4) uniform readonly image2D Squares;
+layout(binding=3) uniform sampler2D Mass;
+layout(binding=4) uniform sampler2D Squares;
 layout(rgba32f,binding=5) uniform writeonly image2D Detail;
 
 // Variance-stabilized quad luminance. Reflect without repeating edge sites.
@@ -32,7 +32,7 @@ void main() {
     // Variance factors (inverse Kish counts), averaging only real CFA lanes.
     float m = imageLoad(StableMass,p).x;
     float stableVar = imageLoad(StableSquares,p).x/(m*m);
-    vec4 mass = imageLoad(Mass,p), valid = validSites(p);
-    float directVar = dot(valid,imageLoad(Squares,p)/(mass*mass))/dot(valid,vec4(1));
+    vec4 mass = texelFetch(Mass,p,0), valid = validSites(p);
+    float directVar = dot(valid,texelFetch(Squares,p,0)/(mass*mass))/dot(valid,vec4(1));
     imageStore(Detail,p,vec4(min(lap*lap,100.),stableVar,directVar,0.));
 }
