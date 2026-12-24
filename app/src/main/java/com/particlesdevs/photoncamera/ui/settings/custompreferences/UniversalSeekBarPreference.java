@@ -307,7 +307,7 @@ public class UniversalSeekBarPreference extends Preference {
         float defaultValue = clamp(parseValue(fallback_value, mMin));
 
         TextInputLayout inputLayout = new TextInputLayout(context);
-        inputLayout.setHint("Value");
+        inputLayout.setHint(context.getString(R.string.settings_value));
         final TextInputEditText input = new TextInputEditText(inputLayout.getContext());
         input.setInputType(InputType.TYPE_CLASS_NUMBER |
             (isFloat ? InputType.TYPE_NUMBER_FLAG_DECIMAL : 0) |
@@ -323,11 +323,10 @@ public class UniversalSeekBarPreference extends Preference {
 
         AlertDialog dialog = new MaterialAlertDialogBuilder(context)
                 .setTitle(getTitle())
-                .setMessage("Enter precise value (" +
-                        formatExactValue(mMin) + " - " + formatExactValue(mMax) +
-                        ")\nDefault: " + formatExactValue(defaultValue))
+                .setMessage(context.getString(R.string.settings_value_range,
+                        formatExactValue(mMin), formatExactValue(mMax), formatExactValue(defaultValue)))
                 .setView(container)
-                .setPositiveButton("Set", (d, which) -> {
+                .setPositiveButton(R.string.settings_set, (d, which) -> {
                     try {
                         String valueStr = input.getText().toString();
                         float value = Float.parseFloat(valueStr.trim());
@@ -335,10 +334,10 @@ public class UniversalSeekBarPreference extends Preference {
                         // Clamp to min/max
                         if (value < mMin) {
                             value = mMin;
-                            PhotonCamera.showToast("Value clamped to minimum: " + formatExactValue(mMin));
+                            PhotonCamera.showToast(context.getString(R.string.settings_value_min, formatExactValue(mMin)));
                         } else if (value > mMax) {
                             value = mMax;
-                            PhotonCamera.showToast("Value clamped to maximum: " + formatExactValue(mMax));
+                            PhotonCamera.showToast(context.getString(R.string.settings_value_max, formatExactValue(mMax)));
                         }
 
                         // Set the exact value directly - bypasses step quantization
@@ -346,17 +345,17 @@ public class UniversalSeekBarPreference extends Preference {
 
                         Log.d(TAG, "Set precise value: " + value + " for " + getKey());
                     } catch (NumberFormatException e) {
-                        PhotonCamera.showToast("Invalid number format");
+                        PhotonCamera.showToast(context.getString(R.string.settings_value_invalid));
                         Log.w(TAG, "Invalid input: " + input.getText().toString());
                     }
                 })
-                .setNeutralButton("Reset", (d, which) -> {
+                .setNeutralButton(R.string.settings_reset, (d, which) -> {
                     // Reset to exact default value - preserves precision
                     setDirectValue(defaultValue);
-                    PhotonCamera.showToast("Reset to default: " + formatExactValue(defaultValue));
+                    PhotonCamera.showToast(context.getString(R.string.settings_value_reset, formatExactValue(defaultValue)));
                     Log.d(TAG, "Reset to default: " + defaultValue + " for " + getKey());
                 })
-                .setNegativeButton("Cancel", (d, which) -> d.cancel())
+                .setNegativeButton(R.string.cancel, (d, which) -> d.cancel())
                 .create();
         BlurSupport.show(dialog);
 

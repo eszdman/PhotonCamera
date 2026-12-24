@@ -32,6 +32,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.DialogFragment;
 import androidx.fragment.app.FragmentTransaction;
+import androidx.preference.DialogPreference;
 import androidx.preference.EditTextPreference;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
@@ -53,6 +54,7 @@ import com.particlesdevs.photoncamera.settings.BackupRestoreUtil;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.settings.SettingsManager;
 import com.particlesdevs.photoncamera.settings.TunablePreferenceGenerator;
+import com.particlesdevs.photoncamera.settings.VideoScope;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.BackupPreferences;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.HideReorderModesPreference;
@@ -264,9 +266,9 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                         if (uri != null) {
                             String error = TunablePngPreference.handleImportResult(mContext, uri);
                             if (error != null) {
-                                PhotonCamera.showToast("LUT import failed: " + error);
+                                PhotonCamera.showToast(mContext.getString(R.string.settings_lut_import_failed, error));
                             } else {
-                                PhotonCamera.showToast("LUT imported successfully");
+                                PhotonCamera.showToast(mContext.getString(R.string.settings_lut_imported));
                             }
                             TunablePngPreference.refreshActivePreference();
                         }
@@ -433,8 +435,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
 
                 Preference resetButton = new Preference(mContext);
                 resetButton.setKey("pref_reset_sensor_config_settings");
-                resetButton.setTitle("Reset All to Defaults");
-                resetButton.setSummary("Reset all sensor configuration parameters to their default values");
+                resetButton.setTitle(R.string.settings_reset_all);
+                resetButton.setSummary(R.string.settings_reset_sensors_summary);
                 resetButton.setIcon(android.R.drawable.ic_menu_revert);
                 resetButton.setOrder(9999); // Force to the end
 
@@ -459,7 +461,7 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                     if (getActivity() != null) {
                         getActivity().recreate();
                     }
-                    PhotonCamera.showToast("Sensor config settings reset to defaults (" + resetCount + ")");
+                    PhotonCamera.showToast(mContext.getString(R.string.settings_reset_sensors_done, resetCount));
                     return true;
                 });
 
@@ -481,8 +483,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                     // Create reset button preference
                     androidx.preference.Preference resetButton = new androidx.preference.Preference(mContext);
                     resetButton.setKey("pref_reset_tunable_settings");
-                    resetButton.setTitle("Reset All to Defaults");
-                    resetButton.setSummary("Reset all tunable parameters to their default values");
+                    resetButton.setTitle(R.string.settings_reset_all);
+                    resetButton.setSummary(R.string.settings_reset_tuning_summary);
                     resetButton.setIcon(android.R.drawable.ic_menu_revert);
                     resetButton.setOrder(9999); // Force to the end
                     
@@ -495,7 +497,7 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                             getActivity().recreate();
                         }
                         
-                        com.particlesdevs.photoncamera.app.PhotonCamera.showToast("Tunable settings reset to defaults");
+                        PhotonCamera.showToast(mContext.getString(R.string.settings_reset_tuning_done));
                         return true;
                     });
                     
@@ -705,13 +707,14 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
 
         private void updateVideoScopeLabels() {
             String scope = videoScopeLabel();
+            String tuningScope = VideoScope.tunableLabel(videoScopeResolution, videoScopeFpsMode, videoScopeSelfie);
             Preference sdrTunable = findPreference("pref_video_tunable_submenu");
             if (sdrTunable != null) {
-                sdrTunable.setTitle(mContext.getString(R.string.video_tunable_keys_sdr) + " \u00B7 " + scope);
+                sdrTunable.setTitle(mContext.getString(R.string.video_tunable_keys_sdr) + " \u00B7 " + tuningScope);
             }
             Preference hdrTunable = findPreference("pref_video_hdr_tunable_submenu");
             if (hdrTunable != null) {
-                hdrTunable.setTitle(mContext.getString(R.string.video_tunable_keys_hdr) + " \u00B7 " + scope);
+                hdrTunable.setTitle(mContext.getString(R.string.video_tunable_keys_hdr) + " \u00B7 " + tuningScope);
             }
             if (hdrSessionTypePref != null) {
                 hdrSessionTypePref.setTitle(mContext.getString(R.string.video_hdr_session_type) + " \u00B7 " + scope);
@@ -843,7 +846,7 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                     CharSequence title = getPreferenceScreen().getTitle();
                     // Default to "Settings" if title is null
                     if (title == null || title.toString().isEmpty()) {
-                        title = "Settings";
+                        title = mContext.getString(R.string.settings);
                     }
                     toolbar.setTitle(title);
                 }
@@ -961,7 +964,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
             Preference fetchPref = findPreference(mContext.getString(R.string.pref_fetch_configurations_key));
             if (fetchPref != null) {
                 fetchPref.setOnPreferenceClickListener(preference -> {
-                    preference.setSummary(mContext.getString(R.string.fetch_configurations_summary) + " (fetching…)");
+                    preference.setSummary(mContext.getString(R.string.settings_fetching,
+                            mContext.getString(R.string.fetch_configurations_summary)));
                     new Thread(() -> {
                         supportedDevice.fetchFromNetwork();
                     if (activity != null) {
@@ -969,7 +973,7 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                             preference.setSummary(mContext.getString(R.string.fetch_configurations_summary));
                             com.google.android.material.snackbar.Snackbar.make(
                                     activity.findViewById(android.R.id.content),
-                                    "Device configurations updated. Restart to apply camera changes.",
+                                    R.string.settings_config_updated,
                                     com.google.android.material.snackbar.Snackbar.LENGTH_LONG
                             ).show();
                         });
@@ -1161,7 +1165,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
             Preference p = findPreference(mContext.getString(R.string.pref_category_hdrx_key));
             if (p != null) {
                 if (PreferenceKeys.isPerLensSettingsOn()) {
-                    p.setTitle(mContext.getString(R.string.hdrx) + "\t(Lens: " + PreferenceKeys.getCameraID() + ')');
+                    p.setTitle(mContext.getString(R.string.settings_lens_label,
+                            mContext.getString(R.string.hdrx), PreferenceKeys.getCameraID()));
                 } else {
                     p.setTitle(mContext.getString(R.string.hdrx));
                 }
@@ -1212,9 +1217,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                 
                 // Show a message to user
                 if (activity != null) {
-                    String message = hideIcon ? 
-                            "Gallery icon will be hidden from launcher" : 
-                            "Gallery icon will be visible in launcher";
+                    String message = mContext.getString(hideIcon
+                            ? R.string.settings_gallery_hidden : R.string.settings_gallery_visible);
                     activity.runOnUiThread(() -> 
                             com.google.android.material.snackbar.Snackbar.make(
                                     activity.findViewById(android.R.id.content),
@@ -1231,7 +1235,7 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                     activity.runOnUiThread(() -> 
                             com.google.android.material.snackbar.Snackbar.make(
                                     activity.findViewById(android.R.id.content),
-                                    "Error toggling gallery icon: " + e.getMessage(),
+                                    mContext.getString(R.string.settings_gallery_toggle_error, e.getLocalizedMessage()),
                                     com.google.android.material.snackbar.Snackbar.LENGTH_LONG
                             ).show()
                     );
@@ -1258,7 +1262,8 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
                         long versionCode = packageInfo.versionCode;
 
                         Date date = new Date(packageInfo.lastUpdateTime);
-                        SimpleDateFormat sdf = new SimpleDateFormat("dd MMM yyyy HH:mm:ss z", Locale.US);
+                        SimpleDateFormat sdf = new SimpleDateFormat("dd MMM yyyy HH:mm:ss z",
+                                mContext.getResources().getConfiguration().getLocales().get(0));
                         sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
 
                         about.setSummary(mContext.getString(R.string.version_summary, versionName + "." + versionCode, sdf.format(date)));
@@ -1332,6 +1337,16 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
 
         @Override
         public void onDisplayPreferenceDialog(@NonNull Preference preference) {
+            // AndroidX otherwise supplies translated system buttons for these English-only controls.
+            if (preference instanceof DialogPreference dialog) {
+                String root = getPreferenceScreen().getKey();
+                if (TUNABLE_SCREEN.equals(root) || "pref_sensor_config_submenu".equals(root)
+                        || (preference.getParent() != null && getString(R.string.pref_category_advanced_key)
+                                .equals(preference.getParent().getKey()))) {
+                    dialog.setNegativeButtonText("Cancel");
+                    dialog.setPositiveButtonText("OK");
+                }
+            }
             if (preference instanceof ResetPreferences) {
                 DialogFragment dialogFragment = ResetPreferences.Dialog.newInstance(preference);
                 dialogFragment.setTargetFragment(this, 0);

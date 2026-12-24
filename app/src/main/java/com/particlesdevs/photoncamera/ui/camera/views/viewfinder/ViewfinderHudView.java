@@ -18,6 +18,7 @@ import android.view.View;
 
 import androidx.annotation.Nullable;
 
+import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.circularbarlib.util.Motion;
 
 /**
@@ -52,6 +53,7 @@ public class ViewfinderHudView extends View {
     private String mFocalText = null;
     private String mFocusText = null;
     private String mWbText = null;
+    private final String tripodLabel = getResources().getString(R.string.hud_tripod);
     private boolean mIsTripod = false;
     private boolean mIsOisSupported = false;
     private boolean mIsOisActive = false;
@@ -278,7 +280,7 @@ public class ViewfinderHudView extends View {
 
         // Row 7: Tripod Status (only when mounted on a tripod)
         if (mIsTripod) {
-            canvas.drawText("[TRIPOD]", x, y, hudPaint);
+            canvas.drawText(tripodLabel, x, y, hudPaint);
             y += lineSpacing;
         }
 

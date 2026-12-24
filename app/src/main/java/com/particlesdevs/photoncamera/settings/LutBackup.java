@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
 
 import org.apache.commons.io.FileUtils;
@@ -31,19 +32,19 @@ final class LutBackup {
     private static final int MAX_ENCODED_CHUNK = 64 * 1024; // Also read older 48 KiB chunks.
     private static final int MAX_BYTES = 96 * 1024 * 1024;
 
-    private static void validateName(String name) throws IOException {
+    private static void validateName(Context context, String name) throws IOException {
         if (!name.toLowerCase(Locale.ROOT).endsWith(".png") || name.contains("/")
                 || name.contains("\\") || name.indexOf('\0') >= 0) {
-            throw new IOException("Invalid LUT filename");
+            throw new IOException(context.getString(R.string.settings_lut_invalid_name));
         }
     }
 
     static void embed(Context context, Map<String, Object> tunables) throws IOException {
         String name = (String) tunables.get(NAME);
         if (name == null || name.isEmpty()) return;
-        validateName(name);
+        validateName(context, name);
         File file = new File(TunablePngPreference.getPngsDir(context), name);
-        if (file.length() > MAX_BYTES) throw new IOException("LUT is too large");
+        if (file.length() > MAX_BYTES) throw new IOException(context.getString(R.string.settings_lut_too_large));
         // Bound temporary allocations for 4096x4096 LUTs, including Gson's string escaping.
         JsonArray chunks = new JsonArray();
         byte[] buffer = new byte[CHUNK_BYTES];
@@ -62,9 +63,9 @@ final class LutBackup {
 
     static void restore(Context context, JsonObject tunables) throws IOException {
         if (!tunables.has(NAME) && !tunables.has(DATA)) return;
-        if (!tunables.has(NAME)) throw new IOException("Missing LUT filename");
+        if (!tunables.has(NAME)) throw new IOException(context.getString(R.string.settings_lut_missing_name));
         String name = tunables.get(NAME).getAsString();
-        validateName(name);
+        validateName(context, name);
         if (!tunables.has(DATA)) return; // Legacy filename-only backup.
         JsonArray chunks = tunables.remove(DATA).getAsJsonArray();
         File dir = TunablePngPreference.getPngsDir(context);
@@ -75,10 +76,10 @@ final class LutBackup {
                 int total = 0;
                 for (JsonElement chunk : chunks) {
                     String text = chunk.getAsString();
-                    if (text.length() > MAX_ENCODED_CHUNK) throw new IOException("Invalid LUT chunk");
+                    if (text.length() > MAX_ENCODED_CHUNK) throw new IOException(context.getString(R.string.settings_lut_invalid_chunk));
                     byte[] data = Base64.getDecoder().decode(text);
                     total += data.length;
-                    if (total > MAX_BYTES) throw new IOException("LUT is too large");
+                    if (total > MAX_BYTES) throw new IOException(context.getString(R.string.settings_lut_too_large));
                     out.write(data);
                 }
             }
@@ -87,7 +88,7 @@ final class LutBackup {
             BitmapFactory.decodeFile(temp.getPath(), bounds);
             if (!"image/png".equals(bounds.outMimeType) || bounds.outHeight != bounds.outWidth
                     || !Arrays.asList(512, 1000, 1728, 2744, 4096).contains(bounds.outWidth)) {
-                throw new IOException("Invalid LUT PNG");
+                throw new IOException(context.getString(R.string.settings_lut_invalid_png));
             }
             File dest = new File(dir, name);
             String stem = name.substring(0, name.length() - 4);

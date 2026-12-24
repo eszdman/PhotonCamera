@@ -112,7 +112,7 @@ public class CameraFragmentViewModel extends AndroidViewModel {
             String name = displayName;
             CompletableFuture<String> caption = CompletableFuture.supplyAsync(() -> {
                 if (name == null || thumbnailGeneration.get() != generation) return name;
-                GalleryExif exif = GalleryExif.read(getApplication().getContentResolver(), displayedUri, null);
+                GalleryExif exif = GalleryExif.read(getApplication(), displayedUri, null);
                 return exif == null ? name : exif.caption(name);
             }, thumbnailMetadata);
             // A Glide memory-cache hit can call the target inline in into().

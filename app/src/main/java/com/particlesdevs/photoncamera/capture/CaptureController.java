@@ -934,7 +934,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                         PhotonCamera.getSettings().mCameraID = physicalID;
                         chars = first.getValue();
                     } else {
-                        showToast("No cameras available");
+                        showToast(R.string.camera_none_available);
                         return;
                     }
                 }
@@ -943,7 +943,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 openCamera(optimal.getWidth(), optimal.getHeight());
             } catch (Exception e){
                 Log.e(TAG,Log.getStackTraceString(e));
-                showToast("Error onSurfaceTextureAvailable:"+e.getLocalizedMessage());
+                showToast(R.string.camera_preview_error, e.getLocalizedMessage());
             }
         }
 
@@ -1000,7 +1000,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         } catch (CameraAccessException cameraAccessException) {
             // Should not be possible to get here but anyway
             cameraAccessException.printStackTrace();
-            showToast("Failed to fetch camera characteristics: " + cameraAccessException.getLocalizedMessage());
+            showToast(R.string.camera_characteristics_error, cameraAccessException.getLocalizedMessage());
         }
 
     }
@@ -1214,7 +1214,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             // Currently an NPE is thrown when the Camera2API is used but not supported on the
             // device this code runs.
             Log.e(TAG, Log.getStackTraceString(e));
-            showToast(activity.getString(R.string.camera_error));
+            showToast(R.string.camera_error);
             //cameraEventsListener.onError(R.string.camera_error);
         }
     }
@@ -2008,7 +2008,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 try {
                     mCameraOpenCloseLock.release();
                 } catch (Exception ignored) {
-                    showToast("Failed to release camera");
+                    showToast(R.string.camera_release_error);
                 }
             }
         }
@@ -2291,7 +2291,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         LensSwitchScheduler.Request retry = lensSwitchScheduler.onFailure();
         if (retry == null) {
             Log.e(TAG, "handleOpenFailure(): open retries exhausted");
-            showToast(activity.getString(R.string.camera_error));
+            showToast(R.string.camera_error);
             return;
         }
         long delay = OPEN_RETRY_BASE_MS << Math.min(retry.attempt - 1, 3);
@@ -2323,7 +2323,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         int maxAttempts = deviceVanished ? MAX_DEVICE_RECOVERIES : MAX_DISCONNECT_RECOVERIES;
         if (attempt > maxAttempts) {
             Log.e(TAG, "scheduleCameraRecovery(): recovery attempts exhausted");
-            showToast(activity.getString(R.string.camera_error));
+            showToast(R.string.camera_error);
             return;
         }
         final String target = PhotonCamera.getSettings().mCameraID;
@@ -2356,13 +2356,13 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             // stuck in a recording state. Unwind and rebuild an idle preview.
             Log.w(TAG, "record session configure failed, returning to preview");
             unwindVideoRecording("session configure failed");
-            showToast("Video recording failed");
+            showToast(R.string.video_recording_failed);
             createCameraPreviewSession(false);
             return;
         }
         LensSwitchScheduler.Request retry = lensSwitchScheduler.onFailure();
         if (retry == null) {
-            showToast(activity.getString(R.string.session_on_configure_failed));
+            showToast(R.string.session_on_configure_failed);
             return;
         }
         runOnMain(() -> runLensSwitchCycle(retry));
@@ -2871,7 +2871,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             updatePreviewTransform();
             cameraEventsListener.onCharacteristicsUpdated(characteristics);
             if (PhotonCamera.getSettings().DebugData)
-                showToast("preview:" + new Point(mPreviewWidth, mPreviewHeight));
+                showToast(R.string.camera_preview_size, mPreviewWidth, mPreviewHeight);
         });
         //activity.runOnUiThread(() -> cameraEventsListener.onCharacteristicsUpdated(characteristics));
     }
@@ -3013,7 +3013,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 // The HAL rejected the 10-bit output: re-prepare a consistent
                 // SDR encoder instead of writing Main10 with SDR transfer.
                 Log.w(TAG, "HDR output rejected, re-preparing SDR encoder");
-                showToast("HDR output unsupported, recording SDR");
+                showToast(R.string.video_hdr_output_unsupported);
                 try {
                     mVideoHdrActive = false;
                     mPendingVideoDynamicRange =
@@ -3350,7 +3350,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                         == android.hardware.camera2.params.DynamicRangeProfiles.STANDARD) {
                     allowHdr = false;
                     Log.w(TAG, "no 10-bit dynamic range profile, recording SDR");
-                    showToast("HDR not available on this camera, recording SDR");
+                    showToast(R.string.video_hdr_camera_unsupported);
                 }
             }
             setUpMediaRecorder(allowHdr);
@@ -3744,9 +3744,11 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         applyZoom(mPreviewRequestBuilder);
     }
 
-    private void showToast(String msg) {
-        if (activity != null) {
-            new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show());
+    private void showToast(@androidx.annotation.StringRes int message, Object... args) {
+        Activity current = activity;
+        if (current != null) {
+            new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(current,
+                    current.getString(message, args), Toast.LENGTH_SHORT).show());
         }
     }
 
@@ -3989,7 +3991,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         Log.e(TAG, "ZSL processing", e);
         mMainHandler.post(() -> {
             CameraEventsListener listener = cameraEventsListener;
-            if (listener != null) listener.onProcessingError(e.getLocalizedMessage());
+            if (listener != null) listener.onProcessingError(PhotonCamera.getStringStatic(R.string.zsl_processing_failed));
         });
     }
 
@@ -4703,7 +4705,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                                 mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, mCaptureRequest, new ArrayList<>(BurstShakiness), cameraRotation, mExposures);
                             } catch (Exception e){
                                 Log.e(TAG, "runRaw:"+Log.getStackTraceString(e));
-                                cameraEventsListener.onProcessingError(e.getLocalizedMessage());
+                                cameraEventsListener.onProcessingError(PhotonCamera.getStringStatic(R.string.raw_processing_failed));
                             }
                         });
                         /*mBackgroundHandler.post(() -> {
@@ -5116,7 +5118,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         Size selected = selectRecorderSize(requested, outputs, profileSize);
         if (selected == null) throw new IllegalStateException("Camera has no advertised video recording size");
         if (announce && !selected.equals(requested)) {
-            showToast("Video resolution not available, using " + selected);
+            showToast(R.string.video_resolution_fallback, selected);
         }
         return selected;
     }
@@ -5456,7 +5458,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 // Retry once with MIC before giving up (e.g. Unprocessed
                 // unsupported on this HAL).
                 Log.w(TAG, "retrying video setup with MIC audio source");
-                showToast("Audio source unsupported, retrying with MIC");
+                showToast(R.string.audio_source_fallback);
                 mAudioSourceRetry = MediaRecorder.AudioSource.MIC;
                 setUpMediaRecorder(allowHdr);
                 return;
@@ -5493,7 +5495,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             startVideoRecTicker();
         } catch (RuntimeException e) {
             Log.e(TAG, "Failed to start video recorder", e);
-            showToast("Video recording failed");
+            showToast(R.string.video_recording_failed);
             stopRecordingVideo();
         }
     }
@@ -5521,7 +5523,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Failed to stop video recorder", e);
-            showToast("Failed to save video");
+            showToast(R.string.video_save_failed);
         } finally {
             recorderStarted = false;
             try {

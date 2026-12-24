@@ -7,6 +7,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
 
 import org.junit.Rule;
@@ -71,11 +72,14 @@ public class LutBackupTest {
     }
 
     @Test public void acceptsLegacyNameAndRejectsPathTraversal() throws Exception {
+        Context context = mock(Context.class);
+        when(context.getString(R.string.settings_lut_invalid_name)).thenReturn("Недопустимое имя файла LUT");
         JsonObject settings = new JsonObject();
         settings.addProperty("Initial.postlut", "film.png");
-        LutBackup.restore(null, settings);
+        LutBackup.restore(context, settings);
         assertEquals("film.png", settings.get("Initial.postlut").getAsString());
         settings.addProperty("Initial.postlut", "../film.png");
-        assertThrows(IOException.class, () -> LutBackup.restore(null, settings));
+        IOException error = assertThrows(IOException.class, () -> LutBackup.restore(context, settings));
+        assertEquals("Недопустимое имя файла LUT", error.getMessage());
     }
 }

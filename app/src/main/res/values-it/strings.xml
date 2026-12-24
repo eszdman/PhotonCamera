@@ -36,10 +36,8 @@
     <string name="flength">"Lunghezza focale: "</string>
     <string name="info">Informazioni</string>
     <string name="filename">"Nome file: "</string>
-    <string name="turn_on_afdata">Mostra dati AF</string>
     <string name="histogram">Istogramma</string>
     <string name="gain">Amplificazione</string>
-    <string name="pref_save_per_lens_string">Salva impostazioni per ogni lente</string>
     <string name="compressor">Compressore</string>
     <string name="about">Informazioni</string>
     <string name="camera_sounds">Suoni fotocamera</string>

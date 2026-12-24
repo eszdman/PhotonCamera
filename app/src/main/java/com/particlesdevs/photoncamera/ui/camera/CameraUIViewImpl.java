@@ -580,7 +580,6 @@ public class CameraUIViewImpl implements CameraUIView {
     }
 
     @Override
-    @android.annotation.SuppressLint("DefaultLocale")
     public void updateVideoRecordingInfo(long elapsedMs, long estimatedBytes, long availableBytes) {
         if (mVideoRecordingInfo == null) return;
         long totalSeconds = elapsedMs / 1000;
@@ -588,7 +587,8 @@ public class CameraUIViewImpl implements CameraUIView {
         long seconds = totalSeconds % 60;
         double estimatedGB = estimatedBytes / 1_073_741_824.0;
         double availableGB = availableBytes / 1_073_741_824.0;
-        String text = String.format("● REC %02d:%02d  %.2f/%.1f GB", minutes, seconds, estimatedGB, availableGB);
+        String text = mVideoRecordingInfo.getContext().getString(R.string.video_recording_status,
+                minutes, seconds, estimatedGB, availableGB);
         mVideoRecordingInfo.post(() -> {
             mVideoRecordingInfo.setText(text);
             mVideoRecordingInfo.setVisibility(View.VISIBLE);

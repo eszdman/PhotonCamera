@@ -27,7 +27,7 @@ public class SpotWbIndicatorView extends View {
     private final RectF boundsRect = new RectF();
     private ColorStateList colorStateList;
     private int defaultColor = Color.WHITE;
-    private String badgeText = "WB";
+    private String badgeText = getResources().getString(R.string.hud_wb);
     private int mTargetOrientation = 0;
 
     public SpotWbIndicatorView(Context context, @Nullable AttributeSet attrs) {
@@ -65,18 +65,18 @@ public class SpotWbIndicatorView extends View {
     public void setMeasuringState() {
         boxPaint.setColor(defaultColor);
         textPaint.setColor(defaultColor);
-        badgeText = "WB";
+        badgeText = getResources().getString(R.string.hud_wb);
         invalidate();
     }
 
     /**
      * Transitions indicator to failure state (Red outline + "FAIL" badge).
      */
-    public void setErrorState(@Nullable String errorLabel) {
+    public void setErrorState() {
         int errorColor = 0xFFFF4444; // Material Red
         boxPaint.setColor(errorColor);
         textPaint.setColor(errorColor);
-        badgeText = (errorLabel != null && !errorLabel.isEmpty()) ? errorLabel : "FAIL";
+        badgeText = getResources().getString(R.string.hud_fail);
         invalidate();
     }
 

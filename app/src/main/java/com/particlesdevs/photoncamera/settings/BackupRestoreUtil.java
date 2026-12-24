@@ -67,7 +67,12 @@ public class BackupRestoreUtil {
                 if (lenses.size() > 0) exportData.put("per_lens_settings", lenses);
             }
             if (sections.contains(Section.NOISE_MODEL)) {
-                com.google.gson.JsonArray models = DynamicNoiseStore.dynamicNoiseStore.exportProfiles();
+                com.google.gson.JsonArray models;
+                try {
+                    models = DynamicNoiseStore.dynamicNoiseStore.exportProfiles();
+                } catch (IOException e) {
+                    throw new IOException(context.getString(R.string.settings_noise_export_failed), e);
+                }
                 if (models.size() == 0 && sections.size() == 1) {
                     return context.getString(R.string.export_no_calibration);
                 }
@@ -95,20 +100,20 @@ public class BackupRestoreUtil {
                      OutputStreamWriter writer = new OutputStreamWriter(os, StandardCharsets.UTF_8)) {
                     GSON.toJson(exportData, writer);
                 }
-                return "Saved: DCIM/PhotonCamera/" + nameWithExt;
+                return context.getString(R.string.settings_backup_saved, "DCIM/PhotonCamera/" + nameWithExt);
             } else {
                 File toSave = new File(FileManager.sPHOTON_DIR, nameWithExt);
                 try (FileWriter writer = new FileWriter(toSave)) {
                     GSON.toJson(exportData, writer);
                 }
-                return "Saved: " + toSave.getAbsolutePath();
+                return context.getString(R.string.settings_backup_saved, toSave.getAbsolutePath());
             }
         } catch (IOException e) {
             e.printStackTrace();
-            return "Error: " + e.getLocalizedMessage();
+            return context.getString(R.string.settings_backup_error, e.getLocalizedMessage());
         } catch (Exception e) {
             e.printStackTrace();
-            return "Error: " + e.getLocalizedMessage();
+            return context.getString(R.string.settings_backup_error, e.getLocalizedMessage());
         }
     }
 
@@ -126,18 +131,18 @@ public class BackupRestoreUtil {
                     } else if (fileName.endsWith(".xml")) {
                         return restoreFromXmlStream(context, is, fileName);
                     } else {
-                        return "Error: Unknown file format. Use .json or .xml";
+                        return context.getString(R.string.settings_backup_unknown_format);
                     }
                 }
             }
         } catch (Exception e) {
             Log.e("BackupRestoreUtil", "Restore (SAF) error: " + Log.getStackTraceString(e));
-            return "Error: " + e.getLocalizedMessage();
+            return context.getString(R.string.settings_backup_error, e.getLocalizedMessage());
         }
         
         File toRestore = new File(FileManager.sPHOTON_DIR, fileName);
         if (!toRestore.exists()) {
-            return "Error: File not found";
+            return context.getString(R.string.settings_backup_not_found);
         }
         try {
             if (fileName.endsWith(".json")) {
@@ -145,11 +150,11 @@ public class BackupRestoreUtil {
             } else if (fileName.endsWith(".xml")) {
                 return restoreFromXml(context, toRestore);
             } else {
-                return "Error: Unknown file format. Use .json or .xml";
+                return context.getString(R.string.settings_backup_unknown_format);
             }
         } catch (Exception e) {
             Log.e("BackupRestoreUtil", "Restore error: " + Log.getStackTraceString(e));
-            return "Error: " + e.getLocalizedMessage();
+            return context.getString(R.string.settings_backup_error, e.getLocalizedMessage());
         }
     }
     
@@ -162,7 +167,7 @@ public class BackupRestoreUtil {
             JsonObject root = JsonParser.parseReader(reader).getAsJsonObject();
             applyRestoredJson(context, root);
             PhotonCamera.restartWithDelay(context, 1000);
-            return "Restored from JSON: " + fileName;
+            return context.getString(R.string.settings_backup_restored, "JSON", fileName);
         }
     }
     
@@ -175,7 +180,7 @@ public class BackupRestoreUtil {
             JsonObject root = JsonParser.parseReader(reader).getAsJsonObject();
             applyRestoredJson(context, root);
             PhotonCamera.restartWithDelay(context, 1000);
-            return "Restored from JSON: " + jsonFile.getName();
+            return context.getString(R.string.settings_backup_restored, "JSON", jsonFile.getName());
         }
     }
     
@@ -184,7 +189,11 @@ public class BackupRestoreUtil {
             LutBackup.restore(context, root.getAsJsonObject("tunable_settings"));
         }
         if (root.has("adaptive_noise_model")) {
-            DynamicNoiseStore.dynamicNoiseStore.importProfiles(root.getAsJsonArray("adaptive_noise_model"));
+            try {
+                DynamicNoiseStore.dynamicNoiseStore.importProfiles(root.getAsJsonArray("adaptive_noise_model"));
+            } catch (IOException e) {
+                throw new IOException(context.getString(R.string.settings_noise_restore_failed), e);
+            }
         }
         String packageName = context.getPackageName();
         if (root.has("main_preferences")) {
@@ -285,7 +294,7 @@ public class BackupRestoreUtil {
         
         FileUtils.copyFile(xmlFile, shared_prefs_file);
         PhotonCamera.restartWithDelay(context, 1000);
-        return "Restored from XML: " + xmlFile.getName();
+        return context.getString(R.string.settings_backup_restored, "XML", xmlFile.getName());
     }
     
     /**

@@ -39,5 +39,4 @@
     <string name="flength">"Comprimento focal:"</string>
     <string name="info">"Informações "</string>
     <string name="filename">"Nome do arquivo:"</string>
-    <string name="turn_on_afdata">Mostrar dados do Foco Automático</string>
 </resources>

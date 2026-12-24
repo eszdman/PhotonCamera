@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tunable_settings" translatable="false">Tunable Settings</string>
+    <string name="tunable_settings_summary" translatable="false">Advanced tunable parameters</string>
+    <string name="gallery_toggle_ultra_hdr">Toggle Ultra HDR viewing</string>
+    <string name="gallery_viewer_title">Media viewer</string>
+    <string name="toggle_manual_controls">Toggle manual controls</string>
+    <string name="switch_lens_desc">Switch lens</string>
+    <string name="shutter_desc">Shutter button</string>
+
+    <string name="camera_none_available">No cameras available</string>
+    <string name="camera_preview_error">Could not start the preview: %1$s</string>
+    <string name="camera_characteristics_error">Failed to fetch camera characteristics: %1$s</string>
+    <string name="camera_release_error">Failed to release camera</string>
+    <string name="camera_preview_size">Preview: %1$d × %2$d</string>
+    <string name="video_recording_failed">Video recording failed</string>
+    <string name="video_hdr_output_unsupported">HDR output unsupported, recording SDR</string>
+    <string name="video_hdr_camera_unsupported">HDR not available on this camera, recording SDR</string>
+    <string name="video_resolution_fallback">Video resolution not available, using %1$s</string>
+    <string name="audio_source_fallback">Audio source unsupported, retrying with MIC</string>
+    <string name="video_save_failed">Failed to save video</string>
+    <string name="video_recording_status">● REC %1$02d:%2$02d  %3$.2f/%4$.1f GB</string>
+
+    <string name="processing_channel">Image processing</string>
+    <string name="image_save_failed">Failed to save image</string>
+    <string name="hdrx_processing_failed">HDRX processing failed</string>
+    <string name="unlimited_processing_failed">Unlimited processing failed: %1$s</string>
+    <string name="craw_initialization_failed">CRAW initialization failed: %1$s</string>
+    <string name="craw_geometry_failed">CRAW geometry failed: %1$s</string>
+    <string name="craw_recording_failed">CRAW recording failed: %1$s</string>
+    <string name="craw_finalize_failed">CRAW finalize failed: %1$s</string>
+
+    <string name="hud_tripod">[TRIPOD]</string>
+    <string name="hud_unlimited">UNLMT</string>
+    <string name="hud_limit">LMT</string>
+    <string name="hud_over_limit">&gt;LMT</string>
+    <string name="hud_seconds">%1$ss</string>
+    <string name="hud_lens">%1$dmm · f/%2$.1f</string>
+    <string name="hud_manual_focus">MF · %1$.1fm</string>
+    <string name="hud_macro">AF-Macro</string>
+    <string name="hud_scan">SCAN</string>
+    <string name="hud_lock">LOCK</string>
+    <string name="hud_fail">FAIL</string>
+    <string name="hud_lost">LOST</string>
+    <string name="hud_wb">WB</string>
+</resources>

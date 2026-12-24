@@ -64,7 +64,10 @@ public class CollapsiblePreferenceGroup extends PreferenceGroup {
         chevron.setVisibility(searchActive ? View.GONE : View.VISIBLE);
         chevron.setRotation(expanded ? 0f : 180f);
         ViewCompat.setAccessibilityHeading(holder.itemView, true);
-        ViewCompat.setStateDescription(holder.itemView, getContext().getString(
-                expanded ? R.string.settings_group_expanded : R.string.settings_group_collapsed));
+        boolean advancedHeader = getContext().getString(R.string.pref_category_advanced_key).equals(getKey());
+        int state = advancedHeader
+                ? (expanded ? R.string.settings_group_expanded : R.string.settings_group_collapsed)
+                : (expanded ? R.string.tunable_group_expanded : R.string.tunable_group_collapsed);
+        ViewCompat.setStateDescription(holder.itemView, getContext().getString(state));
     }
 }

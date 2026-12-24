@@ -16,7 +16,8 @@ public final class RawQueueProgress {
                 Math.min(state.completed + 1, state.total), state.total);
         double partial = 0;
         if (state.totalFrames > 0) {
-            progress += " · " + state.completedFrames + "/" + state.totalFrames;
+            progress = title.getContext().getString(R.string.gallery_reprocess_frame_progress,
+                    progress, state.completedFrames, state.totalFrames);
             partial = (double) state.completedFrames / state.totalFrames;
         }
         title.setText(progress);

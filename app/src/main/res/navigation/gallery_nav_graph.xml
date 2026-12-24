@@ -8,7 +8,7 @@
     <fragment
             android:id="@+id/imageViewerFragment"
             android:name="com.particlesdevs.photoncamera.gallery.ui.fragments.ImageViewerFragment"
-            android:label="ImageViewerFragment"
+            android:label="@string/gallery_viewer_title"
             tools:layout="@layout/fragment_gallery_image_viewer">
         <action
                 android:id="@+id/action_imageViewFragment_to_imageLibraryFragment"
@@ -36,7 +36,7 @@
     <fragment
             android:id="@+id/imageLibraryFragment"
             android:name="com.particlesdevs.photoncamera.gallery.ui.fragments.ImageLibraryFragment"
-            android:label="ImageLibraryFragment"
+            android:label="@string/gallery_photos"
             tools:layout="@layout/fragment_gallery_image_library">
         <action
                 android:id="@+id/action_imageLibraryFragment_to_imageViewerFragment"
@@ -66,7 +66,7 @@
     <fragment
             android:id="@+id/imageCompareFragment"
             android:name="com.particlesdevs.photoncamera.gallery.ui.fragments.ImageCompareFragment"
-            android:label="ImageCompareFragment">
+            android:label="@string/gallery_selection_compare">
         <action
                 android:id="@+id/action_imageCompareFragment_to_imageLibraryFragment"
                 app:destination="@id/imageLibraryFragment"
@@ -79,7 +79,7 @@
     <fragment
             android:id="@+id/gallerySettingsFragment"
             android:name="com.particlesdevs.photoncamera.gallery.ui.fragments.GallerySettingsFragment"
-            android:label="GallerySettingsFragment">
+            android:label="@string/settings">
         <action
                 android:id="@+id/action_gallerySettingsFragment_to_imageLibraryFragment"
                 app:destination="@id/imageLibraryFragment"

@@ -221,7 +221,7 @@ public class GalleryActivity extends BaseActivity {
      * Extracts file information like name, size, etc. from the URI
      */
     private ImageFile createImageFileFromUri(Uri uri) {
-        String displayName = "Unknown";
+        String displayName = getString(R.string.unknown);
         long size = 0;
         long lastModified = System.currentTimeMillis();
         
@@ -231,7 +231,7 @@ public class GalleryActivity extends BaseActivity {
                 int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                 int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
                 
-                if (nameIndex != -1) {
+                if (nameIndex != -1 && !cursor.isNull(nameIndex)) {
                     displayName = cursor.getString(nameIndex);
                 }
                 if (sizeIndex != -1) {

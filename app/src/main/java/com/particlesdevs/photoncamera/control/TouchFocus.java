@@ -223,13 +223,13 @@ public class TouchFocus {
                     }
 
                     @Override
-                    public void onSpotWbFailed(String reason) {
+                    public void onSpotWbFailed() {
                         Vibration vibration = PhotonCamera.getVibration();
                         if (vibration != null) vibration.reject();
                         if (spotWbIndicatorView != null) {
                             spotWbIndicatorView.removeCallbacks(hideSpotWbRunnable);
                             if (spotWbIndicatorView instanceof SpotWbIndicatorView) {
-                                ((SpotWbIndicatorView) spotWbIndicatorView).setErrorState(reason);
+                                ((SpotWbIndicatorView) spotWbIndicatorView).setErrorState();
                             }
                             spotWbIndicatorView.postDelayed(hideSpotWbRunnable, 1500);
                         }

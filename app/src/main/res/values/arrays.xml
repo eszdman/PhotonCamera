@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string-array name="cfapat_entries">
+    <string-array name="cfapat_entries" translatable="false">
         <item>AUTO</item>
         <item>RGGB</item>
         <item>BGGR</item>
@@ -18,13 +18,13 @@
         <item>4</item>
         <item>-2</item>
     </string-array>
-    <string-array name="colorset_entries">
+    <string-array name="colorset_entries" translatable="false">
         <item>Auto</item>
         <item>Characteristics</item>
         <item>Capture</item>
     </string-array>
 
-    <string-array name="focuspeakset_entries">
+    <string-array name="focuspeakset_entries" translatable="false">
         <item>Off</item>
         <item>On</item>
         <item>@string/focus_peaking_auto</item>
@@ -90,7 +90,7 @@
         <item>teal</item>
         <item>white</item>
     </string-array>
-    <string-array name="af_mode_entries">
+    <string-array name="af_mode_entries" translatable="false">
         <item>Continuous Picture</item>
         <item>Continuous Video</item>
         <item>Auto</item>
@@ -156,8 +156,8 @@
         <item>1920x1080</item>
         <item>1280x720</item>
     </string-array>
-    <string-array name="burst_container_entries">
-        <item>@string/off</item>
+    <string-array name="burst_container_entries" translatable="false">
+        <item>Off</item>
         <item>@string/rawvideo_container_zip</item>
         <item>CRAW</item>
         <item>CRAW (only)</item>
@@ -216,7 +216,7 @@
         <item>mic</item>
         <item>unprocessed</item>
     </string-array>
-    <string-array name="afdata_entries">
+    <string-array name="afdata_entries" translatable="false">
         <item>Off</item>
         <item>HUD</item>
         <item>HUD + Histogram</item>

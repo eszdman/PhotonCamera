@@ -8,6 +8,7 @@ import android.hardware.camera2.CaptureResult;
 import android.media.Image;
 import android.os.SystemClock;
 import com.particlesdevs.photoncamera.api.ParseExif;
+import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
 import com.particlesdevs.photoncamera.processing.ProcessingEventsListener;
@@ -99,7 +100,8 @@ public class UnlimitedProcessor extends ProcessorBase {
     private void fail(Throwable e) {
         Log.e(TAG, "Unlimited RAW failed", e);
         callback.onFailed();
-        processingEventsListener.onProcessingError("Unlimited processing failed: " + e.getMessage());
+        processingEventsListener.onProcessingError(PhotonCamera.getAppContext().getString(
+                R.string.unlimited_processing_failed, e.getLocalizedMessage()));
     }
 
     private void processUnlimited() {
@@ -110,7 +112,7 @@ public class UnlimitedProcessor extends ProcessorBase {
 
     private void processUnlimited(NativeFrame frame) {
         callback.onStarted();
-        processingEventsListener.onProcessingStarted("Unlimited");
+        processingEventsListener.onProcessingStarted(PhotonCamera.getStringStatic(R.string.mode_unlimited));
         Allocator.resetPeakMemory();
         int saveMode = ImageFormatConfig.resolve(saveRAW, PhotonCamera.getSettings().isHeicSave());
         boolean useHeic = ImageFormatConfig.usesHeic(saveMode);

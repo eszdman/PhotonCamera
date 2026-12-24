@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_photos">Фото</string>
+    <string name="gallery_albums">Альбомы</string>
+    <string name="gallery_search">Поиск фотографий</string>
+    <string name="gallery_sort_density">Сортировка и размер сетки</string>
+    <string name="gallery_more">Другие действия</string>
+    <string name="gallery_no_photos">Нет фотографий</string>
+    <string name="gallery_newest">Сначала новые</string>
+    <string name="gallery_oldest">Сначала старые</string>
+    <string name="gallery_columns">Столбцов: %1$d</string>
+    <string name="gallery_selected_count">Выбрано: %1$d</string>
+    <string name="gallery_close_selection">Выйти из режима выбора</string>
+    <string name="gallery_select_all">Выбрать всё</string>
+    <string name="gallery_selection_share">Поделиться</string>
+    <string name="gallery_selection_compare">Сравнить</string>
+    <string name="gallery_selection_reprocess">Репроцесс</string>
+    <string name="gallery_selection_delete">Удалить</string>
+    <string name="gallery_delete_failed">Не удалось удалить выбранные файлы.</string>
+    <string name="gallery_reprocess_output">Результат репроцесса</string>
+    <string-array name="gallery_reprocess_outputs">
+        <item>Снимок и DNG</item>
+        <item>Только снимок</item>
+        <item>Только DNG</item>
+    </string-array>
+    <string name="gallery_reprocess_failed">Не удалось повторно обработать этот RAW-снимок.</string>
+    <string name="gallery_reprocess_queue_progress">Репроцесс RAW: %1$d из %2$d</string>
+    <string name="gallery_reprocess_queue_result">Репроцесс RAW завершён. Сохранено: %1$d, ошибок: %2$d.</string>
+    <plurals name="gallery_reprocess_selected_raw">
+        <item quantity="one">Повторно обработать %1$d RAW-снимок</item>
+        <item quantity="few">Повторно обработать %1$d RAW-снимка</item>
+        <item quantity="many">Повторно обработать %1$d RAW-снимков</item>
+        <item quantity="other">Повторно обработать %1$d RAW-снимка</item>
+    </plurals>
+</resources>

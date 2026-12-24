@@ -54,6 +54,12 @@ public class VideoScopeTest {
     }
 
     @Test
+    public void tunableScopeUsesEnglishLabels() {
+        assertEquals("1920x1080 · 60fps · Back", VideoScope.tunableLabel("1920x1080", 3, false));
+        assertEquals("default · AUTO · Selfie", VideoScope.tunableLabel(null, 0, true));
+    }
+
+    @Test
     public void fpsTokensFollowTheSetting() {
         assertEquals("auto", VideoScope.fpsToken(0));
         assertEquals("24", VideoScope.fpsToken(1));

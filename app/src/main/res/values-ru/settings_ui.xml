@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings screens -->
+    <string name="settings_fetching">%1$s (загрузка…)</string>
+    <string name="settings_config_updated">Конфигурации устройства обновлены. Перезапустите приложение, чтобы применить изменения.</string>
+    <string name="settings_lens_label">%1$s (объектив: %2$s)</string>
+    <string name="settings_gallery_hidden">Значок галереи будет скрыт в списке приложений</string>
+    <string name="settings_gallery_visible">Значок галереи появится в списке приложений</string>
+    <string name="settings_gallery_toggle_error">Не удалось изменить видимость значка галереи: %1$s</string>
+
+    <!-- Backup and restore -->
+    <string name="settings_backup_invalid_char">Недопустимый символ: «%1$s»</string>
+    <string name="settings_backup_saved">Сохранено: %1$s</string>
+    <string name="settings_backup_error">Ошибка: %1$s</string>
+    <string name="settings_backup_unknown_format">Ошибка: неизвестный формат файла. Выберите файл .json или .xml</string>
+    <string name="settings_backup_not_found">Ошибка: файл не найден</string>
+    <string name="settings_backup_restored">Восстановлено из %1$s: %2$s</string>
+    <string name="settings_noise_export_failed">Не удалось экспортировать адаптивную модель шума</string>
+    <string name="settings_noise_restore_failed">Не удалось восстановить адаптивную модель шума. Проверьте целостность и совместимость резервной копии.</string>
+    <string name="settings_lut_invalid_name">Недопустимое имя файла LUT</string>
+    <string name="settings_lut_too_large">Слишком большой файл LUT</string>
+    <string name="settings_lut_missing_name">Отсутствует имя файла LUT</string>
+    <string name="settings_lut_invalid_chunk">Повреждён фрагмент данных LUT</string>
+    <string name="settings_lut_invalid_png">Некорректный PNG-файл LUT</string>
+
+    <!-- Value editor -->
+    <string name="settings_value">Значение</string>
+    <string name="settings_value_range">Введите точное значение (%1$s – %2$s)\nПо умолчанию: %3$s</string>
+    <string name="settings_set">Задать</string>
+    <string name="settings_reset">Сбросить</string>
+    <string name="settings_value_min">Установлено минимальное значение: %1$s</string>
+    <string name="settings_value_max">Установлено максимальное значение: %1$s</string>
+    <string name="settings_value_invalid">Неверный формат числа</string>
+    <string name="settings_value_reset">Восстановлено значение по умолчанию: %1$s</string>
+</resources>

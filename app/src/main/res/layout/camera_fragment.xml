@@ -223,7 +223,7 @@
                     android:layout_width="@dimen/arrow_size"
                     android:layout_height="@dimen/arrow_size"
                     android:background="@drawable/chevron_up"
-                    android:contentDescription="Arrow"
+                    android:contentDescription="@string/toggle_manual_controls"
                     android:visibility="visible"
                     app:layout_constraintTop_toBottomOf="@id/bottom_controls_boundary"
                     app:layout_constraintEnd_toEndOf="parent"

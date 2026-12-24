@@ -42,7 +42,7 @@
                 android:scaleType="centerInside"
                 android:padding="4dp"
                 android:tint="?attr/colorPrimary"
-                android:contentDescription="@string/seekbar_reset_desc"
+                android:contentDescription="@string/tunable_reset_desc"
                 android:visibility="gone"
                 tools:visibility="visible"/>
 

@@ -28,6 +28,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 
@@ -62,12 +63,16 @@ public class StackedDngTimingTest {
         parameters.postStages = "A&B=20.0";
         parameters.postGpuStages = "A&B=18.5";
         ParseExif.ExifData data = new ParseExif.ExifData();
-        try (MockedStatic<PhotonCamera> camera = mockStatic(PhotonCamera.class);
-             MockedStatic<PreferenceKeys> preferences = mockStatic(PreferenceKeys.class)) {
-            camera.when(PhotonCamera::getSettings).thenReturn(new Settings());
-            SettingsManager manager = mock(SettingsManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-            camera.when(PhotonCamera::getSettingsManagerStatic).thenReturn(manager);
-            data.setRenderedProcessing(parameters);
+        try (MockedStatic<PhotonCamera> camera = mockStatic(PhotonCamera.class)) {
+            // Mocking PreferenceKeys can initialize its resource-backed keys for the entire test JVM.
+            camera.when(() -> PhotonCamera.getStringStatic(anyInt()))
+                    .thenAnswer(call -> "key_" + call.getArgument(0));
+            try (MockedStatic<PreferenceKeys> preferences = mockStatic(PreferenceKeys.class)) {
+                camera.when(PhotonCamera::getSettings).thenReturn(new Settings());
+                SettingsManager manager = mock(SettingsManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+                camera.when(PhotonCamera::getSettingsManagerStatic).thenReturn(manager);
+                data.setRenderedProcessing(parameters);
+            }
         }
         assertTrue(data.IMAGE_DESCRIPTION.contains("TotalProcessingTime=335ms\n MergeTime=250ms\n PostProcessingTime=85ms"));
         assertTrue(data.IMAGE_DESCRIPTION.contains("FrameCount="));

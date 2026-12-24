@@ -1,7 +1,7 @@
 <resources>
     <string name="version_summary" translatable="false">v%1$s\n%2$s</string>
     <string name="iso" translatable="false">"ISO "</string>
-    <string name="icon_string" translatable="false">Icon</string>
+    <string name="icon_string">Icon</string>
     <string name="backup_file_name" translatable="false">PCAM_BKP_%1$s</string>
     <string name="app_name" translatable="false">PhotonCamera</string>
     <string name="gallery_name" translatable="false">PGallery</string>
@@ -25,8 +25,8 @@
     <string name="zoom_slider_desc">Zoom slider</string>
     <string name="zoom_lock_desc">Lock zoom to current lens</string>
     <string name="zoom_unlock_desc">Unlock zoom (auto lens switch)</string>
-    <string name="auto_zoom_lens_switch">Auto zoom lens switch</string>
-    <string name="auto_zoom_lens_switch_summary">Automatically switch lenses while zooming. Shows the lock pill.</string>
+    <string name="auto_zoom_lens_switch" translatable="false">Auto zoom lens switch</string>
+    <string name="auto_zoom_lens_switch_summary" translatable="false">Automatically switch lenses while zooming. Shows the lock pill.</string>
 
     <string name="comp">Compressor</string>
     <string name="gain">Gain</string>
@@ -38,11 +38,11 @@
     <string name="expocompensation">Exposure Compensation</string>
     <string name="jpg" translatable="false">JPEG</string>
     <string name="hdrx" translatable="false">HDRX</string>
-    <string name="ultrahdr">Ultra HDR</string>
-    <string name="ultrahdr_summary">Encode JPEGs with an Ultra HDR gain map (requires a second, lightweight tone pass). HEIC gain maps need Android 14+; on older versions HEIC saves as SDR.</string>
+    <string name="ultrahdr" translatable="false">Ultra HDR</string>
+    <string name="ultrahdr_summary" translatable="false">Encode JPEGs with an Ultra HDR gain map (requires a second, lightweight tone pass). HEIC gain maps need Android 14+; on older versions HEIC saves as SDR.</string>
     <string name="burst_archive_placeholder">Burst archive\n%1$s\n%2$s</string>
-    <string name="save_burst">Save burst as</string>
-    <string name="save_burst_summary">%1$s · Keep burst frames in a ZIP or CRAW archive to reprocess later in PGallery.</string>
+    <string name="save_burst" translatable="false">Save burst as</string>
+    <string name="save_burst_summary" translatable="false">%1$s · Keep burst frames in a ZIP or CRAW archive to reprocess later in PGallery.</string>
     <string name="sharpness">Sharpness</string>
     <string name="turn_on_grid">Show Grid</string>
     <string name="always_show_zoom_bar">Always show zoom bar</string>
@@ -63,7 +63,7 @@
     <string name="sure_delete">Are you sure to delete this image?</string>
     <string name="sure_delete_multiple">Are you sure to delete %1$s image(s)? %2$s will be cleared.</string>
     <string name="cancel">Cancel</string>
-    <string name="yes" translatable="false">Yes</string>
+    <string name="yes">Yes</string>
     <string name="image_deleted">Image Deleted</string>
     <string name="close">Close</string>
     <string name="unknown">Unknown</string>
@@ -76,23 +76,23 @@
     <string name="flength">"Focal Length "</string>
     <string name="info">Info</string>
     <string name="filename">"File Name "</string>
-    <string name="turn_on_afdata">Viewfinder HUD / Debug</string>
+    <string name="turn_on_afdata" translatable="false">Viewfinder HUD / Debug</string>
     <string name="afdata_summary">Viewfinder overlay: HUD, live histogram, or full raw sensor debug data</string>
     <string name="histogram">Histogram</string>
     <string name="export_settings">Export Settings</string>
     <string name="import_settings">Import Settings</string>
     <string name="pref_show_grid_title">Show Grid</string>
-    <string name="cfa">Bayer Filter Pattern</string>
-    <string name="color_method">Color Method</string>
-    <string name="focus_peaking">Focus Peaking</string>
-    <string name="focus_peaking_auto">Auto</string>
+    <string name="cfa" translatable="false">Bayer Filter Pattern</string>
+    <string name="color_method" translatable="false">Color Method</string>
+    <string name="focus_peaking" translatable="false">Focus Peaking</string>
+    <string name="focus_peaking_auto" translatable="false">Auto</string>
     <string name="pref_preserve_manual_wb_key" translatable="false">pref_preserve_manual_wb_key</string>
-    <string name="preserve_manual_wb">Preserve Manual WB</string>
-    <string name="preserve_manual_wb_summary">Keep manual white balance color temperature when switching camera lenses</string>
+    <string name="preserve_manual_wb" translatable="false">Preserve Manual WB</string>
+    <string name="preserve_manual_wb_summary" translatable="false">Keep manual white balance color temperature when switching camera lenses</string>
     <string name="show_horizon_on_preview">Show horizon on preview</string>
     <string name="seekbar_reset_desc">Reset to default</string>
     <string name="preview_format">Preview Format</string>
-    <string name="pref_save_per_lens_string">Per Lens Settings</string>
+    <string name="pref_save_per_lens_string" translatable="false">Per Lens Settings</string>
     <string name="compressor">Compressor</string>
     <string name="about">About</string>
     <string name="camera_sounds">Camera Sounds</string>
@@ -136,10 +136,10 @@
     <string name="contributors_title">Contributors ↗</string>
     <string name="eis_toggle_text">Image Stabilization</string>
     <string name="fps_60_toggle_text">Frame rate</string>
-    <string name="fps_auto" translatable="false">AUTO</string>
-    <string name="fps_24" translatable="false">24fps</string>
-    <string name="fps_30" translatable="false">30fps</string>
-    <string name="fps_60" translatable="false">60fps</string>
+    <string name="fps_auto">AUTO</string>
+    <string name="fps_24">24fps</string>
+    <string name="fps_30">30fps</string>
+    <string name="fps_60">60fps</string>
     <string name="quad_bayer_toggle_text">Quad Bayer Res. (48/64 MP)</string>
     <string name="backup_restore">Backup/Restore Settings</string>
     <string name="reset">Reset All</string>
@@ -147,7 +147,7 @@
     <string name="backup">Backup</string>
     <string name="backup_summary_json">Choose what to export to JSON</string>
     <string name="export_filename">File name</string>
-    <string name="export_tunable">Tunable settings</string>
+    <string name="export_tunable" translatable="false">Tunable settings</string>
     <string name="export_general_settings">General settings</string>
     <string name="export_per_lens">Per-lens settings</string>
     <string name="export_noise_model">Calibrated adaptive noise model</string>
@@ -158,23 +158,23 @@
     <string name="restore_summary_json">Import settings from JSON or XML file</string>
     <string name="empty_file_name_error">File name cannot be an empty string</string>
     <string name="device_unsupport">Warning: Uncalibrated device</string>
-    <string name="af_mode">Auto Focus Mode</string>
+    <string name="af_mode" translatable="false">Auto Focus Mode</string>
     <string name="long_press_to_deselect">Long press button to deselect all</string>
     <string name="multiple_deleted_success">%1$s file(s) deleted! %2$s cleared.</string>
     <string name="supported_devices">Supported Devices</string>
-    <string name="list_not_loaded" translatable="false"><![CDATA[<list not loaded>]]></string>
+    <string name="list_not_loaded"><![CDATA[<list not loaded>]]></string>
     <string name="fetch_configurations">Fetch Configurations</string>
     <string name="fetch_configurations_summary">Download device-specific tuning from the network and update cached settings</string>
     <string name="advanced">Advanced</string>
-    <string name="export_log_buffer">Export Log Buffer</string>
-    <string name="export_log_buffer_summary">Share recent PhotonCamera logs as a text file</string>
-    <string name="export_log_buffer_error">Could not share the log file. Please try again.</string>
+    <string name="export_log_buffer" translatable="false">Export Log Buffer</string>
+    <string name="export_log_buffer_summary" translatable="false">Share recent PhotonCamera logs as a text file</string>
+    <string name="export_log_buffer_error" translatable="false">Could not share the log file. Please try again.</string>
     <string name="settings_group_expanded">Expanded</string>
     <string name="settings_group_collapsed">Collapsed</string>
-    <string name="search_tunable_settings">Search tunable settings</string>
-    <string name="no_matching_tunable_settings">No matching settings</string>
-    <string name="sensor_configurations">Sensor Configurations</string>
-    <string name="sensor_configurations_summary">Per-sensor tuning parameters (physical camera id)</string>
+    <string name="search_tunable_settings" translatable="false">Search tunable settings</string>
+    <string name="no_matching_tunable_settings" translatable="false">No matching settings</string>
+    <string name="sensor_configurations" translatable="false">Sensor Configurations</string>
+    <string name="sensor_configurations_summary" translatable="false">Per-sensor tuning parameters (physical camera id)</string>
     <string name="pref_category_device_key_title">Device</string>
     <string name="this_device">Your Device - %1$s</string>
     <string name="sync_on">Sync. On</string>
@@ -193,19 +193,19 @@
     <string name="t_3s">3s</string>
     <string name="t_10s">10s</string>
     <string name="raw_string" translatable="false">RAW</string>
-    <string name="save_heic">Save HEIC</string>
-    <string name="save_heic_summary">Use HEIC instead of JPEG — smaller files at the same quality</string>
-    <string name="save_heic_10bit">10-bit HEIC</string>
-    <string name="save_heic_10bit_summary">Encode the base image in 10-bit Main 10 for smoother gradients. The Ultra HDR gain map stays 8-bit. Falls back to 8-bit if unsupported.</string>
-    <string name="save_heic_10bit_unsupported_summary">This device\'s still HEIC encoder does not support 10-bit input</string>
-    <string name="display_p3">Display P3</string>
-    <string name="display_p3_summary">Save stills in the wider Display P3 color space for JPEG and HEIC, including Ultra HDR. Colors outside sRGB are preserved on compatible displays.</string>
-    <string name="display_p3_raw_only_summary">Display P3 applies to rendered JPEG/HEIC stills. Change Save from RAW only to enable it.</string>
+    <string name="save_heic" translatable="false">Save HEIC</string>
+    <string name="save_heic_summary" translatable="false">Use HEIC instead of JPEG — smaller files at the same quality</string>
+    <string name="save_heic_10bit" translatable="false">10-bit HEIC</string>
+    <string name="save_heic_10bit_summary" translatable="false">Encode the base image in 10-bit Main 10 for smoother gradients. The Ultra HDR gain map stays 8-bit. Falls back to 8-bit if unsupported.</string>
+    <string name="save_heic_10bit_unsupported_summary" translatable="false">This device\'s still HEIC encoder does not support 10-bit input</string>
+    <string name="display_p3" translatable="false">Display P3</string>
+    <string name="display_p3_summary" translatable="false">Save stills in the wider Display P3 color space for JPEG and HEIC, including Ultra HDR. Colors outside sRGB are preserved on compatible displays.</string>
+    <string name="display_p3_raw_only_summary" translatable="false">Display P3 applies to rendered JPEG/HEIC stills. Change Save from RAW only to enable it.</string>
     <string name="heic_failed_saved_jpeg">HEIC encoding failed — saved JPEG instead</string>
     <string name="raw_plus_jpg" translatable="false">RAW + JPEG</string>
     <string name="raw_plus_heic" translatable="false">RAW + HEIC</string>
     <string name="heic_only" translatable="false">HEIC</string>
-    <string name="jpg_only" translatable="false">JPEG</string>
+    <string name="jpg_only">JPEG</string>
     <string name="off">Off</string>
     <string name="golden_ratio">Golden Ratio</string>
     <string name="diag_triangle">Diag. Triangles</string>
@@ -243,10 +243,10 @@
     <string name="rawvideo_downscale_4x">Downscale 4x</string>
     <string name="rawvideo_write_zip">Write ZIP</string>
     <string name="rawvideo_container">Raw video container</string>
-    <string name="rawvideo_container_dng" translatable="false">DNG (folder)</string>
+    <string name="rawvideo_container_dng">DNG (folder)</string>
     <string name="rawvideo_container_zip" translatable="false">ZIP</string>
-    <string name="rawvideo_container_craw_live" translatable="false">.craw (Live)</string>
-    <string name="rawvideo_container_craw_dense" translatable="false">.craw (Dense)</string>
+    <string name="rawvideo_container_craw_live">.craw (Live)</string>
+    <string name="rawvideo_container_craw_dense">.craw (Dense)</string>
     <string name="pref_rawvideo_container_default" translatable="false">craw_live</string>
     <string name="rawvideo_crop_169">Crop to 16:9</string>
     <string name="photo_settings">Photo Settings</string>
@@ -289,12 +289,12 @@
     <string name="video_hevc_unsupported">No HEVC/H.265 video encoder on this device — AVC/H.264 will be used.</string>
     <string name="video_hdr_unsupported">No 10-bit HEVC (Main10) encoder on this device — HDR video unavailable.</string>
     <string name="video_hdr_recording_locked">Stop recording to change HDR video</string>
-    <string name="video_tunable_keys_sdr">SDR video tunable keys</string>
-    <string name="video_tunable_summary_sdr">Custom vendor tags applied for SDR video only, on every sensor</string>
-    <string name="video_tunable_add_summary_sdr">Add a custom vendor tag applied for SDR video only (type, name, value)</string>
-    <string name="video_tunable_keys_hdr">HDR video tunable keys</string>
-    <string name="video_tunable_summary_hdr">Custom vendor tags applied for HDR video only, on every sensor</string>
-    <string name="video_tunable_add_summary_hdr">Add a custom vendor tag applied for HDR video only (type, name, value)</string>
+    <string name="video_tunable_keys_sdr" translatable="false">SDR video tunable keys</string>
+    <string name="video_tunable_summary_sdr" translatable="false">Custom vendor tags applied for SDR video only, on every sensor</string>
+    <string name="video_tunable_add_summary_sdr" translatable="false">Add a custom vendor tag applied for SDR video only (type, name, value)</string>
+    <string name="video_tunable_keys_hdr" translatable="false">HDR video tunable keys</string>
+    <string name="video_tunable_summary_hdr" translatable="false">Custom vendor tags applied for HDR video only, on every sensor</string>
+    <string name="video_tunable_add_summary_hdr" translatable="false">Add a custom vendor tag applied for HDR video only (type, name, value)</string>
     <string name="video_scope_back">Back</string>
     <string name="video_scope_selfie">Selfie</string>
     <string name="audio_settings">Audio Settings</string>
@@ -333,4 +333,12 @@
     <string name="exif_no_description">This photo has no EXIF description.</string>
     <string name="exif_show_description">Show EXIF description</string>
     <string name="exif_hide_description">Hide EXIF description</string>
+
+    <string name="storage_no_access">No storage access to DCIM/PhotonCamera</string>
+    <string name="storage_create_failed">Failed to create file: %1$s</string>
+    <string name="storage_write_failed">Failed to open file for writing: %1$s</string>
+    <string name="storage_read_failed">Failed to open file for reading: %1$s</string>
+    <string name="storage_file_not_found">File not found: %1$s</string>
+    <string name="raw_processing_failed">RAW processing failed</string>
+    <string name="zsl_processing_failed">ZSL processing failed</string>
 </resources>

@@ -1,28 +1,29 @@
 package com.particlesdevs.photoncamera.gallery.viewmodel;
 
 
-import android.annotation.SuppressLint;
 import android.app.Application;
 import android.content.ContentResolver;
+import android.content.res.Resources;
 import android.graphics.Point;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.format.DateFormat;
 import android.text.format.Formatter;
 import android.util.LruCache;
 
 import androidx.annotation.Nullable;
 import androidx.lifecycle.AndroidViewModel;
 
+import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.gallery.files.MediaFile;
 import com.particlesdevs.photoncamera.gallery.model.ExifDialogModel;
 import com.particlesdevs.photoncamera.gallery.model.GalleryItem;
 import com.particlesdevs.photoncamera.gallery.views.Histogram;
 
-import org.apache.commons.io.FileUtils;
-
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -173,15 +174,15 @@ public class ExifDialogViewModel extends AndroidViewModel {
         exifDialogModel.setIso("");
         exifDialogModel.setFnum("");
         exifDialogModel.setFocal("");
-        exifDialogModel.setFile_size(FileUtils.byteCountToDisplaySize((int) file.getSize()));
+        exifDialogModel.setFile_size(Formatter.formatFileSize(getApplication(), file.getSize()));
         String megapixels = "";
         try {
-            megapixels = String.format(java.util.Locale.US, "%.1f MP",
+            megapixels = getApplication().getString(R.string.gallery_exif_megapixels,
                     Double.parseDouble(width) * Double.parseDouble(height) / 1E6);
         } catch (Exception ignored) {}
         exifDialogModel.setRes_mp(megapixels);
         exifDialogModel.setDescription("");
-        exifDialogModel.setMiniText(file.getDisplayName() + "\nVideo"
+        exifDialogModel.setMiniText(file.getDisplayName() + "\n" + getApplication().getString(R.string.mode_video)
                 + (duration.isEmpty() ? "" : " | " + duration));
         exifDialogModel.notifyChange();
     }
@@ -191,8 +192,10 @@ public class ExifDialogViewModel extends AndroidViewModel {
         GalleryExif data = currentCache.get(item);
         if (data == null) {
             MediaFile file = item.getFile();
-            data = file.isBurstArchive() ? GalleryExif.readArchive(resolver, file.getFileUri(), file.getDisplayName())
-                    : GalleryExif.read(resolver, file.getFileUri(), dimensions);
+            Resources resources = getApplication().getResources();
+            data = file.isBurstArchive()
+                    ? GalleryExif.readArchive(resources, resolver, file.getFileUri(), file.getDisplayName())
+                    : GalleryExif.read(resources, resolver, file.getFileUri(), dimensions);
             if (data != null && !Thread.currentThread().isInterrupted()) currentCache.put(item, data);
         }
         return data;
@@ -222,9 +225,7 @@ public class ExifDialogViewModel extends AndroidViewModel {
         exifDialogModel.setIso(data.isoText);
         exifDialogModel.setFnum(data.apertureText);
         exifDialogModel.setFocal(data.focalText);
-        long size = imageFile.getSize();
-        exifDialogModel.setFile_size(size > Integer.MAX_VALUE ? Formatter.formatFileSize(getApplication(), size)
-                : FileUtils.byteCountToDisplaySize((int) size));
+        exifDialogModel.setFile_size(Formatter.formatFileSize(getApplication(), imageFile.getSize()));
         exifDialogModel.setRes_mp(data.megapixels);
         exifDialogModel.setDescription(data.description);
         exifDialogModel.setMiniText(data.caption(imageFile.getDisplayName()));
@@ -258,15 +259,15 @@ public class ExifDialogViewModel extends AndroidViewModel {
     }
 
     private String getDateText(String savedDate) {
-        @SuppressLint("SimpleDateFormat")
-        SimpleDateFormat displayedDateFormat = new SimpleDateFormat("EEEE, dd MMM, yyyy \u2022 HH:mm:ss");
         Date photoDate;
         try {
             photoDate = ParseExif.sFormatter.parse(savedDate); //parsing with the same formatter with which it was saved
         } catch (Exception ignored) {
             return "";
         }
-        return displayedDateFormat.format(photoDate == null ? new Date() : photoDate);
+        Locale locale = getApplication().getResources().getConfiguration().getLocales().get(0);
+        String pattern = DateFormat.getBestDateTimePattern(locale, "EEEEdMMMy") + " \u2022 HH:mm:ss";
+        return new SimpleDateFormat(pattern, locale).format(photoDate == null ? new Date() : photoDate);
     }
 
     @Override

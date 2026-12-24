@@ -10,6 +10,7 @@ import android.media.Image;
 import android.os.StatFs;
 
 import com.particlesdevs.photoncamera.api.ParseExif;
+import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.processing.DngCreator;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
@@ -286,7 +287,8 @@ public class RawVideoProcessor extends ProcessorBase {
                 Log.e(TAG, "craw open failed: " + Log.getStackTraceString(t));
                 closeCrawWriter();
                 crawState.compareAndSet(CRAW_INITIALIZING, CRAW_FAILED);
-                processingEventsListener.onProcessingError("CRAW initialization failed: " + t.getMessage());
+                processingEventsListener.onProcessingError(PhotonCamera.getAppContext().getString(
+                        R.string.craw_initialization_failed, t.getLocalizedMessage()));
             }
         });
     }
@@ -474,7 +476,8 @@ public class RawVideoProcessor extends ProcessorBase {
             } catch (Throwable t) {
                 Log.e(TAG, "craw geometry failed: " + Log.getStackTraceString(t));
                 crawState.set(CRAW_FAILED);
-                processingEventsListener.onProcessingError("CRAW geometry failed: " + t.getMessage());
+                processingEventsListener.onProcessingError(PhotonCamera.getAppContext().getString(
+                        R.string.craw_geometry_failed, t.getLocalizedMessage()));
                 image.close();
                 return;
             }
@@ -595,7 +598,8 @@ public class RawVideoProcessor extends ProcessorBase {
                     Log.e(TAG, "CRAW container write failed: " + Log.getStackTraceString(t));
                     crawFailed = true;
                     crawState.set(CRAW_FAILED);
-                    processingEventsListener.onProcessingError("CRAW recording failed: " + t.getMessage());
+                    processingEventsListener.onProcessingError(PhotonCamera.getAppContext().getString(
+                            R.string.craw_recording_failed, t.getLocalizedMessage()));
                 } finally {
                     crawFreeSlots.add(slot);
                     pendingWrites.decrementAndGet();
@@ -758,7 +762,8 @@ public class RawVideoProcessor extends ProcessorBase {
                 crawWriter.close();
             } catch (IOException e) {
                 Log.e(TAG, "craw finalize failed: " + Log.getStackTraceString(e));
-                processingEventsListener.onProcessingError("CRAW finalize failed: " + e.getMessage());
+                processingEventsListener.onProcessingError(PhotonCamera.getAppContext().getString(
+                        R.string.craw_finalize_failed, e.getLocalizedMessage()));
             }
             crawWriter = null;
         }

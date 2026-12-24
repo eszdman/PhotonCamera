@@ -103,10 +103,19 @@ public final class VideoScope {
         return label(resolution) + " \u00B7 " + fpsToken(fpsMode);
     }
 
+    /** Tunable controls use English even when the surrounding video settings are localized. */
+    public static String tunableLabel(String resolution, int fpsMode, boolean selfie) {
+        String fps = fpsToken(fpsMode);
+        return label(resolution) + " · " + ("auto".equals(fps) ? "AUTO" : fps + "fps")
+                + (selfie ? " · Selfie" : " · Back");
+    }
+
     /** Full settings label, e.g. "1920x1080 · 60fps · Back". */
     public static String label(android.content.Context context, String resolution, int fpsMode,
             boolean selfie) {
-        return label(resolution) + " \u00B7 " + context.getString(fpsLabelRes(fpsMode))
+        String display = resolution == null || resolution.trim().isEmpty()
+                ? context.getString(R.string.Default) : resolution.trim();
+        return display + " \u00B7 " + context.getString(fpsLabelRes(fpsMode))
                 + " \u00B7 " + context.getString(
                         selfie ? R.string.video_scope_selfie : R.string.video_scope_back);
     }

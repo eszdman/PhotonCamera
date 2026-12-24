@@ -39,5 +39,4 @@
     <string name="flength">"Distanță focală: "</string>
     <string name="info">Informații</string>
     <string name="filename">"Nume fișier: "</string>
-    <string name="turn_on_afdata">Arată date Auto-focus</string>
 </resources>

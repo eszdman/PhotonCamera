@@ -39,5 +39,4 @@
     <string name="flength">"Tamaño focal:"</string>
     <string name="info">Informacion</string>
     <string name="filename">"Nombre de archivo:"</string>
-    <string name="turn_on_afdata">Mostrar datos de AF</string>
 </resources>

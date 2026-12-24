@@ -44,13 +44,10 @@
     <string name="flength">"焦距 "</string>
     <string name="info">資訊</string>
     <string name="filename">"檔名 "</string>
-    <string name="turn_on_afdata">顯示除錯資訊</string>
     <string name="histogram">柱狀圖</string>
     <string name="export_settings">匯出設定</string>
     <string name="import_settings">匯入設定</string>
     <string name="pref_show_grid_title">顯示網格</string>
-    <string name="cfa">拜爾濾色鏡</string>
-    <string name="pref_save_per_lens_string">每個鏡頭設定</string>
     <string name="compressor">Compressor</string>
     <string name="about">關於</string>
     <string name="camera_sounds">快門聲音</string>
@@ -84,7 +81,6 @@
     <string name="restore">恢復</string>
     <string name="empty_file_name_error">檔名不能為空</string>
     <string name="device_unsupport">警告: 不支援的裝置</string>
-    <string name="af_mode">自動對焦模式</string>
     <string name="long_press_to_deselect">長按按鈕來取消所有選擇</string>
     <string name="multiple_deleted_success">刪除了 %1$s 張照片！ 釋放了 %2$s 空間。</string>
     <string name="supported_devices">支援的裝置</string>

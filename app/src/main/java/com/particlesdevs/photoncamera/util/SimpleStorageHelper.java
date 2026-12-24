@@ -10,6 +10,7 @@ import com.anggrayudi.storage.file.DocumentFileCompat;
 import com.anggrayudi.storage.file.DocumentFileType;
 import com.anggrayudi.storage.file.FileFullPath;
 import com.anggrayudi.storage.file.StorageId;
+import com.particlesdevs.photoncamera.R;
 
 import java.io.File;
 import java.io.IOException;
@@ -104,15 +105,15 @@ public final class SimpleStorageHelper {
     public static OutputStream openOutputStream(Context context, String fileName) throws Exception {
         DocumentFile folder = getPhotonCameraFolder(context);
         if (folder == null || !folder.exists())
-            throw new SecurityException("No storage access to DCIM/PhotonCamera");
+            throw new SecurityException(context.getString(R.string.storage_no_access));
         if (fileName == null || fileName.isEmpty())
-            throw new IllegalArgumentException("fileName is empty");
+            throw new IllegalArgumentException(context.getString(R.string.empty_file_name_error));
         DocumentFile file = folder.findFile(fileName);
         if (file != null && file.exists()) file.delete();
         file = folder.createFile("application/json", fileName);
-        if (file == null) throw new IOException("Failed to create file: " + fileName);
+        if (file == null) throw new IOException(context.getString(R.string.storage_create_failed, fileName));
         OutputStream os = context.getContentResolver().openOutputStream(file.getUri(), "w");
-        if (os == null) throw new IOException("Failed to open output stream for: " + fileName);
+        if (os == null) throw new IOException(context.getString(R.string.storage_write_failed, fileName));
         return os;
     }
 
@@ -161,9 +162,9 @@ public final class SimpleStorageHelper {
     public static InputStream openInputStreamByPath(Context context, String relativePath) throws Exception {
         DocumentFile file = DocumentFileCompat.INSTANCE.fromSimplePath(context, StorageId.PRIMARY, relativePath);
         if (file == null || !file.exists())
-            throw new java.io.FileNotFoundException("File not found: " + relativePath);
+            throw new java.io.FileNotFoundException(context.getString(R.string.storage_file_not_found, relativePath));
         InputStream is = context.getContentResolver().openInputStream(file.getUri());
-        if (is == null) throw new IOException("Failed to open stream for: " + relativePath);
+        if (is == null) throw new IOException(context.getString(R.string.storage_read_failed, relativePath));
         return is;
     }
 

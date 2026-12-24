@@ -688,7 +688,7 @@ public class ImageViewerFragment extends Fragment
     private void onQuickCompare(View view) {
         if (isVideoPosition(viewPager.getCurrentItem())) {
             if (vibration != null) vibration.reject();
-            Toast.makeText(getContext(), "Compare is available for photos only", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), R.string.gallery_compare_photos_only, Toast.LENGTH_SHORT).show();
             return;
         }
         int otherPosition = comparisonPosition();
@@ -701,7 +701,7 @@ public class ImageViewerFragment extends Fragment
             navController.navigate(R.id.action_imageViewerFragment_to_imageCompareFragment, b);
         } else {
             if (vibration != null) vibration.reject();
-            Toast.makeText(getContext(), "No images to compare!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), R.string.gallery_no_photos_to_compare, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -786,7 +786,7 @@ public class ImageViewerFragment extends Fragment
         if (file == null || file.isBurstArchive()) return;
         if (vibration != null) vibration.confirm();
         if (file.isVideo()) {
-            Toast.makeText(getContext(), "Video editing is not supported", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), R.string.gallery_video_edit_unsupported, Toast.LENGTH_SHORT).show();
             return;
         }
         String fileName = file.getDisplayName();
@@ -808,7 +808,7 @@ public class ImageViewerFragment extends Fragment
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
                 if (vibration != null) vibration.confirm();
                 String savedFilePath = data.getData().getPath();
-                Toast.makeText(getContext(), "Saved : " + savedFilePath, Toast.LENGTH_LONG).show();
+                Toast.makeText(getContext(), getString(R.string.gallery_edit_saved, savedFilePath), Toast.LENGTH_LONG).show();
                 // Re-enumerate in the background, then rebuild the adapter with
                 // the fresh list on the main thread.
                 viewModel.fetchAllMedia(() -> {

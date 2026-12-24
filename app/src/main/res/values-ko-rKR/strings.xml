@@ -54,16 +54,11 @@
     <string name="flength">"초점 거리 "</string>
     <string name="info">정보</string>
     <string name="filename">"파일명 "</string>
-    <string name="turn_on_afdata">디버그 데이터 표시</string>
     <string name="histogram">히스토그램</string>
     <string name="export_settings">설정 내보내기</string>
     <string name="import_settings">설정 가져오기</string>
     <string name="pref_show_grid_title">그리드 표시</string>
-    <string name="cfa">베이어 필터 패턴(CFA)</string>
-    <string name="color_method">색상 방식</string>
-    <string name="focus_peaking">포커스 피킹</string>
     <string name="preview_format">프리뷰 형식</string>
-    <string name="pref_save_per_lens_string">렌즈별 설정</string>
     <string name="compressor">컴프레서</string>
     <string name="about">정보</string>
     <string name="camera_sounds">카메라 셔터음</string>
@@ -105,7 +100,6 @@
     <string name="restore_summary_json">JSON 또는 XML 파일에서 설정 가져오기</string>
     <string name="empty_file_name_error">파일 이름은 비워둘 수 없습니다</string>
     <string name="device_unsupport">경고: 보정되지 않은 기기입니다</string>
-    <string name="af_mode">자동 초점 모드</string>
     <string name="long_press_to_deselect">길게 눌러서 모두 선택 해제</string>
     <string name="multiple_deleted_success">%1$s개의 파일이 삭제되었습니다! %2$s의 공간이 확보되었습니다.</string>
     <string name="supported_devices">지원되는 기기</string>

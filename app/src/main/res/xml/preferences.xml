@@ -675,8 +675,8 @@
                 />
         <PreferenceScreen
                 android:layout="@layout/preference_with_margin"
-                android:title="Tunable Settings"
-                android:summary="Advanced tunable parameters"
+                android:title="@string/tunable_settings"
+                android:summary="@string/tunable_settings_summary"
                 android:key="pref_tunable_submenu"
                 android:icon="@drawable/ic_tune_black_24dp">
             <!-- Tunable preferences will be added here dynamically -->

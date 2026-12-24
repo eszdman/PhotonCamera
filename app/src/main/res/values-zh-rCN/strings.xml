@@ -44,13 +44,10 @@
     <string name="flength">"焦距 "</string>
     <string name="info">信息</string>
     <string name="filename">"文件名 "</string>
-    <string name="turn_on_afdata">调试信息</string>
     <string name="histogram">柱状图</string>
     <string name="export_settings">导出设置</string>
     <string name="import_settings">导入设置</string>
     <string name="pref_show_grid_title">显示网格</string>
-    <string name="cfa">拜尔滤色镜</string>
-    <string name="pref_save_per_lens_string">调整每个镜头的设置</string>
     <string name="compressor">Compressor</string>
     <string name="about">关于</string>
     <string name="camera_sounds">快门声音</string>
@@ -84,7 +81,6 @@
     <string name="restore">恢复</string>
     <string name="empty_file_name_error">文件名不能为空</string>
     <string name="device_unsupport">警告: 不受支持的设备</string>
-    <string name="af_mode">自动对焦模式</string>
     <string name="long_press_to_deselect">长按按钮来取消所有选择</string>
     <string name="multiple_deleted_success">删除了 %1$s 张照片！ 释放了 %2$s 空间。</string>
     <string name="supported_devices">受支持的设备</string>

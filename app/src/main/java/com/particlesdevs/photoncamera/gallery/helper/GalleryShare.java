@@ -5,6 +5,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.webkit.MimeTypeMap;
 
+import com.particlesdevs.photoncamera.R;
+import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.gallery.files.MediaFile;
 import com.particlesdevs.photoncamera.util.BurstArchiveStore;
 
@@ -32,7 +34,8 @@ public final class GalleryShare {
         if (uris.size() == 1) intent.putExtra(Intent.EXTRA_STREAM, uris.get(0));
         else intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
         intent.setType(type);
-        ClipData clips = new ClipData("Gallery files", new String[]{type}, new ClipData.Item(uris.get(0)));
+        ClipData clips = new ClipData(PhotonCamera.getStringStatic(R.string.gallery_shared_files),
+                new String[]{type}, new ClipData.Item(uris.get(0)));
         for (int i = 1; i < uris.size(); i++) clips.addItem(new ClipData.Item(uris.get(i)));
         intent.setClipData(clips);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

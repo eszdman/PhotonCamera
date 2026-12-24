@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_toggle_ultra_hdr">Включить или выключить просмотр в Ultra HDR</string>
+    <string name="gallery_viewer_title">Просмотр фото и видео</string>
+    <string name="toggle_manual_controls">Показать или скрыть ручные настройки</string>
+    <string name="switch_lens_desc">Сменить объектив</string>
+    <string name="shutter_desc">Кнопка спуска затвора</string>
+
+    <string name="camera_none_available">Нет доступных камер</string>
+    <string name="camera_preview_error">Не удалось запустить предпросмотр: %1$s</string>
+    <string name="camera_characteristics_error">Не удалось получить характеристики камеры: %1$s</string>
+    <string name="camera_release_error">Не удалось освободить камеру</string>
+    <string name="camera_preview_size">Предпросмотр: %1$d × %2$d</string>
+    <string name="video_recording_failed">Не удалось записать видео</string>
+    <string name="video_hdr_output_unsupported">Вывод HDR не поддерживается. Идёт запись в SDR.</string>
+    <string name="video_hdr_camera_unsupported">На этой камере HDR недоступен. Идёт запись в SDR.</string>
+    <string name="video_resolution_fallback">Выбранное разрешение недоступно. Используется %1$s.</string>
+    <string name="audio_source_fallback">Источник звука не поддерживается. Повторная попытка с микрофоном.</string>
+    <string name="video_save_failed">Не удалось сохранить видео</string>
+    <string name="video_recording_status">● ЗАП %1$02d:%2$02d  %3$.2f/%4$.1f ГБ</string>
+
+    <string name="processing_channel">Обработка снимков</string>
+    <string name="image_save_failed">Не удалось сохранить снимок</string>
+    <string name="hdrx_processing_failed">Ошибка обработки HDRX</string>
+    <string name="unlimited_processing_failed">Ошибка обработки в режиме «Бесконечный»: %1$s</string>
+    <string name="craw_initialization_failed">Не удалось начать запись CRAW: %1$s</string>
+    <string name="craw_geometry_failed">Ошибка определения размеров кадра CRAW: %1$s</string>
+    <string name="craw_recording_failed">Ошибка записи CRAW: %1$s</string>
+    <string name="craw_finalize_failed">Не удалось завершить запись CRAW: %1$s</string>
+
+    <string name="hud_tripod">[ШТАТИВ]</string>
+    <string name="hud_unlimited">БЕСКОН.</string>
+    <string name="hud_limit">ЛИМ.</string>
+    <string name="hud_over_limit">&gt;ЛИМ.</string>
+    <string name="hud_seconds">%1$s с</string>
+    <string name="hud_lens">%1$d мм · f/%2$.1f</string>
+    <string name="hud_manual_focus">MF · %1$.1f м</string>
+    <string name="hud_macro">AF-Макро</string>
+    <string name="hud_scan">ПОИСК</string>
+    <string name="hud_lock">ФИКС.</string>
+    <string name="hud_fail">СБОЙ</string>
+    <string name="hud_lost">ПОТЕРЯ</string>
+    <string name="hud_wb">ББ</string>
+</resources>

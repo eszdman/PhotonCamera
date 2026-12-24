@@ -58,7 +58,7 @@ public class BackupPreferences extends EditTextPreference {
             for (int i = end - 1; i >= start; i--) {
                 char currentChar = source.charAt(i);
                 if (!isAcceptedCharacter(currentChar)) {
-                    Toast.makeText(getContext(), "Invalid '" + currentChar + "'", Toast.LENGTH_SHORT).show();
+                    showInvalidCharacter(currentChar);
                     sourceAsSpannableBuilder.delete(i, i + 1);
                 }
             }
@@ -70,12 +70,17 @@ public class BackupPreferences extends EditTextPreference {
                 if (isAcceptedCharacter(currentChar)) {
                     filteredStringBuilder.append(currentChar);
                 } else {
-                    Toast.makeText(getContext(), "Invalid '" + currentChar + "'", Toast.LENGTH_SHORT).show();
+                    showInvalidCharacter(currentChar);
                 }
             }
             return filteredStringBuilder.toString();
         }
     };
+
+    private void showInvalidCharacter(char character) {
+        Toast.makeText(getContext(), getContext().getString(R.string.settings_backup_invalid_char, character),
+                Toast.LENGTH_SHORT).show();
+    }
 
     boolean isAcceptedCharacter(char character) {
         return Character.isLetterOrDigit(character) || character == '_';

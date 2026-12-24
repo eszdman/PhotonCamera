@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_all_media">Все</string>
+    <string name="gallery_shared_files">Файлы из галереи</string>
+    <string name="gallery_compare_photos_only">Сравнивать можно только фотографии</string>
+    <string name="gallery_no_photos_to_compare">Нет фотографий для сравнения</string>
+    <string name="gallery_compare_save_failed">Не удалось сохранить результат сравнения.</string>
+    <string name="gallery_video_edit_unsupported">Редактирование видео не поддерживается</string>
+    <string name="gallery_edit_saved">Сохранено: %1$s</string>
+    <string name="gallery_reprocess_frame_progress">%1$s · Кадры: %2$d/%3$d</string>
+    <string name="gallery_exif_megapixels">%1$.1f Мп</string>
+    <string name="gallery_exif_exposure">%1$s с</string>
+    <string name="gallery_exif_focal_length">%1$s мм</string>
+</resources>

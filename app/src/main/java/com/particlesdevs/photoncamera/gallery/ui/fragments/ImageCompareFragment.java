@@ -143,7 +143,7 @@ public class ImageCompareFragment extends Fragment {
             uri = FileProvider.getUriForFile(mContext, mContext.getPackageName() + ".provider", file);
         } catch (IOException | NullPointerException e) {
             e.printStackTrace();
-            Toast.makeText(mContext, "Failed!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(mContext, R.string.gallery_compare_save_failed, Toast.LENGTH_SHORT).show();
         }
         return uri;
     }

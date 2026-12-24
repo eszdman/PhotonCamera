@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Professional controls stay in English in every locale. -->
+    <string name="tunable_reset_desc" translatable="false">Reset to default</string>
+    <string name="tunable_group_expanded" translatable="false">Expanded</string>
+    <string name="tunable_group_collapsed" translatable="false">Collapsed</string>
+    <string name="settings_lut_import_failed" translatable="false">LUT import failed: %1$s</string>
+    <string name="settings_lut_imported" translatable="false">LUT imported successfully</string>
+    <string name="settings_reset_all" translatable="false">Reset All to Defaults</string>
+    <string name="settings_reset_sensors_summary" translatable="false">Reset all sensor configuration parameters to their default values</string>
+    <string name="settings_reset_sensors_done" translatable="false">Sensor config settings reset to defaults (%1$d)</string>
+    <string name="settings_reset_tuning_summary" translatable="false">Reset all tunable parameters to their default values</string>
+    <string name="settings_reset_tuning_done" translatable="false">Tunable settings reset to defaults</string>
+
+    <!-- Settings screens -->
+    <string name="settings_fetching">%1$s (fetching…)</string>
+    <string name="settings_config_updated">Device configurations updated. Restart to apply camera changes.</string>
+    <string name="settings_lens_label">%1$s (Lens: %2$s)</string>
+    <string name="settings_gallery_hidden">Gallery icon will be hidden from launcher</string>
+    <string name="settings_gallery_visible">Gallery icon will be visible in launcher</string>
+    <string name="settings_gallery_toggle_error">Error toggling gallery icon: %1$s</string>
+
+    <!-- Backup and restore -->
+    <string name="settings_backup_invalid_char">Invalid character: ‘%1$s’</string>
+    <string name="settings_backup_saved">Saved: %1$s</string>
+    <string name="settings_backup_error">Error: %1$s</string>
+    <string name="settings_backup_unknown_format">Error: Unknown file format. Use .json or .xml</string>
+    <string name="settings_backup_not_found">Error: File not found</string>
+    <string name="settings_backup_restored">Restored from %1$s: %2$s</string>
+    <string name="settings_noise_export_failed">Could not export the adaptive noise model</string>
+    <string name="settings_noise_restore_failed">Could not restore the adaptive noise model. Check that the backup is valid and compatible.</string>
+    <string name="settings_lut_invalid_name">Invalid LUT filename</string>
+    <string name="settings_lut_too_large">LUT is too large</string>
+    <string name="settings_lut_missing_name">Missing LUT filename</string>
+    <string name="settings_lut_invalid_chunk">Invalid LUT chunk</string>
+    <string name="settings_lut_invalid_png">Invalid LUT PNG</string>
+
+    <!-- Value editor -->
+    <string name="settings_value">Value</string>
+    <string name="settings_value_range">Enter precise value (%1$s – %2$s)\nDefault: %3$s</string>
+    <string name="settings_set">Set</string>
+    <string name="settings_reset">Reset</string>
+    <string name="settings_value_min">Value clamped to minimum: %1$s</string>
+    <string name="settings_value_max">Value clamped to maximum: %1$s</string>
+    <string name="settings_value_invalid">Invalid number format</string>
+    <string name="settings_value_reset">Reset to default: %1$s</string>
+</resources>

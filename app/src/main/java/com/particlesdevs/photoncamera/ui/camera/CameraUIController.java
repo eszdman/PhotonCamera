@@ -98,7 +98,7 @@ final class CameraUIController implements CameraUIEventsListener,
                     CaptureController.setTargetFormat(CaptureController.RAW_FORMAT);
                 else
                     CaptureController.setTargetFormat(CaptureController.YUV_FORMAT);
-                cameraFragment.showSnackBar(cameraFragment.getString(R.string.hdrx) + ':' + onOff(PreferenceKeys.isHdrXOn()));
+                cameraFragment.showSnackBar(cameraFragment.getString(R.string.hdrx) + ": " + onOff(PreferenceKeys.isHdrXOn()));
                 this.restartCamera();
                 break;
 
@@ -110,7 +110,7 @@ final class CameraUIController implements CameraUIEventsListener,
             case R.id.eis_toggle_button:
                 PreferenceKeys.setEisPhoto(!PreferenceKeys.isEisPhotoOn());
                 if (haptics != null) haptics.toggle(PreferenceKeys.isEisPhotoOn());
-                cameraFragment.showSnackBar(cameraFragment.getString(R.string.eis_toggle_text) + ':' + onOff(PreferenceKeys.isEisPhotoOn()));
+                cameraFragment.showSnackBar(cameraFragment.getString(R.string.eis_toggle_text) + ": " + onOff(PreferenceKeys.isEisPhotoOn()));
                 if (PhotonCamera.getSettings().selectedMode == CameraMode.VIDEO) {
                     cameraFragment.captureController.applyVideoStabilization();
                 }
@@ -132,7 +132,7 @@ final class CameraUIController implements CameraUIEventsListener,
             case R.id.quad_res_toggle_button:
                 PreferenceKeys.setQuadBayer(!PreferenceKeys.isQuadBayerOn());
                 if (haptics != null) haptics.toggle(PreferenceKeys.isQuadBayerOn());
-                cameraFragment.showSnackBar(cameraFragment.getString(R.string.quad_bayer_toggle_text) + ':' + onOff(PreferenceKeys.isQuadBayerOn()));
+                cameraFragment.showSnackBar(cameraFragment.getString(R.string.quad_bayer_toggle_text) + ": " + onOff(PreferenceKeys.isQuadBayerOn()));
                 this.restartCamera();
                 cameraFragment.updateSettingsBar();
                 break;
@@ -247,7 +247,7 @@ final class CameraUIController implements CameraUIEventsListener,
     }
 
     private String onOff(boolean value) {
-        return value ? "On" : "Off";
+        return cameraFragment.getString(value ? R.string.on : R.string.off);
     }
 
     private void setShutterRecording(boolean recording) {

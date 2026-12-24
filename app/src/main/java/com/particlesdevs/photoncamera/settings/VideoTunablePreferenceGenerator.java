@@ -86,7 +86,7 @@ public final class VideoTunablePreferenceGenerator {
         try {
             TunableKeyManager.seedVideoScope(context, config.hdr, selfie, resolution, fpsMode);
             String tunableId = VideoScope.tunableId(config.hdr, selfie, resolution, fpsMode);
-            String scope = VideoScope.label(context, resolution, fpsMode, selfie);
+            String scope = VideoScope.tunableLabel(resolution, fpsMode, selfie);
 
             PreferenceCategory category = new PreferenceCategory(context);
             category.setKey(config.categoryKey);

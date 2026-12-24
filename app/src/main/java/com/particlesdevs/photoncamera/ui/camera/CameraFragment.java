@@ -1334,24 +1334,24 @@ public class CameraFragment extends Fragment {
                     Integer isoVal = result.get(CaptureResult.SENSOR_SENSITIVITY);
                     long expTime = (expNs != null) ? expNs : (captureController != null ? captureController.mPreviewExposureTime : 10000000L);
                     int iso = (isoVal != null) ? isoVal : (captureController != null ? captureController.mPreviewIso : 100);
-                    exposureStr = ExposureIndex.sec2string(ExposureIndex.time2sec(expTime)) + "s";
+                    exposureStr = getString(R.string.hud_seconds, ExposureIndex.sec2string(ExposureIndex.time2sec(expTime)));
                     isoStr = String.valueOf(iso);
                 } else {
                     IsoExpoSelector.ExpoPair expoPair = IsoExpoSelector.GenerateExpoPair(-1, captureController);
-                    exposureStr = expoPair.ExposureString() + "s";
+                    exposureStr = getString(R.string.hud_seconds, expoPair.ExposureString());
                     if (expoPair.isShutterTripodBypassed) {
-                        exposureStr += " · UNLMT";
+                        exposureStr += " · " + getString(R.string.hud_unlimited);
                     } else if (expoPair.isShutterLimited) {
-                        exposureStr += " · LMT";
+                        exposureStr += " · " + getString(R.string.hud_limit);
                     } else if (expoPair.isShutterManualOverLimit) {
-                        exposureStr += " · >LMT";
+                        exposureStr += " · " + getString(R.string.hud_over_limit);
                     }
 
                     isoStr = String.valueOf(expoPair.iso);
                     if (expoPair.isIsoLimited) {
-                        isoStr += " · LMT";
+                        isoStr += " · " + getString(R.string.hud_limit);
                     } else if (expoPair.isIsoManualOverLimit) {
-                        isoStr += " · >LMT";
+                        isoStr += " · " + getString(R.string.hud_over_limit);
                     }
                 }
 
@@ -1471,24 +1471,24 @@ public class CameraFragment extends Fragment {
             long expTime = (expNs != null) ? expNs : (captureController != null ? captureController.mPreviewExposureTime : 10000000L);
             int iso = (isoVal != null) ? isoVal : (captureController != null ? captureController.mPreviewIso : 100);
 
-            exposureStr = ExposureIndex.sec2string(ExposureIndex.time2sec(expTime)) + "s";
+            exposureStr = getString(R.string.hud_seconds, ExposureIndex.sec2string(ExposureIndex.time2sec(expTime)));
             isoStr = "ISO " + iso;
         } else {
             IsoExpoSelector.ExpoPair expoPair = IsoExpoSelector.GenerateExpoPair(-1, captureController);
-            exposureStr = expoPair.ExposureString() + "s";
+            exposureStr = getString(R.string.hud_seconds, expoPair.ExposureString());
             if (expoPair.isShutterTripodBypassed) {
-                exposureStr += " · UNLMT";
+                exposureStr += " · " + getString(R.string.hud_unlimited);
             } else if (expoPair.isShutterLimited) {
-                exposureStr += " · LMT";
+                exposureStr += " · " + getString(R.string.hud_limit);
             } else if (expoPair.isShutterManualOverLimit) {
-                exposureStr += " · >LMT";
+                exposureStr += " · " + getString(R.string.hud_over_limit);
             }
 
             isoStr = "ISO " + expoPair.iso;
             if (expoPair.isIsoLimited) {
-                isoStr += " · LMT";
+                isoStr += " · " + getString(R.string.hud_limit);
             } else if (expoPair.isIsoManualOverLimit) {
-                isoStr += " · >LMT";
+                isoStr += " · " + getString(R.string.hud_over_limit);
             }
         }
 
@@ -1525,7 +1525,7 @@ public class CameraFragment extends Fragment {
                 }
             }
         }
-        String lensStr = eqFocalLength + "mm · f/" + String.format(Locale.ROOT, "%.1f", aperture);
+        String lensStr = getString(R.string.hud_lens, eqFocalLength, aperture);
 
         // Focus mode, dynamic AF state & manual distance
         String focusStr;
@@ -1540,14 +1540,14 @@ public class CameraFragment extends Fragment {
                 focusStr = "MF · ∞";
             } else {
                 float meters = 1.0f / focusDist;
-                focusStr = String.format(Locale.ROOT, "MF · %.1fm", meters);
+                focusStr = getString(R.string.hud_manual_focus, meters);
             }
         } else {
             String modePrefix;
             if (afMode != null && afMode == CaptureRequest.CONTROL_AF_MODE_AUTO) {
                 modePrefix = "AF-S";
             } else if (afMode != null && afMode == CaptureRequest.CONTROL_AF_MODE_MACRO) {
-                modePrefix = "AF-Macro";
+                modePrefix = getString(R.string.hud_macro);
             } else {
                 modePrefix = "AF-C";
             }
@@ -1556,17 +1556,17 @@ public class CameraFragment extends Fragment {
                 switch (afState) {
                     case CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN:
                     case CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN:
-                        focusStr = modePrefix + " · SCAN";
+                        focusStr = modePrefix + " · " + getString(R.string.hud_scan);
                         break;
                     case CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED:
                     case CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED:
-                        focusStr = modePrefix + " · LOCK";
+                        focusStr = modePrefix + " · " + getString(R.string.hud_lock);
                         break;
                     case CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED:
-                        focusStr = modePrefix + " · FAIL";
+                        focusStr = modePrefix + " · " + getString(R.string.hud_fail);
                         break;
                     case CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED:
-                        focusStr = modePrefix + " · LOST";
+                        focusStr = modePrefix + " · " + getString(R.string.hud_lost);
                         break;
                     default:
                         focusStr = modePrefix;
@@ -2027,7 +2027,7 @@ public class CameraFragment extends Fragment {
     private void showNotification(String processName) {
         NotificationCompat.Builder notificationBuilder = new NotificationCompat.Builder(activity, NOTIFICATION_CHANNEL_ID);
         NotificationChannel channel = new NotificationChannel
-                (NOTIFICATION_CHANNEL_ID, "NotificationChannel", NotificationManager.IMPORTANCE_LOW);
+                (NOTIFICATION_CHANNEL_ID, activity.getString(R.string.processing_channel), NotificationManager.IMPORTANCE_LOW);
         notificationManager.createNotificationChannel(channel);
         notificationBuilder
                 .setSmallIcon(R.drawable.ic_round_photo_camera_24)
@@ -2212,7 +2212,7 @@ public class CameraFragment extends Fragment {
                 cameraFragmentViewModel.updateGalleryThumb(imageUri);
             } else {
                 logE("ImageSavingError");
-                showSnackBar("ImageSavingError");
+                showSnackBar(PhotonCamera.getStringStatic(R.string.image_save_failed));
             }
         }
 

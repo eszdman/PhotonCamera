@@ -39,5 +39,4 @@
     <string name="flength">"Odak uzaklığı: "</string>
     <string name="info">Bilgi</string>
     <string name="filename">"Dosya adı: "</string>
-    <string name="turn_on_afdata">AF verisini göster</string>
 </resources>

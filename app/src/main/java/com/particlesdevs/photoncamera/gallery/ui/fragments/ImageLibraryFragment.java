@@ -325,6 +325,8 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         List<GalleryItem> folders = viewModel.getSelectedDisplayFolders().getValue();
         if (folders == null || folders.isEmpty()) return;
         String[] names = folders.stream().map(GalleryItem::getDisplayName).toArray(String[]::new);
+        // Localize only the synthetic first album, never the folder names used for selection.
+        names[0] = getString(R.string.gallery_all_media);
         BlurSupport.show(new MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.gallery_albums)
                 .setItems(names, (dialog, which) -> {
                     if (vibration != null) vibration.confirm();
@@ -442,7 +444,7 @@ public class ImageLibraryFragment extends Fragment implements ImageGridAdapter.G
         if (selectedItems.size() == 2
                 && (selectedItems.get(0).isVideo() || selectedItems.get(1).isVideo())) {
             if (vibration != null) vibration.reject();
-            Toast.makeText(getContext(), "Compare is available for photos only", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), R.string.gallery_compare_photos_only, Toast.LENGTH_SHORT).show();
             return;
         }
         if (selectedItems.size() == 2) {

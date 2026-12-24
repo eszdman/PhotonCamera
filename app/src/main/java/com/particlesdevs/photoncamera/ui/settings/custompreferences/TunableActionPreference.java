@@ -41,8 +41,8 @@ public class TunableActionPreference extends Preference {
                 new MaterialAlertDialogBuilder(context)
                         .setTitle(action.title())
                         .setMessage(action.confirmation())
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(android.R.string.ok, (dialog, which) -> execute())
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("OK", (dialog, which) -> execute())
                         .show();
             }
             return true;

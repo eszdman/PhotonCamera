@@ -12,6 +12,7 @@ import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.api.Camera2ApiAutoFix;
 import com.particlesdevs.photoncamera.api.CameraMode;
 import com.particlesdevs.photoncamera.api.ParseExif;
+import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.util.RawFormat;
 import com.particlesdevs.photoncamera.control.GyroBurst;
@@ -102,7 +103,7 @@ public class HdrxProcessor extends ProcessorBase {
             Log.e(TAG, ProcessingEventsListener.FAILED_MSG);
             Log.e(TAG, "Error in HdrX Processing:"+Log.getStackTraceString(e));
             callback.onFailed();
-            processingEventsListener.onProcessingError("HdrX Processing Failed");
+            processingEventsListener.onProcessingError(PhotonCamera.getStringStatic(R.string.hdrx_processing_failed));
         }
     }
 

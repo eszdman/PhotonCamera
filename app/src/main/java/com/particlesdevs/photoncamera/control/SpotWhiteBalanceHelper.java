@@ -53,7 +53,7 @@ public class SpotWhiteBalanceHelper {
 
     public interface SpotWbCallback {
         void onSpotWbMeasured(int kelvin, String tintStr);
-        default void onSpotWbFailed(String reason) {}
+        default void onSpotWbFailed() {}
     }
 
     /**
@@ -112,7 +112,7 @@ public class SpotWhiteBalanceHelper {
                     Log.e(TAG, "processRawBayerImage exception: " + e.getMessage());
                     sMainHandler.post(() -> {
                         if (sequenceId != sMeasurementSequence.get()) return;
-                        if (callback != null) callback.onSpotWbFailed("FAIL");
+                        if (callback != null) callback.onSpotWbFailed();
                     });
                 } finally {
                     image.close();
@@ -350,7 +350,7 @@ public class SpotWhiteBalanceHelper {
             Log.w(TAG, "RAW Spot WB rejected: Insufficient valid Bayer quads in ROI (valid=" + countQuads + ")");
             sMainHandler.post(() -> {
                 if (sequenceId != sMeasurementSequence.get()) return;
-                if (callback != null) callback.onSpotWbFailed("FAIL");
+                if (callback != null) callback.onSpotWbFailed();
             });
             return;
         }

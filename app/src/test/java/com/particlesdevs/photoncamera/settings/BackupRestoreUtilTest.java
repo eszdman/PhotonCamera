@@ -25,6 +25,8 @@ public class BackupRestoreUtilTest {
         SharedPreferences main = mock(SharedPreferences.class);
         SharedPreferences lenses = mock(SharedPreferences.class);
         when(context.getPackageName()).thenReturn("test");
+        when(context.getString(R.string.settings_backup_saved, "DCIM/PhotonCamera/backup.json"))
+                .thenReturn("Сохранено: DCIM/PhotonCamera/backup.json");
         when(context.getString(R.string._per_lens)).thenReturn("_lenses");
         when(context.getSharedPreferences("test_preferences", 0)).thenReturn(main);
         when(context.getSharedPreferences("test_lenses", 0)).thenReturn(lenses);
@@ -42,7 +44,7 @@ public class BackupRestoreUtilTest {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
                 storage.when(() -> SimpleStorageHelper.openOutputStream(context, "backup.json")).thenReturn(output);
                 String result = BackupRestoreUtil.backupSettings(context, "backup", selected);
-                assertTrue(result, result.startsWith("Saved:"));
+                assertEquals("Сохранено: DCIM/PhotonCamera/backup.json", result);
                 JsonObject json = JsonParser.parseString(output.toString()).getAsJsonObject();
                 assertEquals(selected.contains(Section.SETTINGS), json.has("main_preferences"));
                 assertEquals(selected.contains(Section.TUNABLE), json.has("tunable_settings"));
