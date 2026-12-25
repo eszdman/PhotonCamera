@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.WindowManager;
 
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.Fragment;
@@ -29,6 +30,8 @@ import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.anggrayudi.storage.contract.RequestStorageAccessContract;
 import com.anggrayudi.storage.contract.RequestStorageAccessResult;
 import com.anggrayudi.storage.file.StorageType;
+import com.particlesdevs.photoncamera.ui.guide.UserGuideActivity;
+import com.particlesdevs.photoncamera.ui.guide.UserGuidePreferences;
 import com.particlesdevs.photoncamera.util.FileManager;
 import com.particlesdevs.photoncamera.util.SecureCameraHelper;
 import com.particlesdevs.photoncamera.util.SimpleStorageHelper;
@@ -63,6 +66,8 @@ public class CameraActivity extends BaseActivity {
     private static final String[] PERMISSIONS_MEDIA_30 = {
             Manifest.permission.READ_EXTERNAL_STORAGE,
     };
+    private static final String STATE_AWAITING_GUIDE = "awaiting_guide";
+    private boolean awaitingGuide;
     private static int requestCount;
     private ActivityResultLauncher<RequestStorageAccessContract.Options> storageAccessLauncher;
 
@@ -134,6 +139,28 @@ public class CameraActivity extends BaseActivity {
             registerReceiver(unlockReceiver, new IntentFilter(Intent.ACTION_USER_PRESENT));
         }
 
+        // Register on every creation so a restored camera can receive the guide's result.
+        ActivityResultLauncher<Intent> guideLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(), result -> {
+                    awaitingGuide = false;
+                    startCameraOrRequestPermissions();
+                });
+        if (savedInstanceState != null) {
+            awaitingGuide = savedInstanceState.getBoolean(STATE_AWAITING_GUIDE);
+        } else if (UserGuidePreferences.shouldShowOnStartup(this, getIntent(), secureSession)) {
+            awaitingGuide = true;
+            guideLauncher.launch(new Intent(this, UserGuideActivity.class));
+        }
+        if (!awaitingGuide) startCameraOrRequestPermissions();
+    }
+
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        outState.putBoolean(STATE_AWAITING_GUIDE, awaitingGuide);
+        super.onSaveInstanceState(outState);
+    }
+
+    private void startCameraOrRequestPermissions() {
         if (hasAllPermissions()) {
             tryLoad();
         } else {
@@ -381,7 +408,7 @@ public class CameraActivity extends BaseActivity {
             case KeyEvent.KEYCODE_VOLUME_DOWN:
                 if (action == KeyEvent.ACTION_DOWN) {
                     View view = findViewById(R.id.shutter_button);
-                    if (view.isClickable())
+                    if (view != null && view.isClickable())
                         view.performClick();
                 }
                 return true;

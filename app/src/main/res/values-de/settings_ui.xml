@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings screens -->
+    <string name="settings_fetching">%1$s (wird abgerufen…)</string>
+    <string name="settings_config_updated">Gerätekonfigurationen aktualisiert. Starte die App neu, damit die Änderungen für die Kamera wirksam werden.</string>
+    <string name="settings_lens_label">%1$s (Objektiv: %2$s)</string>
+    <string name="settings_gallery_hidden">Galeriesymbol wird im Launcher ausgeblendet</string>
+    <string name="settings_gallery_visible">Galeriesymbol wird im Launcher angezeigt</string>
+    <string name="settings_gallery_toggle_error">Sichtbarkeit des Galeriesymbols konnte nicht geändert werden: %1$s</string>
+
+    <!-- Backup and restore -->
+    <string name="settings_backup_invalid_char">Ungültiges Zeichen: „%1$s“</string>
+    <string name="settings_backup_saved">Gespeichert: %1$s</string>
+    <string name="settings_backup_error">Fehler: %1$s</string>
+    <string name="settings_backup_unknown_format">Fehler: Unbekanntes Dateiformat. Verwende eine Datei mit der Endung .json oder .xml</string>
+    <string name="settings_backup_not_found">Fehler: Datei nicht gefunden</string>
+    <string name="settings_backup_restored">Aus %1$s wiederhergestellt: %2$s</string>
+    <string name="settings_noise_export_failed">Adaptives Rauschmodell konnte nicht exportiert werden</string>
+    <string name="settings_noise_restore_failed">Adaptives Rauschmodell konnte nicht wiederhergestellt werden. Prüfe, ob die Sicherung gültig und kompatibel ist.</string>
+    <string name="settings_lut_invalid_name">Ungültiger LUT-Dateiname</string>
+    <string name="settings_lut_too_large">LUT zu groß</string>
+    <string name="settings_lut_missing_name">LUT-Dateiname fehlt</string>
+    <string name="settings_lut_invalid_chunk">Ungültiger LUT-Datenblock</string>
+    <string name="settings_lut_invalid_png">Ungültige PNG-Datei für die LUT</string>
+
+    <!-- Value editor -->
+    <string name="settings_value">Wert</string>
+    <string name="settings_value_range">Genauen Wert eingeben (%1$s – %2$s)\nStandardwert: %3$s</string>
+    <string name="settings_set">Festlegen</string>
+    <string name="settings_reset">Zurücksetzen</string>
+    <string name="settings_value_min">Wert auf Mindestwert angehoben: %1$s</string>
+    <string name="settings_value_max">Wert auf Höchstwert gesenkt: %1$s</string>
+    <string name="settings_value_invalid">Ungültiges Zahlenformat</string>
+    <string name="settings_value_reset">Auf Standardwert zurückgesetzt: %1$s</string>
+</resources>

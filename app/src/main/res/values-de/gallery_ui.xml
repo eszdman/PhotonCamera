@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_all_media">Alle</string>
+    <string name="gallery_shared_files">Dateien aus der Galerie</string>
+    <string name="gallery_compare_photos_only">Nur Fotos lassen sich vergleichen</string>
+    <string name="gallery_no_photos_to_compare">Keine Fotos zum Vergleichen</string>
+    <string name="gallery_compare_save_failed">Der Screenshot des Vergleichs konnte nicht gespeichert werden.</string>
+    <string name="gallery_video_edit_unsupported">Videobearbeitung wird nicht unterstützt</string>
+    <string name="gallery_edit_saved">Gespeichert: %1$s</string>
+    <string name="gallery_reprocess_frame_progress">%1$s · Einzelbilder: %2$d/%3$d</string>
+    <string name="gallery_exif_megapixels">%1$.1f MP</string>
+    <string name="gallery_exif_exposure">%1$s s</string>
+    <string name="gallery_exif_focal_length">%1$s mm</string>
+</resources>

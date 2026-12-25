@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="user_guide_title">Anleitung</string>
+    <string name="user_guide_summary">Kamera und Galerie bedienen</string>
+    <string name="guide_camera">Kamera</string>
+    <string name="guide_gallery">Galerie</string>
+    <string name="guide_progress">%1$d / %2$d</string>
+    <string name="guide_previous">Vorherige Seite</string>
+    <string name="guide_next">Weiter</string>
+    <string name="guide_skip">Überspringen</string>
+    <string name="guide_countdown">Überspringen (%1$d s)</string>
+    <string name="guide_replay_hint">Erneut öffnen unter:\n<b>Einstellungen → Über die App → Anleitung</b></string>
+
+    <string-array name="guide_capture">
+        <item>Dein erstes Foto</item>
+        <item>Kamera wechseln</item>
+        <item>Tippe auf die Pfeile, um zwischen Front- und Rückkamera zu wechseln.</item>
+        <item>Mit „Bewegung“ starten</item>
+        <item>Wähle „Bewegung“ und löse aus. Bei „Video“ startet und stoppt der Auslöser die Aufnahme.</item>
+        <item>Letzte Aufnahme öffnen</item>
+        <item>Tippe auf das runde Vorschaubild, um dein letztes Foto oder Video zu sehen.</item>
+    </string-array>
+    <string-array name="guide_frame">
+        <item>Bildausschnitt</item>
+        <item>Kamera einrichten</item>
+        <item>Oben: Timer, Raster, Licht und Einstellungen. Wische für RAW nach unten.</item>
+        <item>Scharfstellen</item>
+        <item>Tippe zum Fokussieren. Halte für den Weißabgleich eine graue Stelle gedrückt.</item>
+        <item>Zoom und Objektivwahl</item>
+        <item>Zoome mit zwei Fingern. Ob du mit 1× oder 2× das Objektiv wechseln kannst, hängt von der Gerätesoftware ab.</item>
+    </string-array>
+    <string-array name="guide_manual">
+        <item>Manuelle Steuerung</item>
+        <item>Bedienfeld öffnen</item>
+        <item>Wische im Sucher nach oben oder tippe auf den Pfeil über dem Auslöser.</item>
+        <item>Einstellung wählen</item>
+        <item>Von links: Fokus, Belichtungszeit, ISO, Belichtungskorrektur und Weißabgleich.</item>
+        <item>Rad drehen</item>
+        <item>Ziehe am Bogen. Halte die gewählte Taste gedrückt, um zur Automatik zurückzukehren.</item>
+    </string-array>
+    <string-array name="guide_double_wheel">
+        <item>Das Doppelrad</item>
+        <item>Zwei Werte kombinieren</item>
+        <item>Tippe auf die Belichtungszeit und dann auf ISO. Die Belichtungszeit wechselt nach innen.</item>
+        <item>Werte einstellen</item>
+        <item>Ziehe am äußeren Bogen für ISO und am inneren für die Belichtungszeit.</item>
+        <item>Tauschen oder schließen</item>
+        <item>Die Taste am inneren Rad vertauscht die Räder. Die am äußeren schließt beide.</item>
+    </string-array>
+    <string-array name="guide_craw">
+        <item>Serien als CRAW</item>
+        <item>Serienformat wählen</item>
+        <item>Öffne in den Einstellungen „Erweitert“ und tippe auf „Serie speichern als“.</item>
+        <item>CRAW: Foto und Archiv</item>
+        <item>Die .craw-Datei enthält alle RAW-Bilder der Serie für die professionelle Bearbeitung.</item>
+        <item>Nur CRAW</item>
+        <item>Wähle das Archiv in PGallery und tippe für ein Foto auf „Neu entwickeln“.</item>
+    </string-array>
+    <string-array name="guide_speed">
+        <item>Schneller verarbeiten</item>
+        <item>Einstellungen öffnen</item>
+        <item>Tippe in der Kamera auf das Zahnrad und öffne „Allgemein“.</item>
+        <item>Auflösung vierteln</item>
+        <item>So geht die Verarbeitung schneller, vor allem auf weniger leistungsstarken Geräten.</item>
+        <item>Tempo oder Details</item>
+        <item>Aus 12 MP werden 3 MP. Lass die Option für volle Auflösung ausgeschaltet.</item>
+    </string-array>
+    <string-array name="guide_viewer">
+        <item>Fotos ansehen</item>
+        <item>Blättern und zoomen</item>
+        <item>Wische zum Blättern, zoome mit zwei Fingern und tippe für die Tasten in die Mitte.</item>
+        <item>Vergleich oder Übersicht</item>
+        <item>Das geteilte Bild öffnet den Vergleich, der Fotostapel die Übersicht.</item>
+        <item>Untere Leiste</item>
+        <item>Von links: teilen, im Editor öffnen, Bilddetails ansehen oder löschen.</item>
+    </string-array>
+    <string-array name="guide_library">
+        <item>Fotos und Alben</item>
+        <item>Suchen und sortieren</item>
+        <item>Suche nach Dateinamen. Über die Regler änderst du Sortierung und Rastergröße.</item>
+        <item>Fotos auswählen</item>
+        <item>Halte ein Foto gedrückt. Tippe oder streiche über weitere. Wähle zwei zum Vergleichen.</item>
+        <item>Ansicht wechseln</item>
+        <item>„Fotos“ zeigt alle Aufnahmen im Raster, „Alben“ gruppiert sie nach Ordnern.</item>
+    </string-array>
+    <string-array name="guide_batch">
+        <item>RAW-Entwicklung</item>
+        <item>Vorschaubild gedrückt halten</item>
+        <item>Halte unter „Fotos“ ein DNG-Bild oder eine Serie im ZIP- oder CRAW-Format gedrückt.</item>
+        <item>Dateien hinzufügen</item>
+        <item>Tippe auf weitere Dateien oder „Alle auswählen“. Nur RAW-Dateien werden verarbeitet.</item>
+        <item>Auf „Neu entwickeln“ tippen</item>
+        <item>Das Sternsymbol unten startet die Stapelverarbeitung und zeigt den Fortschritt an.</item>
+    </string-array>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="preview_format_entries">
+        <item>YUV_420_888</item>
+        <item>JPEG</item>
+        <item>HEIC</item>
+        <item>Ninguno</item>
+    </string-array>
+    <string-array name="video_ois_entries">
+        <item>@string/on</item>
+        <item>@string/auto</item>
+        <item>@string/off</item>
+    </string-array>
+    <string-array name="video_color_range_entries">
+        <item>Limitado</item>
+        <item>Completo</item>
+    </string-array>
+    <string-array name="audio_source_entries">
+        <item>Videocámara</item>
+        <item>Micrófono</item>
+        <item>Sin procesar</item>
+    </string-array>
+</resources>

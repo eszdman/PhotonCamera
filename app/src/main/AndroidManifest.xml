@@ -54,6 +54,11 @@
             android:name="com.particlesdevs.photoncamera.ui.settings.SettingsActivity"
             android:theme="@style/Theme.Photon.SettingsActivity" />
         <activity
+            android:name=".ui.guide.UserGuideActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.Photon.SettingsActivity" />
+        <activity
             android:name="com.particlesdevs.photoncamera.ui.SplashActivity"
             android:process=":recovery"
             android:screenOrientation="portrait"

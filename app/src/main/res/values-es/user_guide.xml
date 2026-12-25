@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="user_guide_title">Guía de uso</string>
+    <string name="user_guide_summary">Controles de la cámara y la galería</string>
+    <string name="guide_camera">Cámara</string>
+    <string name="guide_gallery">Galería</string>
+    <string name="guide_progress">%1$d / %2$d</string>
+    <string name="guide_previous">Página anterior</string>
+    <string name="guide_next">Siguiente</string>
+    <string name="guide_skip">Omitir guía</string>
+    <string name="guide_countdown">Omitir guía (%1$d s)</string>
+    <string name="guide_replay_hint">Vuelve a abrirla en:\n<b>Ajustes → Acerca de → Guía de uso</b></string>
+
+    <string-array name="guide_capture">
+        <item>Tu primera foto</item>
+        <item>Cambia de cámara</item>
+        <item>Toca las flechas para alternar entre la cámara frontal y la trasera.</item>
+        <item>Empieza con «Movimiento»</item>
+        <item>Elige «Movimiento» y pulsa el disparador. En «Vídeo», el mismo botón inicia y detiene la grabación.</item>
+        <item>Abre la última captura</item>
+        <item>Toca la miniatura redonda para ver tu última foto o vídeo en la galería.</item>
+    </string-array>
+    <string-array name="guide_frame">
+        <item>Encuadra la foto</item>
+        <item>Configura la cámara</item>
+        <item>Arriba: temporizador, cuadrícula, linterna y ajustes. Desliza hacia abajo para ver RAW.</item>
+        <item>Enfoca el sujeto</item>
+        <item>Toca para enfocar. Para ajustar el balance de blancos, mantén pulsada una zona gris.</item>
+        <item>Zoom y cambio de objetivo</item>
+        <item>Pellizca para usar el zoom. Toca 1× o 2× para cambiar de objetivo si el software del móvil lo permite.</item>
+    </string-array>
+    <string-array name="guide_manual">
+        <item>Controles manuales</item>
+        <item>Abre el panel</item>
+        <item>Desliza hacia arriba en el visor o toca la flecha sobre el disparador.</item>
+        <item>Elige un control</item>
+        <item>Desde la izquierda: enfoque, velocidad de obturación, ISO, compensación de exposición y balance de blancos.</item>
+        <item>Gira la rueda</item>
+        <item>Arrastra el arco. Mantén pulsado el botón activo para volver al modo automático.</item>
+    </string-array>
+    <string-array name="guide_double_wheel">
+        <item>Rueda doble</item>
+        <item>Combina dos controles</item>
+        <item>Toca la velocidad de obturación y luego el ISO. La velocidad pasa a la rueda interior.</item>
+        <item>Ajusta cada valor</item>
+        <item>Arrastra el arco exterior para ajustar el ISO y el interior para cambiar la velocidad.</item>
+        <item>Intercambia o cierra las ruedas</item>
+        <item>El botón de la rueda interior intercambia las ruedas. El de la exterior cierra ambas.</item>
+    </string-array>
+    <string-array name="guide_craw">
+        <item>Ráfagas en CRAW</item>
+        <item>Elige el formato</item>
+        <item>En Ajustes, abre «Avanzado» y toca «Guardar ráfaga como».</item>
+        <item>CRAW: foto y archivo</item>
+        <item>El archivo .craw conserva todas las imágenes RAW de la ráfaga para edición profesional.</item>
+        <item>Solo CRAW</item>
+        <item>Para obtener una foto, selecciona el archivo en PGallery y toca «Reprocesar».</item>
+    </string-array>
+    <string-array name="guide_speed">
+        <item>Procesa más rápido</item>
+        <item>Abre los ajustes</item>
+        <item>Toca el engranaje de la cámara y busca la opción de resolución en «General».</item>
+        <item>Reduce la resolución a un cuarto</item>
+        <item>Activa esta opción para acelerar el procesado, sobre todo en móviles poco potentes.</item>
+        <item>Velocidad o detalle</item>
+        <item>Una foto de 12 MP pasa a 3 MP. Desactiva la opción para conservar todos los detalles.</item>
+    </string-array>
+    <string-array name="guide_viewer">
+        <item>Revisa una foto</item>
+        <item>Explora y amplía</item>
+        <item>Desliza para pasar de foto, pellizca para ampliar o toca el centro para ver los controles.</item>
+        <item>Compara o abre la cuadrícula</item>
+        <item>Toca la imagen dividida para comparar o la pila de fotos para ver la cuadrícula.</item>
+        <item>Barra inferior</item>
+        <item>Desde la izquierda: compartir, abrir en un editor, ver detalles y eliminar.</item>
+    </string-array>
+    <string-array name="guide_library">
+        <item>Fotos y álbumes</item>
+        <item>Busca y ordena</item>
+        <item>Busca por nombre de archivo. Toca los controles para cambiar el orden o el tamaño de la cuadrícula.</item>
+        <item>Selecciona fotos</item>
+        <item>Mantén pulsada una foto y toca o desliza sobre otras. Elige dos para compararlas.</item>
+        <item>Cambia de vista</item>
+        <item>«Fotos» muestra todas las imágenes y «Álbumes» las agrupa por carpetas.</item>
+    </string-array>
+    <string-array name="guide_batch">
+        <item>RAW por lotes</item>
+        <item>Mantén pulsada una miniatura</item>
+        <item>En «Fotos», mantén pulsada una imagen DNG o una ráfaga en ZIP o CRAW.</item>
+        <item>Añade archivos</item>
+        <item>Toca más archivos o «Seleccionar todo». Solo se añaden a la cola los archivos RAW.</item>
+        <item>Toca «Reprocesar»</item>
+        <item>El icono de destellos de la barra inferior inicia el procesado y muestra el progreso.</item>
+    </string-array>
+</resources>

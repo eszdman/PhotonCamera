@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_photos">Fotos</string>
+    <string name="gallery_albums">Álbumes</string>
+    <string name="gallery_search">Buscar fotos</string>
+    <string name="gallery_sort_density">Orden y densidad de la cuadrícula</string>
+    <string name="gallery_more">Más opciones</string>
+    <string name="gallery_no_photos">No hay fotos</string>
+    <string name="gallery_newest">Más recientes primero</string>
+    <string name="gallery_oldest">Más antiguas primero</string>
+    <string name="gallery_columns">%1$d columnas</string>
+    <string name="gallery_selected_count">Selección: %1$d</string>
+    <string name="gallery_close_selection">Salir del modo de selección</string>
+    <string name="gallery_select_all">Seleccionar todo</string>
+    <string name="gallery_selection_share">Compartir</string>
+    <string name="gallery_selection_compare">Comparar</string>
+    <string name="gallery_selection_reprocess">Reprocesar</string>
+    <string name="gallery_selection_delete">Eliminar</string>
+    <string name="gallery_delete_failed">No se pudieron eliminar los archivos seleccionados.</string>
+    <string name="gallery_reprocess_output">Formato de salida al reprocesar la ráfaga</string>
+    <string-array name="gallery_reprocess_outputs">
+        <item>Imagen + DNG</item>
+        <item>Solo imagen</item>
+        <item>Solo DNG</item>
+    </string-array>
+    <string name="gallery_reprocess_failed">No se pudo reprocesar esta imagen RAW.</string>
+    <string name="gallery_reprocess_queue_progress">Reprocesando RAW: %1$d de %2$d</string>
+    <string name="gallery_reprocess_queue_result">Reprocesamiento RAW finalizado. Imágenes guardadas: %1$d. Errores: %2$d.</string>
+    <plurals name="gallery_reprocess_selected_raw">
+        <item quantity="one">Reprocesar %1$d imagen RAW</item>
+        <item quantity="other">Reprocesar %1$d imágenes RAW</item>
+    </plurals>
+</resources>

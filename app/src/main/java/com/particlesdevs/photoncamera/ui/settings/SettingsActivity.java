@@ -55,6 +55,7 @@ import com.particlesdevs.photoncamera.settings.PreferenceKeys;
 import com.particlesdevs.photoncamera.settings.SettingsManager;
 import com.particlesdevs.photoncamera.settings.TunablePreferenceGenerator;
 import com.particlesdevs.photoncamera.settings.VideoScope;
+import com.particlesdevs.photoncamera.ui.guide.UserGuideActivity;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.BackupPreferences;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.CollapsiblePreferenceGroup;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.HideReorderModesPreference;
@@ -1308,6 +1309,11 @@ public class SettingsActivity extends BaseActivity implements PreferenceFragment
         public boolean onPreferenceTreeClick(@NonNull Preference preference) {
             // Log which preference was clicked
             Log.d("SettingsFragment", "onPreferenceTreeClick: " + preference.getKey());
+            if ("pref_user_guide".equals(preference.getKey())) {
+                startActivity(new Intent(requireContext(), UserGuideActivity.class)
+                        .putExtra(UserGuideActivity.EXTRA_REPLAY, true));
+                return true;
+            }
             if (getString(R.string.pref_export_log_buffer_key).equals(preference.getKey())) {
                 exportLogBuffer(preference);
                 return true;

@@ -1,42 +1,285 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="request_permission">"Esta aplicación necesita permisos de cámara "</string>
-    <string name="camera_error">Este dispositivo no soporta Camera2 API</string>
-    <string name="luma_nr_count">Contador de Luma NR</string>
-    <string name="frame_count">"Número de Frames "</string>
-    <string name="disable_aligning">"Deshabilitar alineación "</string>
-    <string name="turn_on_system_nr">Activar sistema NR</string>
-    <string name="chroma_nr_count">Número de Chroma NR</string>
-    <string name="enhanced_processing">Procesamiento Mejorado</string>
-    <string name="settings">"Configuraciones "</string>
+    <string name="icon_string">Icono</string>
+    <string name="gallery_open_craw">Abrir en PGallery</string>
+    <string name="gallery_import_craw">Importar a PGallery</string>
+    <string name="craw_preview_missing">El archivo no contiene una vista previa</string>
+    <string name="craw_open_failed">No se puede abrir el archivo. Elige un archivo CRAW que se pueda leer.</string>
+    <string name="craw_importing">Importando…</string>
+    <string name="craw_import_failed">No se pudo importar el archivo. Comprueba el archivo y el espacio disponible e inténtalo de nuevo.</string>
+    <string name="craw_import_saved">Se guardó una copia en DCIM/PhotonCamera/Raw</string>
+    <string name="craw_import_access">Permite el acceso a la carpeta DCIM para importar este archivo.</string>
+
+    <string name="request_permission">Esta aplicación necesita permiso para acceder a la cámara.</string>
+    <string name="camera_error">Este dispositivo no es compatible con la API Camera2.</string>
+    <string name="luma_nr_count">Intensidad de la reducción de ruido de luminancia</string>
+    <string name="frame_count">Número de fotogramas HDR</string>
+    <string name="disable_aligning">Desactivar la alineación</string>
+    <string name="chroma_nr_count">Pasadas de reducción de ruido de crominancia</string>
+    <string name="enhanced_processing">Procesamiento mejorado</string>
+    <string name="settings">Ajustes</string>
+
+    <string name="zoom_slider_desc">Control deslizante del zoom</string>
+    <string name="zoom_lock_desc">Fijar el zoom al objetivo actual</string>
+    <string name="zoom_unlock_desc">Desbloquear el zoom (cambio automático de objetivo)</string>
+
     <string name="comp">Compresor</string>
     <string name="gain">Ganancia</string>
+    <string name="shadows">Sombras</string>
     <string name="contrmul">Multiplicador de contraste</string>
+    <string name="contrast">Contraste</string>
     <string name="contrconst">Constante</string>
-    <string name="saturation">Saturacion</string>
+    <string name="saturation">Saturación</string>
+    <string name="expocompensation">Compensación de exposición</string>
+    <string name="save_burst">Guardar ráfaga como</string>
+    <string name="save_burst_craw_only">Solo CRAW</string>
+    <string name="save_burst_summary">%1$s · Guarda las imágenes de la ráfaga en un archivo ZIP o CRAW para reprocesarlas más tarde en PGallery.</string>
+    <string name="burst_archive_placeholder">Archivo de ráfaga\n%1$s\n%2$s</string>
     <string name="sharpness">Nitidez</string>
-    <string name="turn_on_grid">Mostrar cuadricula</string>
+    <string name="turn_on_grid">Mostrar cuadrícula</string>
+    <string name="always_show_zoom_bar">Mostrar siempre la barra de zoom</string>
+    <string name="always_show_zoom_bar_summary">Mantener visible el control del zoom incluso cuando no se usa</string>
+    <string name="lens_bar_position">Posición de la barra de objetivos</string>
+    <string name="lens_bar_position_right">Derecha</string>
+    <string name="lens_bar_position_center">Centro</string>
+    <string name="lens_bar_position_left">Izquierda</string>
+    <string name="noise_reduction_str">Intensidad de la reducción de ruido</string>
+    <string name="noise_merge_str">Intensidad de la reducción de ruido al combinar fotogramas</string>
     <string name="raw">Guardar</string>
-    <string name="turn_on_round_edges">Activar bordes redondos</string>
-    <string name="enable_remosaic">Activar remosaico</string>
+    <string name="turn_on_round_edges">Redondear las esquinas</string>
+    <string name="enable_remosaic">Activar el remosaico</string>
     <string name="general">General</string>
-    <string name="advanced">Avanzado</string>
-    <string name="telegram">"Grupo de Telegram "</string>
+    <string name="telegram">Grupo de Telegram ↗</string>
     <string name="hdrxNR">Reducción de ruido</string>
-    <string name="turn_on_watermark">"Activar marca de agua "</string>
-    <string name="sure_delete">¿Estás seguro de que quieres eliminar esta imagen?</string>
+    <string name="turn_on_watermark">Marca de agua</string>
+
+    <string name="sure_delete">¿Quieres eliminar esta imagen?</string>
+    <string name="sure_delete_multiple">¿Quieres eliminar las imágenes seleccionadas (%1$s)? Se liberarán %2$s.</string>
     <string name="cancel">Cancelar</string>
-    <string name="yes">Si</string>
-    <string name="image_deleted">Imagen borrada</string>
+    <string name="yes">Sí</string>
+    <string name="image_deleted">Imagen eliminada</string>
     <string name="close">Cerrar</string>
     <string name="unknown">Desconocido</string>
-    <string name="resolution">"Resolución:"</string>
-    <string name="size">"Tamaño de archivo:"</string>
-    <string name="device">"Dispositivo: "</string>
-    <string name="date">"Fecha:"</string>
-    <string name="exposure_time">"Tiempo de exposición:"</string>
-    <string name="aperture">"Apertura:"</string>
-    <string name="flength">"Tamaño focal:"</string>
-    <string name="info">Informacion</string>
-    <string name="filename">"Nombre de archivo:"</string>
+    <string name="resolution">"Resolución "</string>
+    <string name="size">"Tamaño del archivo "</string>
+    <string name="device">"Dispositivo "</string>
+    <string name="date">"Fecha "</string>
+    <string name="exposure_time">"Tiempo de exposición "</string>
+    <string name="aperture">"Apertura "</string>
+    <string name="flength">"Distancia focal "</string>
+    <string name="info">Información</string>
+    <string name="filename">"Nombre del archivo "</string>
+
+    <string name="afdata_summary">Superposición en el visor: HUD, histograma en tiempo real o datos RAW completos del sensor para depuración</string>
+    <string name="histogram">Histograma</string>
+    <string name="export_settings">Exportar ajustes</string>
+    <string name="import_settings">Importar ajustes</string>
+    <string name="pref_show_grid_title">Mostrar cuadrícula</string>
+    <string name="show_horizon_on_preview">Mostrar el horizonte en el visor</string>
+    <string name="seekbar_reset_desc">Restablecer el valor predeterminado</string>
+    <string name="preview_format">Formato de vista previa</string>
+    <string name="compressor">Compresor</string>
+    <string name="about">Acerca de</string>
+    <string name="camera_sounds">Sonidos de la cámara</string>
+    <string name="haptics">Respuesta háptica</string>
+    <string name="haptics_summary">Vibrar al usar los controles, hacer capturas y realizar gestos</string>
+    <string name="record_video_desc">Grabar vídeo</string>
+    <string name="stop_recording_desc">Detener grabación</string>
+    <string name="energy_saving">Ahorro de batería</string>
+    <string name="hide_gallery_icon">Ocultar el icono de la galería</string>
+    <string name="hide_modes">Ocultar o reordenar modos</string>
+    <string name="hide_modes_hint">Arrastra los modos para reordenarlos. Desmarca un modo para ocultarlo en el selector.</string>
+    <string name="save_location">Guardar ubicación</string>
+    <string name="save_location_summary">Incluir las coordenadas GPS en las fotos y los vídeos</string>
+    <string name="save_location_denied">Se denegó el acceso a la ubicación. Las fotos y los vídeos se guardarán sin etiquetas geográficas.</string>
+    <string name="hide_modes_summary_none">Todos los modos visibles</string>
+    <string name="hide_modes_summary">Modos ocultos: %1$d</string>
+    <string name="hide_modes_cannot_hide_all">Debe quedar al menos un modo visible</string>
+
+    <string name="theme">Tema</string>
+    <string name="theme_follow_system">Usar el tema del sistema</string>
+    <string name="theme_light">Claro</string>
+    <string name="theme_dark">Oscuro</string>
+    <string name="theme_accent">Color del tema</string>
+    <string name="Default">Predeterminado</string>
+    <string name="theme_accent_default">Material You</string>
+    <string name="theme_accent_blue">Azul</string>
+    <string name="theme_accent_red">Rojo</string>
+    <string name="theme_accent_orange">Naranja</string>
+    <string name="theme_accent_green">Verde</string>
+    <string name="theme_accent_pink">Rosa</string>
+    <string name="theme_accent_cyan">Cian</string>
+    <string name="theme_accent_teal">Verde azulado</string>
+    <string name="theme_accent_white">Blanco</string>
+    <string name="viewfinder_background">Fondo del visor</string>
+    <string name="viewfinder_background_none">Sin fondo</string>
+    <string name="viewfinder_background_gradient">Degradado</string>
+    <string name="viewfinder_background_blur">Bordes desenfocados</string>
+
+    <string name="unprocessed_raw">RAW sin procesar</string>
+    <string name="frame_count_summary">Número de fotogramas que se apilan en una sola foto</string>
+    <string name="photon_camera_summary">Cámara de código abierto para Android con procesamiento de imágenes mejorado</string>
+    <string name="version_title">Versión</string>
+    <string name="contributors_title">Colaboradores ↗</string>
+    <string name="eis_toggle_text">Estabilización de imagen</string>
+    <string name="fps_60_toggle_text">Frecuencia de fotogramas</string>
+    <string name="fps_auto">AUTO</string>
+    <string name="fps_24">24 fps</string>
+    <string name="fps_30">30 fps</string>
+    <string name="fps_60">60 fps</string>
+    <string name="quad_bayer_toggle_text">Resolución Quad Bayer (48/64 MP)</string>
+
+    <string name="backup_restore">Copia de seguridad y restauración de ajustes</string>
+    <string name="reset">Restablecer todo</string>
+    <string name="reset_preferences_warning">Se restablecerán los valores predeterminados de todos los ajustes. ¿Quieres continuar?</string>
+    <string name="backup">Crear copia de seguridad</string>
+    <string name="backup_summary_json">Elige qué exportar a JSON</string>
+    <string name="export_filename">Nombre del archivo</string>
+    <string name="export_general_settings">Ajustes generales</string>
+    <string name="export_per_lens">Ajustes por objetivo</string>
+    <string name="export_noise_model">Modelo de ruido adaptativo calibrado</string>
+    <string name="export_none">Selecciona al menos una categoría para exportar</string>
+    <string name="export_no_calibration">No hay ningún modelo de ruido calibrado disponible</string>
+    <string name="app_will_restart">La aplicación se reiniciará</string>
+    <string name="restore">Restaurar</string>
+    <string name="restore_summary_json">Importar ajustes de un archivo JSON o XML</string>
+    <string name="empty_file_name_error">El nombre del archivo no puede estar vacío</string>
+
+    <string name="device_unsupport">Aviso: dispositivo sin calibrar</string>
+    <string name="long_press_to_deselect">Mantén pulsado el botón para deseleccionar todo</string>
+    <string name="multiple_deleted_success">Archivos eliminados: %1$s. Espacio liberado: %2$s.</string>
+    <string name="supported_devices">Dispositivos compatibles</string>
+    <string name="list_not_loaded"><![CDATA[<lista sin cargar>]]></string>
+    <string name="fetch_configurations">Descargar configuraciones</string>
+    <string name="fetch_configurations_summary">Descargar los parámetros específicos de este dispositivo y actualizar los ajustes en caché</string>
+    <string name="advanced">Avanzado</string>
+    <string name="settings_group_expanded">Expandido</string>
+    <string name="settings_group_collapsed">Contraído</string>
+    <string name="pref_category_device_key_title">Dispositivo</string>
+    <string name="this_device">Tu dispositivo: %1$s</string>
+    <string name="sync_on">Sincr. activada</string>
+    <string name="sync_off">Sincr. desactivada</string>
+
+    <string name="mode_unlimited">Ilimitado</string>
+    <string name="mode_rawvideo">Vídeo RAW</string>
+    <string name="mode_motion">Movimiento</string>
+    <string name="mode_photo">Foto</string>
+    <string name="mode_night">Noche</string>
+    <string name="mode_video">Vídeo</string>
+    <string name="countdown_timer">Temporizador</string>
+    <string name="flash">Flash</string>
+    <string name="torch">Linterna</string>
+    <string name="on">Activado</string>
+    <string name="auto">Auto</string>
+    <string name="t_3s">3 s</string>
+    <string name="t_10s">10 s</string>
+    <string name="heic_failed_saved_jpeg">Falló la codificación HEIC. La foto se guardó en JPEG.</string>
+    <string name="jpg_only">JPEG</string>
+    <string name="off">Desactivado</string>
+    <string name="golden_ratio">Proporción áurea</string>
+    <string name="diag_triangle">Triángulos diagonales</string>
+    <string name="processing_processname">Procesando %1$s…</string>
+    <string name="turn_on_system_nr">Reducción de ruido del sistema</string>
+    <string name="binning">Procesar con resolución reducida (4x)</string>
+
+    <string name="gallery_folders">Carpetas de la galería</string>
+    <string name="gallery_edge_taps">Tocar los bordes para cambiar de foto</string>
+    <string name="gallery_edge_taps_summary">Toca el borde izquierdo o derecho para cambiar de foto. Toca el centro para mostrar u ocultar los controles.</string>
+    <string name="options">Opciones</string>
+    <string name="session_on_configure_failed">No se pudo configurar la sesión de la cámara. Prueba con otro formato de vista previa.</string>
+
+    <!-- Metering mode strings -->
+    <string name="ae_metering_off">Auto</string>
+    <string name="ae_metering_center">Ponderada al centro</string>
+    <string name="ae_metering_average">Promedio del fotograma</string>
+    <string name="ae_metering_spot">Puntual</string>
+    <string name="ae_metering_std">Medición de exposición (AE)</string>
+
+    <!-- Bracketing mode strings -->
+    <string name="exposure_bracketing">Horquillado de exposición</string>
+    <string name="bracketing_off">Desactivado (1x)</string>
+    <string name="bracketing_normal">Normal (1x, 4x)</string>
+    <string name="bracketing_high">Alto (1x, 8x)</string>
+
+    <!-- Video Settings -->
+    <string name="video_settings">Ajustes de vídeo</string>
+    <string name="video_settings_summary">Resolución, tasa de bits, códec, HDR y ajustes avanzados</string>
+    <string name="raw_video_settings">Ajustes de vídeo RAW</string>
+    <string name="rawvideo_downscale_4x">Reducir la resolución 4x</string>
+    <string name="rawvideo_write_zip">Guardar en ZIP</string>
+    <string name="rawvideo_container">Contenedor de vídeo RAW</string>
+    <string name="rawvideo_container_dng">DNG (carpeta)</string>
+    <string name="rawvideo_container_craw_live">.craw (en tiempo real)</string>
+    <string name="rawvideo_container_craw_dense">.craw (alta compresión)</string>
+    <string name="rawvideo_crop_169">Recortar a 16:9</string>
+    <string name="photo_settings">Ajustes de foto</string>
+    <string name="video_resolution">Resolución de vídeo</string>
+    <string name="selfie_video_resolution">Resolución de vídeo de la cámara frontal</string>
+    <string name="video_bitrate">Tasa de bits (Mbit/s)</string>
+    <string name="video_save_storage">Ahorrar espacio (HEVC/H.265)</string>
+    <string name="video_save_storage_summary">Usa HEVC/H.265 en lugar de AVC/H.264 para generar archivos más pequeños con la misma calidad. Es necesario para grabar vídeo HDR o de 10 bits.</string>
+    <string name="video_hdr">Vídeo HDR</string>
+    <string name="video_hdr_summary">Graba vídeo HDR de 10 bits en BT.2020/Rec.2020. Requiere activar «Ahorrar espacio (HEVC/H.265)».</string>
+    <string name="video_hdr_transfer">Función de transferencia HDR</string>
+    <string name="video_color_range">Rango de color</string>
+    <string name="video_ois">Estabilización óptica (OIS)</string>
+    <string name="video_ois_summary">«Activado» mantiene la OIS al grabar vídeo, incluso con la EIS activa. En «Auto» no se envía el parámetro OIS y la cámara decide.</string>
+    <string name="video_hdr_session_type">Tipo de sesión (HDR)</string>
+    <string name="video_sdr_session_type">Tipo de sesión (SDR)</string>
+    <string name="video_session_type_summary">Introduce el tipo de sesión como número entero (0 = normal). Deja el campo vacío para usar el valor de «Sensor Configurations».</string>
+    <string name="video_use_logical_id">Usar el ID de cámara lógica</string>
+    <string name="video_use_logical_id_summary">Abre una sola cámara lógica y permite cambiar de objetivo sin volver a abrirla. Solo en modo de vídeo.</string>
+    <string name="video_logical_id">ID de cámara lógica</string>
+    <string name="video_logical_id_summary">ID de la cámara lógica que se usa para vídeo si se activa la opción anterior</string>
+    <string name="video_logical_lenses">Objetivos de la cámara lógica (manual)</string>
+    <string name="video_logical_lenses_summary">Indica los factores de zoom separados por comas, por ejemplo, «0.6,1.0,3.1». Deja el campo vacío para detectarlos automáticamente.</string>
+    <string name="video_logical_id_unsupported">Ese ID no corresponde a ninguna cámara lógica de este dispositivo.</string>
+    <string name="video_hevc_unsupported">Este dispositivo no tiene codificador de vídeo HEVC/H.265. Se usará AVC/H.264.</string>
+    <string name="video_hdr_unsupported">Este dispositivo no tiene codificador HEVC de 10 bits (Main10). El vídeo HDR no está disponible.</string>
+    <string name="video_hdr_recording_locked">Detén la grabación para cambiar el ajuste de vídeo HDR</string>
+    <string name="video_scope_back">Trasera</string>
+    <string name="video_scope_selfie">Frontal</string>
+
+    <string name="audio_settings">Ajustes de audio</string>
+    <string name="audio_bitrate">Tasa de bits (kbit/s)</string>
+    <string name="audio_stereo">Sonido estéreo</string>
+    <string name="audio_stereo_summary">Graba en estéreo. Si se desactiva, el audio se graba en mono (un solo canal).</string>
+    <string name="audio_source">Fuente de audio</string>
+
+    <!-- Storage Access Framework folder picker -->
+    <string name="select_dcim_folder_hint">Selecciona la carpeta DCIM para guardar las fotos</string>
+    <string name="ok">Aceptar</string>
+
+    <!-- Permission rationale dialogs -->
+    <string name="perm_open_settings">Abrir ajustes</string>
+    <string name="perm_rationale_camera_title">Acceso a la cámara y al micrófono</string>
+    <string name="perm_rationale_camera_message">PhotonCamera necesita acceso a la cámara y al micrófono para hacer fotos y grabar vídeos.</string>
+    <string name="perm_rationale_storage_title">Acceso al almacenamiento</string>
+    <string name="perm_rationale_storage_message">Se necesita acceso al almacenamiento para guardar tus fotos y vídeos.</string>
+    <string name="perm_rationale_media_title">Acceso a fotos y vídeos</string>
+    <string name="perm_rationale_media_message">La galería necesita acceso a tus fotos y vídeos para mostrarlos.\n\nConcede acceso completo. La aplicación no admite el acceso solo a los archivos seleccionados.</string>
+    <string name="perm_rationale_media_settings">La galería necesita acceso completo a las fotos y los vídeos. Abre los ajustes de la aplicación y concede acceso completo.</string>
+    <string name="perm_rationale_audio_title">Acceso al micrófono</string>
+    <string name="perm_rationale_audio_message">Se necesita acceso al micrófono para grabar vídeos con sonido.</string>
+    <string name="perm_rationale_dcim_title">Acceso a la carpeta DCIM</string>
+    <string name="perm_rationale_dcim_message">Se necesita acceso a la carpeta DCIM para guardar vídeos RAW y leer las configuraciones personalizadas del dispositivo.</string>
+
+    <!-- Lockscreen secure-camera session -->
+    <string name="secure_camera_unlock_title">Desbloquear dispositivo</string>
+    <string name="secure_camera_unlock_gallery_message">Desbloquea el dispositivo para ver la galería</string>
+    <string name="secure_camera_gallery_locked">Desbloquea el dispositivo para ver la galería</string>
+    <string name="secure_camera_settings_locked">Desbloquea el dispositivo para acceder a los ajustes</string>
+
+    <!-- Gallery EXIF dialog description -->
+    <string name="exif_no_description">Esta foto no tiene descripción EXIF.</string>
+    <string name="exif_show_description">Mostrar descripción EXIF</string>
+    <string name="exif_hide_description">Ocultar descripción EXIF</string>
+
+    <string name="storage_no_access">Sin acceso a la carpeta DCIM/PhotonCamera</string>
+    <string name="storage_create_failed">No se pudo crear el archivo: %1$s</string>
+    <string name="storage_write_failed">No se pudo abrir el archivo para escritura: %1$s</string>
+    <string name="storage_read_failed">No se pudo abrir el archivo para lectura: %1$s</string>
+    <string name="storage_file_not_found">Archivo no encontrado: %1$s</string>
+    <string name="raw_processing_failed">No se pudo procesar la captura RAW</string>
+    <string name="zsl_processing_failed">No se pudo procesar la captura ZSL</string>
 </resources>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings screens -->
+    <string name="settings_fetching">%1$s (descargando…)</string>
+    <string name="settings_config_updated">Se actualizaron las configuraciones del dispositivo. Reinicia la aplicación para aplicar los cambios en la cámara.</string>
+    <string name="settings_lens_label">%1$s (objetivo: %2$s)</string>
+    <string name="settings_gallery_hidden">El icono de la galería se ocultará en la lista de aplicaciones</string>
+    <string name="settings_gallery_visible">El icono de la galería aparecerá en la lista de aplicaciones</string>
+    <string name="settings_gallery_toggle_error">No se pudo cambiar la visibilidad del icono de la galería: %1$s</string>
+
+    <!-- Backup and restore -->
+    <string name="settings_backup_invalid_char">Carácter no válido: «%1$s»</string>
+    <string name="settings_backup_saved">Guardado: %1$s</string>
+    <string name="settings_backup_error">Error: %1$s</string>
+    <string name="settings_backup_unknown_format">Error: formato de archivo desconocido. Usa un archivo .json o .xml</string>
+    <string name="settings_backup_not_found">Error: no se encontró el archivo</string>
+    <string name="settings_backup_restored">Restaurado desde %1$s: %2$s</string>
+    <string name="settings_noise_export_failed">No se pudo exportar el modelo de ruido adaptativo</string>
+    <string name="settings_noise_restore_failed">No se pudo restaurar el modelo de ruido adaptativo. Comprueba que la copia de seguridad sea válida y compatible.</string>
+    <string name="settings_lut_invalid_name">El nombre del archivo LUT no es válido</string>
+    <string name="settings_lut_too_large">El archivo LUT es demasiado grande</string>
+    <string name="settings_lut_missing_name">Falta el nombre del archivo LUT</string>
+    <string name="settings_lut_invalid_chunk">Bloque de datos LUT no válido</string>
+    <string name="settings_lut_invalid_png">El archivo PNG de la LUT no es válido</string>
+
+    <!-- Value editor -->
+    <string name="settings_value">Valor</string>
+    <string name="settings_value_range">Introduce el valor exacto (%1$s – %2$s)\nPredeterminado: %3$s</string>
+    <string name="settings_set">Establecer</string>
+    <string name="settings_reset">Restablecer</string>
+    <string name="settings_value_min">Valor ajustado al mínimo: %1$s</string>
+    <string name="settings_value_max">Valor ajustado al máximo: %1$s</string>
+    <string name="settings_value_invalid">Formato de número no válido</string>
+    <string name="settings_value_reset">Se restableció el valor predeterminado: %1$s</string>
+</resources>

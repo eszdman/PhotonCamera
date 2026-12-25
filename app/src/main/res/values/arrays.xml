@@ -157,10 +157,10 @@
         <item>1280x720</item>
     </string-array>
     <string-array name="burst_container_entries" translatable="false">
-        <item>Off</item>
+        <item>@string/off</item>
         <item>@string/rawvideo_container_zip</item>
         <item>CRAW</item>
-        <item>CRAW (only)</item>
+        <item>@string/save_burst_craw_only</item>
     </string-array>
     <string-array name="burst_container_values" translatable="false">
         <item>off</item>

@@ -747,6 +747,13 @@
                     android:icon="@drawable/ic_splash">
             </Preference>
             <Preference
+                    android:layout="@layout/preference_about"
+                    android:key="pref_user_guide"
+                    android:icon="@drawable/ic_info"
+                    android:title="@string/user_guide_title"
+                    android:summary="@string/user_guide_summary"
+                    android:persistent="false"/>
+            <Preference
                     android:key="@string/pref_version_key"
                     android:title="@string/version_title"
                     android:layout="@layout/preference_about"

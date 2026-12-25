@@ -153,6 +153,9 @@
     <string name="zoom_lock_desc">Не менять объектив при масштабировании</string>
     <string name="zoom_unlock_desc">Разрешить автоматическую смену объектива</string>
     <string name="burst_archive_placeholder">Архив серии\n%1$s\n%2$s</string>
+    <string name="save_burst">Сохранять серию как</string>
+    <string name="save_burst_craw_only">Только CRAW</string>
+    <string name="save_burst_summary">%1$s · Сохранять кадры серии в архиве ZIP или CRAW для повторной обработки в PGallery.</string>
     <string name="always_show_zoom_bar">Всегда показывать ползунок масштаба</string>
     <string name="always_show_zoom_bar_summary">Не скрывать ползунок, когда он не используется</string>
     <string name="lens_bar_position">Положение панели объективов</string>

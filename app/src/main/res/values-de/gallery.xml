@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_photos">Fotos</string>
+    <string name="gallery_albums">Alben</string>
+    <string name="gallery_search">Fotos suchen</string>
+    <string name="gallery_sort_density">Sortierung und Rasterdichte</string>
+    <string name="gallery_more">Weitere Optionen</string>
+    <string name="gallery_no_photos">Keine Fotos</string>
+    <string name="gallery_newest">Neueste zuerst</string>
+    <string name="gallery_oldest">Älteste zuerst</string>
+    <string name="gallery_columns">%1$d Spalten</string>
+    <string name="gallery_selected_count">%1$d ausgewählt</string>
+    <string name="gallery_close_selection">Auswahlmodus beenden</string>
+    <string name="gallery_select_all">Alle auswählen</string>
+    <string name="gallery_selection_share">Teilen</string>
+    <string name="gallery_selection_compare">Vergleichen</string>
+    <string name="gallery_selection_reprocess">Neu entwickeln</string>
+    <string name="gallery_selection_delete">Löschen</string>
+    <string name="gallery_delete_failed">Die ausgewählten Dateien konnten nicht gelöscht werden.</string>
+    <string name="gallery_reprocess_output">Ausgabeformat für RAW-Serien</string>
+    <string-array name="gallery_reprocess_outputs">
+        <item>Bild + DNG</item>
+        <item>Nur Bild</item>
+        <item>Nur DNG</item>
+    </string-array>
+    <string name="gallery_reprocess_failed">Dieses RAW-Bild konnte nicht neu entwickelt werden.</string>
+    <string name="gallery_reprocess_queue_progress">RAW-Entwicklung: %1$d von %2$d</string>
+    <string name="gallery_reprocess_queue_result">RAW-Entwicklung abgeschlossen. Gespeichert: %1$d, fehlgeschlagen: %2$d.</string>
+    <plurals name="gallery_reprocess_selected_raw">
+        <item quantity="one">%1$d RAW-Bild neu entwickeln</item>
+        <item quantity="other">%1$d RAW-Bilder neu entwickeln</item>
+    </plurals>
+</resources>

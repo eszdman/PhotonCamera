@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="user_guide_title">User guide</string>
+    <string name="user_guide_summary">Camera and gallery controls</string>
+    <string name="guide_camera">Camera guide</string>
+    <string name="guide_gallery">Gallery guide</string>
+    <string name="guide_progress">%1$d / %2$d</string>
+    <string name="guide_previous">Previous page</string>
+    <string name="guide_next">Next</string>
+    <string name="guide_skip">Skip instruction</string>
+    <string name="guide_countdown">Skip instruction (%1$ds)</string>
+    <string name="guide_replay_hint">View again in <b>Settings → About → User guide</b></string>
+
+    <!-- Page title, then one label and description for each numbered callout, in order. -->
+    <string-array name="guide_capture">
+        <item>Take a photo</item>
+        <item>Switch cameras</item>
+        <item>Tap the arrows to switch between the front and rear cameras.</item>
+        <item>Start with Motion</item>
+        <item>Slide to Motion and tap the shutter. In Video, tap to start or stop recording.</item>
+        <item>Open your last shot</item>
+        <item>Tap the round thumbnail to see your latest photo or video in the gallery.</item>
+    </string-array>
+    <string-array name="guide_frame">
+        <item>Frame your shot</item>
+        <item>Set up the camera</item>
+        <item>Use the timer, grid, torch or Settings gear. Swipe down for quick settings like RAW.</item>
+        <item>Focus on your subject</item>
+        <item>Tap the preview to focus. Hold a neutral area to set white balance instead.</item>
+        <item>Zoom or switch lenses</item>
+        <item>Pinch to zoom. Tap 1× or 2× to switch lenses if your device software supports it.</item>
+    </string-array>
+    <string-array name="guide_manual">
+        <item>Use manual controls</item>
+        <item>Open the panel</item>
+        <item>Swipe up on the preview or tap the arrow above the shutter.</item>
+        <item>Tap a control</item>
+        <item>From left: focus, shutter speed, ISO, exposure compensation and white balance.</item>
+        <item>Turn the wheel</item>
+        <item>Drag along the arc to set a value. Hold the selected button to return to auto.</item>
+    </string-array>
+    <string-array name="guide_double_wheel">
+        <item>Use the double wheel</item>
+        <item>Pair two controls</item>
+        <item>Tap shutter speed, then ISO. The first control moves to the inner wheel.</item>
+        <item>Drag either arc</item>
+        <item>Drag the outer arc to change ISO or the inner arc to adjust shutter speed.</item>
+        <item>Swap or close the wheels</item>
+        <item>Tap the inner wheel’s button to swap. Tap the outer wheel’s button to close both.</item>
+    </string-array>
+    <string-array name="guide_craw">
+        <item>Save bursts as CRAW</item>
+        <item>Find the burst setting</item>
+        <item>In camera Settings, expand Advanced and tap Save burst as.</item>
+        <item>CRAW: photo and archive</item>
+        <item>A .craw file preserves every RAW frame in the burst for professional editing.</item>
+        <item>CRAW (only)</item>
+        <item>Save just the .craw file. In PGallery, select it and tap Reprocess to make a photo.</item>
+    </string-array>
+    <string-array name="guide_speed">
+        <item>Speed up processing</item>
+        <item>Open Settings</item>
+        <item>Tap the gear in the camera. Look under General for the resolution switch.</item>
+        <item>Process 4x lower resolution</item>
+        <item>Turn this on for faster processing, especially on less powerful phones.</item>
+        <item>Choose speed or detail</item>
+        <item>A 12 MP photo becomes 3 MP. Leave the switch off for full detail.</item>
+    </string-array>
+    <string-array name="guide_viewer">
+        <item>Review a photo</item>
+        <item>Browse and zoom</item>
+        <item>Swipe to browse, pinch to zoom or tap the center to show the controls.</item>
+        <item>Compare or open the grid</item>
+        <item>Tap the split image for Quick Compare or the stacked photos to open the library.</item>
+        <item>Use the bottom toolbar</item>
+        <item>From left to right: share, open in an editor, view photo details or delete.</item>
+    </string-array>
+    <string-array name="guide_library">
+        <item>Explore your library</item>
+        <item>Search and sort</item>
+        <item>Search by filename. Tap the sliders to change the sort order or grid size.</item>
+        <item>Select photos</item>
+        <item>Hold a photo, then tap or drag to select more. Select two photos to compare them.</item>
+        <item>Switch views</item>
+        <item>Use Photos to see the full grid or Albums to browse by folder.</item>
+    </string-array>
+
+    <string-array name="guide_batch">
+        <item>Batch reprocess RAW</item>
+        <item>Hold a RAW thumbnail</item>
+        <item>In Photos, press and hold a DNG image or a burst saved as ZIP or CRAW.</item>
+        <item>Add more files</item>
+        <item>Tap more files or choose Select all. The queue skips non-RAW files.</item>
+        <item>Tap Reprocess</item>
+        <item>Tap the sparkle icon in the bottom bar to start the queue and see progress.</item>
+    </string-array>
+
+    <style name="GuideReplayHint" parent="@android:style/Widget.TextView">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:gravity">center</item>
+        <item name="android:text">@string/guide_replay_hint</item>
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+    <style name="GuideArtCorners">
+        <item name="cornerSize">24dp</item>
+    </style>
+</resources>

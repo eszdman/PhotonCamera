@@ -41,8 +41,9 @@
     <string name="ultrahdr" translatable="false">Ultra HDR</string>
     <string name="ultrahdr_summary" translatable="false">Encode JPEGs with an Ultra HDR gain map (requires a second, lightweight tone pass). HEIC gain maps need Android 14+; on older versions HEIC saves as SDR.</string>
     <string name="burst_archive_placeholder">Burst archive\n%1$s\n%2$s</string>
-    <string name="save_burst" translatable="false">Save burst as</string>
-    <string name="save_burst_summary" translatable="false">%1$s · Keep burst frames in a ZIP or CRAW archive to reprocess later in PGallery.</string>
+    <string name="save_burst">Save burst as</string>
+    <string name="save_burst_craw_only">CRAW (only)</string>
+    <string name="save_burst_summary">%1$s · Keep burst frames in a ZIP or CRAW archive to reprocess later in PGallery.</string>
     <string name="sharpness">Sharpness</string>
     <string name="turn_on_grid">Show Grid</string>
     <string name="always_show_zoom_bar">Always show zoom bar</string>
