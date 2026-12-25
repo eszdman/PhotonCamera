@@ -17,19 +17,19 @@ struct RepairHotPixelsSettings {
     int MAX_REASONABLE_HOTPIXELS = 16000;
 
     TUNABLE_OPTION("Merge", "Enable hot-pixel correction",
-            "Repair isolated bright sensor defects before alignment. Single frames and Unlimited use the saved map")
+            "Repair isolated bright sensor defects before alignment or after averaging in Unlimited")
     bool enableHotPixelCorrection = false;
 
     TUNABLE_OPTION("Merge", "Detect hot pixels",
-            "Search for new defects in bursts of at least three matching frames. Turn off for saved map only")
+            "Search matching bursts and the final Unlimited average. Turn off for saved map only")
     bool enableHotPixelDetection = true;
 
     TUNABLE_OPTION("Merge", "Update adaptive hot-pixel map",
-            "Learn sensor coordinates, exposure times and confidence from detection. Turn off to freeze the map")
+            "Learn from matching burst frames only. Unlimited never changes the map")
     bool updateHotPixelMap = true;
 
     TUNABLE("Merge", "HotPixels detect threshold",
-            "Higher values require stronger isolated peaks across matching frames",
+            "Higher values require stronger isolated peaks",
             0.5, 5.0, 0.1)
     double detectThr = 1.5;
 };
@@ -529,6 +529,37 @@ int repairRange(const std::vector<Repair>& repairs, int64_t exposureNs, NoiseMod
     return count;
 }
 
+// The merged plane supplies one observation. Use the strict spatial tests
+// (same-site contrast and cross-color spill), never temporal map learning.
+struct StackTrace {
+    const uint16_t* pixel;
+    const Rays& rays;
+    float center(int) const { return *pixel / 65535.f; }
+    float ray(int, int k, int radius) const { return pixel[radius * rays[k]] / 65535.f; }
+};
+
+HotPixelMap detectStack(const BurstOptions& opt, const uint16_t* pixels) {
+    HotPixelMap found;
+    const auto& settings = opt.tunables;
+    if (!settings.enableHotPixelDetection || settings.MAX_HOT_PIXELS <= 0) return found;
+    const int w = opt.sensor.width;
+    const Rays rays = {-w-1, -w, -w+1, -1, 1, w-1, w, w+1};
+    const float sigma = std::max(6.f, 4 * float(settings.detectThr));
+    for (int y = 3; y < opt.sensor.height - 3; ++y) {
+        const auto* row = pixels + size_t(y) * w;
+        for (int x = 3; x < w - 3; ++x) {
+            // Reject non-peaks before sorting the ring. The strict test requires
+            // at least .006 excess, with ring spread at most 65% of that excess.
+            constexpr int gap = int(.006f * .35f * 65535);
+            if (row[x] <= row[x-2] + gap || row[x] <= row[x+2] + gap) continue;
+            if (!strictPersistence(StackTrace{row + x, rays}, 1, opt.sensorNoise, sigma)) continue;
+            found.push_back({0, uint32_t(x), uint32_t(y), 1.f, 0});
+            if (found.size() >= size_t(settings.MAX_HOT_PIXELS)) return found;
+        }
+    }
+    return found;
+}
+
 int repairFrame(BurstFrame& f, const std::vector<Repair>& repairs, NoiseModel noise) {
     const int size = int(repairs.size());
     auto repair = [&](int begin, int end) {
@@ -549,17 +580,18 @@ int repairFrame(BurstFrame& f, const std::vector<Repair>& repairs, NoiseModel no
 
 void repairMappedStack(const BurstOptions& opt, int64_t exposureNs, uint16_t* pixels) {
     const auto& sensor = opt.sensor;
-    if (!opt.tunables.enableHotPixelCorrection || exposureNs <= 0 || opt.hotPixelDirectory.empty() ||
+    if (!opt.tunables.enableHotPixelCorrection ||
         sensor.cfa < 0 || sensor.cfa > 3 || sensor.width < 10 || sensor.height < 10) return;
     HotPixelMap history;
-    {
+    if (exposureNs > 0 && !opt.hotPixelDirectory.empty()) {
         std::lock_guard lock(hotPixelStorageMutex);
         history = loadHotPixels(opt, {});
     }
     // Unlimited never aligns or crops frames. Repair once in the final U16
     // plane without quantizing the rest of the stack to half precision.
     std::vector<size_t> sites;
-    auto repairs = makeRepairs(sensor, exposureNs, history, {}, sites);
+    const auto found = detectStack(opt, pixels);
+    auto repairs = makeRepairs(sensor, std::max<int64_t>(0, exposureNs), history, found, sites);
     repairRange(repairs, exposureNs, opt.sensorNoise, 0, int(repairs.size()),
                 [&](size_t i) { return pixels[i] / 65535.f; },
                 [&](size_t i, float value) { pixels[i] = std::lround(std::clamp(value, 0.f, 1.f) * 65535.f); });

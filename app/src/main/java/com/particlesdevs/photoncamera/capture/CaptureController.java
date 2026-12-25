@@ -125,16 +125,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import android.media.Image;
-import java.util.ArrayDeque;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import com.particlesdevs.photoncamera.processing.ImageFrame;
+import com.particlesdevs.photoncamera.processing.RawBurst;
 import com.particlesdevs.photoncamera.processing.ZslShot;
 import com.particlesdevs.photoncamera.processing.SaverImplementation;
 
@@ -165,13 +162,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     private static final String TAG = CaptureController.class.getSimpleName();
     public List<Future<?>> taskResults = new ArrayList<>();
     private final ExecutorService processExecutor;
-    // Bounded pool for the shutter-thread ZSL copy/pack loop: frames copy
-    // concurrently into indexed slots, preserving burst order.
-    private static final ExecutorService ZSL_COPY_POOL = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "ZslCopy");
-        t.setDaemon(true);
-        return t;
-    });
     /**
      * Camera state: Showing camera preview.
      */
@@ -455,23 +445,12 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     public ImageSaver mImageSaver;
     public HashMap<Long, Double> mExposures = new HashMap<>();
 
-    private final ArrayDeque<Image> mZslRingBuffer = new ArrayDeque<>();
-    private final Object mZslBufferLock = new Object();
     private final ZslShotQueue zslQueue = new ZslShotQueue(this::notifyZslQueueChanged, this::reportZslError);
+    private final ZslCapture zslCapture = new ZslCapture(this::processBufferedBurst, this::cancelZslCapture,
+            () -> {
+                if (zslQueue.hasWork() && !zslQueue.isBlocked()) notifyZslQueueChanged();
+            });
     private long zslCaptureTimeMs;
-    private volatile boolean zslAwaitingRefill;
-
-    /**
-     * On-demand ZSL burst state (used when the continuous ring buffer is
-     * disabled because the preview rate exceeds this sensor's capture cap):
-     * raw frames are captured on press at the capped rate instead.
-     */
-    private volatile boolean mZslOnDemandBurst = false;
-    private volatile int mZslOnDemandTarget = 0;
-    private volatile int mZslOnDemandResultCount = 0;
-    private volatile int mZslOnDemandBurstId = 0;
-    private CaptureResult mZslLastBurstResult;
-    private CaptureRequest mZslLastBurstRequest;
 
     public interface RawFrameCallback {
         void onRawFrameAvailable(@NonNull Image image, CaptureResult result);
@@ -505,73 +484,15 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 }
                 return;
             }
-            //dequeueAndSaveImage(mRawResultQueue, mRawImageReader);
-            //mImageSaver.mImage = reader.acquireNextImage();
-//            Message msg = new Message();
-//            msg.obj = reader;
-//            mImageSaver.processingHandler.sendMessage(msg);
             if (isZslMode()) {
-                Image img;
-                try {
-                    img = reader.acquireNextImage();
-                } catch (IllegalStateException unavailable) {
-                    // A large burst can still be copying when the preview refills.
-                    // The next reader callback will retry after those planes close.
-                    return;
-                }
-                if (img == null) return;
-                if (isZslOnDemand()) {
-                    // Continuous buffering is off (the preview runs above this
-                    // sensor's cap): collect the frames of the on-press burst.
-                    if (!mZslOnDemandBurst) {
-                        img.close();
-                        return;
-                    }
-                    synchronized (mZslBufferLock) {
-                        mZslRingBuffer.addLast(img);
-                    }
-                    maybeFinishZslOnDemandBurst();
-                    return;
-                }
-                // Keep filling the ring while a shot processes: frames are
-                // bounded by maxFrames eviction below, and discarding them
-                // here only starved the next tap (refill took ~25 frames at
-                // preview rate after every shot).
-                synchronized (mZslBufferLock) {
-                    mZslRingBuffer.addLast(img);
-                    if (zslAwaitingRefill) {
-                        zslAwaitingRefill = false;
-                        if (zslQueue.hasWork() && !zslQueue.isBlocked()) notifyZslQueueChanged();
-                    }
-                    int maxFrames = Math.min(PhotonCamera.getSettings().getActiveFrameCount(), 37);
-                    while (mZslRingBuffer.size() > maxFrames) {
-                        Image old = mZslRingBuffer.pollFirst();
-                        if (old != null) old.close();
-                    }
-                }
+                zslCapture.onImageAvailable(reader, isZslOnDemand());
                 return;
             }
-            if (onUnlimited && !unlimitedStarted) {
-                return;
-            }
-
-            //This code creates single frame bugs
-            //taskResults.removeIf(Future::isDone); //remove already completed results
-            //Future<?> result = processExecutor.submit(() -> mImageSaver.initProcess(reader));
-            //taskResults.add(result);
-            if(PhotonCamera.getSettings().getActiveFrameCount() != 1) {
-                //taskResults.removeIf(Future::isDone); //remove already completed results
-                //Future<?> result = processExecutor.submit(() -> mImageSaver.initProcess(reader));
-                //taskResults.add(result);
-                //processExecutor.execute(() -> mImageSaver.initProcess(reader));
-                mImageSaver.initProcess(reader);
-                //mBackgroundHandler.post(() -> mImageSaver.initProcess(reader));
-                //AsyncTask.execute(() -> mImageSaver.initProcess(reader));
-            }
-            else {
+            if (onUnlimited && !unlimitedStarted) return;
+            if (PhotonCamera.getSettings().getActiveFrameCount() == 1) {
                 mBackgroundHandler.post(() -> mImageSaver.initProcess(reader));
-                //mImageSaver.initProcess(reader);
-                //processExecutor.execute(() -> mImageSaver.initProcess(reader));
+            } else {
+                mImageSaver.initProcess(reader);
             }
         }
 
@@ -1229,11 +1150,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     public void closeCamera(boolean openingGallery) {
         mCameraOpening.set(false);
         isCameraResumed = false;
-        Handler cameraHandler = mBackgroundHandler;
-        if (cameraHandler != null && mZslOnDemandBurst) {
-            int burstId = mZslOnDemandBurstId;
-            cameraHandler.post(() -> forceFinishZslOnDemandBurst(burstId));
-        }
+        zslCapture.finishOnClose(mBackgroundHandler);
         cancelLogicalZoom();
         mLogicalRenderRatio = 0f;
         // Cancel any queued/delayed lens switch and invalidate in-flight
@@ -3708,12 +3625,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         if (isZslMode()) com.particlesdevs.photoncamera.control.Gyro.enableOisReporting(
                 mPreviewRequestBuilder, mCameraCharacteristics);
         mPreviewRequestBuilder.addTarget(surface);
-        synchronized (mZslBufferLock) {
-            while (!mZslRingBuffer.isEmpty()) {
-                Image img = mZslRingBuffer.pollFirst();
-                if (img != null) img.close();
-            }
-        }
+        zslCapture.clear();
         // Drain any frames still queued in the RAW ImageReader to prevent them leaking
         // into the next non-ZSL capture's IMAGE_BUFFER
         if (mImageReaderRaw != null) {
@@ -3977,7 +3889,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
 
     public boolean isZslShutterBlocked() {
         if (!zslQueue.hasWork()) return false;
-        return zslQueue.isBlocked() || !isZslMode() || (zslAwaitingRefill && isZslStreamingEnabled());
+        return zslQueue.isBlocked() || !isZslMode() || (zslCapture.awaitingRefill() && isZslStreamingEnabled());
     }
 
     private void notifyZslQueueChanged() {
@@ -4006,17 +3918,14 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
 
         if (isZslOnDemand()) {
             startZslOnDemandBurst();
-            return;
+        } else {
+            zslCapture.capturePreview(mPreviewCaptureResult, mPreviewCaptureRequest);
         }
+    }
 
-        // Drain raw Image objects from the ring buffer (no copy yet)
-        List<Image> rawImages;
-        synchronized (mZslBufferLock) {
-            rawImages = new ArrayList<>(mZslRingBuffer);
-            mZslRingBuffer.clear();
-            zslAwaitingRefill = true;
-        }
-        processZslFrames(rawImages, mPreviewCaptureResult, mPreviewCaptureRequest, true);
+    private void cancelZslCapture() {
+        burst = false;
+        zslQueue.cancelCapture();
     }
 
     /**
@@ -4029,25 +3938,11 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     private void startZslOnDemandBurst() {
         if (mCameraDevice == null || mCaptureSession == null || mImageReaderRaw == null) {
             Log.w(TAG, "on-demand ZSL: camera not ready");
-            burst = false;
-            zslQueue.cancelCapture();
+            cancelZslCapture();
             return;
         }
-        int frameCount = FrameNumberSelector.getZslFrames();
-        if (frameCount <= 0) {
-            frameCount = 1;
-        }
-        mZslOnDemandTarget = frameCount;
-        mZslOnDemandResultCount = 0;
-        mZslLastBurstResult = null;
-        mZslLastBurstRequest = null;
-        final int burstId = ++mZslOnDemandBurstId;
-        synchronized (mZslBufferLock) {
-            for (Image img : mZslRingBuffer) {
-                if (img != null) img.close();
-            }
-            mZslRingBuffer.clear();
-        }
+        int frameCount = Math.max(1, FrameNumberSelector.getZslFrames());
+        zslCapture.clear();
         final Range<Integer> fpsRange = getCappedFpsRange();
         final List<CaptureRequest> requests = new ArrayList<>(frameCount);
         try {
@@ -4056,28 +3951,12 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
         } catch (Exception e) {
             Log.e(TAG, "on-demand ZSL: request build failed", e);
-            burst = false;
-            zslQueue.cancelCapture();
+            cancelZslCapture();
             return;
         }
-        mZslOnDemandBurst = true;
         burst = true;
         Log.d(TAG, "on-demand ZSL burst: " + frameCount + " frames at " + fpsRange);
-        try {
-            mCaptureSession.captureBurst(requests, zslOnDemandCallback(burstId), mBackgroundHandler);
-        } catch (Exception e) {
-            Log.e(TAG, "on-demand ZSL burst failed", e);
-            mZslOnDemandBurst = false;
-            burst = false;
-            zslQueue.cancelCapture();
-            return;
-        }
-        // Watchdog: if no callbacks arrive at all, release the capture lock.
-        Handler handler = mBackgroundHandler;
-        if (handler != null) {
-            handler.postDelayed(() -> forceFinishZslOnDemandBurst(burstId),
-                    2000L + frameCount * 200L);
-        }
+        zslCapture.captureOnDemand(mCaptureSession, requests, mBackgroundHandler);
     }
 
     /**
@@ -4110,250 +3989,27 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         return builder.build();
     }
 
-    private CameraCaptureSession.CaptureCallback zslOnDemandCallback(int burstId) {
-        return new CameraCaptureSession.CaptureCallback() {
-            @Override
-            public void onCaptureCompleted(@NonNull CameraCaptureSession session,
-                                           @NonNull CaptureRequest request,
-                                           @NonNull TotalCaptureResult result) {
-                if (burstId == mZslOnDemandBurstId) onZslOnDemandResult(request, result);
-            }
-
-            @Override
-            public void onCaptureSequenceCompleted(@NonNull CameraCaptureSession session,
-                                                   int sequenceId, long frameNumber) {
-                // A late callback from the previous burst must not finish the next one.
-                Handler handler = mBackgroundHandler;
-                if (handler != null) handler.postDelayed(() -> forceFinishZslOnDemandBurst(burstId), 200);
-            }
-        };
-    }
-
-    private void onZslOnDemandResult(CaptureRequest request, CaptureResult result) {
-        if (!mZslOnDemandBurst) {
-            return;
-        }
-        PhotonCamera.getGyro().recordCaptureResult(result, mCameraCharacteristics);
-        mZslLastBurstResult = result;
-        mZslLastBurstRequest = request;
-        mZslOnDemandResultCount++;
-        maybeFinishZslOnDemandBurst();
-    }
-
-    /**
-     * Runs on the background handler: finishes the on-demand burst once all
-     * requested results and images have been collected.
-     */
-    private void maybeFinishZslOnDemandBurst() {
-        if (!mZslOnDemandBurst) {
-            return;
-        }
-        if (mZslOnDemandResultCount < mZslOnDemandTarget) {
-            return;
-        }
-        int buffered;
-        synchronized (mZslBufferLock) {
-            buffered = mZslRingBuffer.size();
-        }
-        if (buffered < mZslOnDemandTarget) {
-            return;
-        }
-        finishZslOnDemandBurst();
-    }
-
-    /** Safety net after the burst sequence completes: process what arrived. */
-    private void forceFinishZslOnDemandBurst(int burstId) {
-        if (!mZslOnDemandBurst || burstId != mZslOnDemandBurstId) {
-            return;
-        }
-        if (mZslOnDemandResultCount <= 0) {
-            Log.w(TAG, "on-demand ZSL: no capture results, aborting");
-            mZslOnDemandBurst = false;
-            burst = false;
-            zslQueue.cancelCapture();
-            return;
-        }
-        finishZslOnDemandBurst();
-    }
-
-    private void finishZslOnDemandBurst() {
-        if (!mZslOnDemandBurst) {
-            return;
-        }
-        mZslOnDemandBurst = false;
+    private void processBufferedBurst(List<Image> images, CaptureResult result, CaptureRequest request,
+                                      boolean fromPreview) {
         burst = false;
-        List<Image> frames;
-        synchronized (mZslBufferLock) {
-            frames = new ArrayList<>(mZslRingBuffer);
-            mZslRingBuffer.clear();
-        }
-        Log.d(TAG, "on-demand ZSL burst finished: " + frames.size() + "/"
-                + mZslOnDemandTarget + " frames, " + mZslOnDemandResultCount + " results");
-        final CaptureResult burstResult = mZslLastBurstResult != null
-                ? mZslLastBurstResult : mPreviewCaptureResult;
-        final CaptureRequest burstRequest = mZslLastBurstRequest != null
-                ? mZslLastBurstRequest : mPreviewCaptureRequest;
-        processZslFrames(frames, burstResult, burstRequest, false);
-    }
-
-    /**
-     * Copies raw ZSL frames into ImageFrames and runs them through the RAW
-     * saver. Continuous ZSL passes frames drained from the ring buffer with
-     * exposures taken from the preview result; the on-demand burst passes
-     * frames captured on press with per-frame AE exposures already recorded.
-     */
-    private void processZslFrames(List<Image> rawImages, CaptureResult captureResult,
-                                  CaptureRequest captureRequest, boolean exposuresFromPreview) {
+        CaptureResult captureResult = result != null ? result : mPreviewCaptureResult;
+        CaptureRequest captureRequest = request != null ? request : mPreviewCaptureRequest;
         ZslShot shot = new ZslShot(cameraEventsListener, mCameraCharacteristics, captureResult,
                 captureRequest, cameraRotation, zslCaptureTimeMs);
-        try {
-            processExecutor.execute(() -> {
-                long bytes;
-                try {
-                    prepareZslShot(shot, rawImages, captureResult, exposuresFromPreview);
-                    bytes = shot.retainedBytes();
-                } catch (RuntimeException e) {
-                    shot.close();
-                    reportZslError(e);
-                    zslQueue.cancelCapture();
-                    return;
-                } finally {
-                    // Also release images skipped before submission or on a camera teardown.
-                    for (Image image : rawImages) image.close();
-                }
-                if (shot.frames.isEmpty()) {
-                    Log.w(TAG, "ZSL: no usable frames");
-                    zslQueue.cancelCapture();
-                    return;
-                }
-                zslQueue.enqueue(bytes, shot);
-            });
-        } catch (java.util.concurrent.RejectedExecutionException e) {
-            for (Image image : rawImages) image.close();
-            zslQueue.cancelCapture();
-        }
-    }
-
-    private ImageFrame copyZslFrame(Image img, ZoomController.CropRegion cropRegion,
-                                    boolean doZoomCrop, boolean doBinning2, int take) {
-        int rowStride = img.getPlanes()[0].getRowStride();
-        int pixelStride = img.getPlanes()[0].getPixelStride();
-        int width = img.getWidth();
-        int height = img.getHeight();
-        int bufCapacity = Math.multiplyExact(rowStride, height);
-        int offset = 0;
-        int white = take > 1 ? ImageFrame.burstWhiteLevel(img.getFormat()) : 0;
-        ImageFrame frame;
-        if (doZoomCrop) {
-            frame = ImageFrame.fromCrop(
-                    img.getPlanes()[0].getBuffer(), img.getFormat(),
-                    img.getWidth(), img.getHeight(), rowStride, pixelStride,
-                    cropRegion, doBinning2, ImageFrame.cfaPatternFromSensor(), white);
-            if (frame == null) {
-                img.close();
-                return null;
-            }
-            frame.timestamp = img.getTimestamp();
-            img.close();
-            return frame;
-        }
-        if (PhotonCamera.getSettings().aspect169 && width > height) {
-            // Keep complete Bayer quads after optional binning; rowStride includes padding.
-            height = Math.min(height, width * 9 / 16) & (doBinning2 ? ~3 : ~1);
-            int offsetH = (img.getHeight() - height) / 2;
-            offsetH -= offsetH % 2;
-            offset = rowStride * offsetH;
-            bufCapacity = rowStride * height;
-        }
-        frame = new ImageFrame(img.getPlanes()[0].getBuffer(), img.getFormat(), width, rowStride, offset, bufCapacity,
-                ImageFrame.cfaPatternFromSensor(), doBinning2, white);
-        frame.sourceWidth = img.getWidth();
-        frame.sourceHeight = img.getHeight();
-        frame.timestamp = img.getTimestamp();
-        img.close();
-        return frame;
-    }
-
-    private void prepareZslShot(ZslShot shot, List<Image> rawImages, CaptureResult captureResult,
-                                boolean exposuresFromPreview) {
-        int frameCount = exposuresFromPreview ? FrameNumberSelector.getZslFrames() : rawImages.size();
-        if (frameCount > 0 && rawImages.size() > frameCount) {
-            int skip = rawImages.size() - frameCount;
-            for (int i = 0; i < skip; i++) {
-                rawImages.get(i).close();
-            }
-            rawImages = rawImages.subList(skip, rawImages.size());
-        }
-        int take = rawImages.size();
-        boolean doZoomCrop = zoomController.isZoomed();
-        boolean doBinning2 = PhotonCamera.getSettings().binning;
-        ZoomController.CropRegion cropRegion = null;
-        if (doZoomCrop && take > 0) {
-            Image first = rawImages.get(0);
-            cropRegion = zoomController.computeCropRegion(first.getWidth(), first.getHeight());
-        }
-        // Copy + pack frames concurrently into indexed slots (order
-        // preserved); exposures are merged afterwards on this thread.
-        final ZoomController.CropRegion crop = cropRegion;
-        ImageFrame[] slots = new ImageFrame[take];
-        List<Future<?>> copyTasks = new ArrayList<>(take);
-        for (int i = 0; i < take; i++) {
-            final int index = i;
-            final Image img = rawImages.get(index);
-            copyTasks.add(ZSL_COPY_POOL.submit(() -> {
-                slots[index] = copyZslFrame(img, crop, doZoomCrop, doBinning2, take);
-                return null;
-            }));
-        }
-        Throwable failure = null;
-        boolean interrupted = false;
-        for (Future<?> task : copyTasks) {
-            // Even after interruption, wait for every reader before closing its source.
-            for (;;) {
-                try {
-                    task.get();
-                    break;
-                } catch (InterruptedException e) {
-                    interrupted = true;
-                } catch (ExecutionException e) {
-                    if (failure == null) failure = e.getCause();
-                    break;
-                }
-            }
-        }
-        if (interrupted) Thread.currentThread().interrupt();
-        ArrayList<ImageFrame> selected = shot.frames;
-        for (ImageFrame frame : slots) if (frame != null) selected.add(frame);
-        if (failure != null) throw new IllegalStateException("ZSL frame copy failed", failure);
-        long[] frameTimestamps = new long[selected.size()];
-        for (int i = 0; i < selected.size(); i++) frameTimestamps[i] = selected.get(i).timestamp;
-        PhotonCamera.getGyro().buildZslBurstShakiness(frameTimestamps, shot.motion);
-        PhotonCamera.getGyro().CompleteSequence();
-
-        // ZSL frames have already been exposed. A fresh still request would give
-        // the same brightness at a potentially very different ISO and shutter.
-        Long exposureNs = captureResult == null ? null : captureResult.get(CaptureResult.SENSOR_EXPOSURE_TIME);
-        Integer iso = captureResult == null ? null : captureResult.get(CaptureResult.SENSOR_SENSITIVITY);
-        ZslExposure measured = new ZslExposure(shot.motion, exposureNs, iso);
-        selected.removeIf(frame -> {
-            frame.pair = measured.forTimestamp(frame.timestamp);
-            if (frame.pair == null) {
-                Log.w(TAG, "Dropping ZSL frame without exposure metadata: " + frame.timestamp);
-                frame.close();
-                return true;
-            }
-            shot.exposures.put(frame.timestamp, frame.pair.Exposure());
-            return false;
+        zslQueue.submit(processExecutor, shot, images, raw -> {
+            int limit = fromPreview ? FrameNumberSelector.getZslFrames() : images.size();
+            raw.copyImages(images, limit, zoomController);
+            ZslExposure.bind(raw, captureResult);
+            onBufferedBurstPrepared(raw, captureResult);
         });
-        int actualCount = selected.size();
+    }
+
+    private void onBufferedBurstPrepared(RawBurst raw, CaptureResult captureResult) {
+        int actualCount = raw.frames.size();
         if (PhotonCamera.DEBUG) {
-            int packedCount = 0;
-            for (ImageFrame f : selected) {
-                if (f != null && f.packedBits > 0) packedCount++;
-            }
+            long packedCount = raw.frames.stream().filter(frame -> frame.packedBits > 0).count();
             Log.d(TAG, "ZSL arrival pack: " + packedCount + "/" + actualCount);
         }
-
         mCaptureResult = captureResult;
         mMeasuredFrameCnt = actualCount;
 
@@ -4361,7 +4017,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         cameraEventsListener.onCaptureStillPictureStarted("ZSLCaptureStarted!");
         cameraEventsListener.onBurstPrepared(null);
         for (int i = 0; i < actualCount; i++) {
-            double frametime = ExposureIndex.time2sec(selected.get(i).pair.exposure);
+            double frametime = ExposureIndex.time2sec(raw.frames.get(i).pair.exposure);
             cameraEventsListener.onFrameCaptureStarted(null);
             cameraEventsListener.onFrameCaptureCompleted(
                     new TimerFrameCountViewModel.FrameCntTime(i, actualCount, frametime));
@@ -4654,71 +4310,9 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     mMeasuredFrameCnt = finalFrameCount;
                     cameraEventsListener.onCaptureSequenceCompleted(null);
                     burst = false;
-                    //unlockFocus();
-                    //Surface texture related
-                    //activity.runOnUiThread(() -> UpdateCameraCharacteristics(PhotonCamera.getSettings().mCameraID));
-                    if (PhotonCamera.getSettings().selectedMode != CameraMode.UNLIMITED && PhotonCamera.getSettings().selectedMode != CameraMode.RAWVIDEO) {
-                        //processExecutor.submit(() -> mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, new ArrayList<>(BurstShakiness), cameraRotation));
-                        /*taskResults.removeIf(Future::isDone); //remove already completed results
-                        Future<?> result =processExecutor.submit(() -> {
-                            while (PhotonCamera.getGyro().capturingNumber < finalFrameCount){
-                                try {
-                                    Thread.sleep(1);
-                                } catch (InterruptedException ignored) {
-                                }
-                            }
-                            if (maxFrameCount[0] != -1) PhotonCamera.getGyro().CompleteGyroBurst();
-                            mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, new ArrayList<>(BurstShakiness), cameraRotation);
-                        });
-                        //Future<?> result = processExecutor.submit(() -> mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, new ArrayList<>(BurstShakiness), cameraRotation));
-                        taskResults.add(result);*/
-                        processExecutor.execute(() -> {
-                            int cnt = 0;
-                            //int captureNumber = PhotonCamera.getGyro().capturingNumber;
-                            while (PhotonCamera.getGyro().capturingNumber < finalFrameCount || mImageSaver.bufferSize() < finalFrameCount){
-                                if(cnt > 1000) {
-                                    Log.d(TAG, "GyroBurstTimeout");
-                                    break;
-                                }
-                                try {
-                                    Thread.sleep(1);
-                                } catch (InterruptedException ignored) {
-                                }
-                                //if(captureNumber - PhotonCamera.getGyro().capturingNumber != 0)
-                                //    cnt = 0;
-                                //else
-                                    cnt++;
-                            }
-                            PhotonCamera.getGyro().CompleteSequence();
-                            mBackgroundHandler.post(() -> {
-                                if (!isDualSession)
-                                    unlockFocus();
-                                else
-                                    createCameraPreviewSession(false);
-                            });
-                            try{
-                            if(mImageSaver.bufferSize() == 0){
-                                return;
-                            }
-                            mImageSaver.updateFrameCount(mImageSaver.bufferSize());
-                            if (mImageSaver.bufferSize() != 0)
-                                mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, mCaptureRequest, new ArrayList<>(BurstShakiness), cameraRotation, mExposures);
-                            } catch (Exception e){
-                                Log.e(TAG, "runRaw:"+Log.getStackTraceString(e));
-                                cameraEventsListener.onProcessingError(PhotonCamera.getStringStatic(R.string.raw_processing_failed));
-                            }
-                        });
-                        /*mBackgroundHandler.post(() -> {
-                                    while (PhotonCamera.getGyro().capturingNumber < finalFrameCount){
-                                        try {
-                                            Thread.sleep(1);
-                                        } catch (InterruptedException ignored) {
-                                        }
-                                    }
-                                    if (maxFrameCount[0] != -1) PhotonCamera.getGyro().CompleteGyroBurst();
-                                    mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, new ArrayList<>(BurstShakiness), cameraRotation);
-                                });*/
-                        //mBackgroundHandler.post(() -> {mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, new ArrayList<>(BurstShakiness), cameraRotation);});
+                    CameraMode mode = PhotonCamera.getSettings().selectedMode;
+                    if (mode != CameraMode.UNLIMITED && mode != CameraMode.RAWVIDEO) {
+                        processExecutor.execute(() -> processStillBurst(finalFrameCount));
                     }
                 }
             };
@@ -4746,6 +4340,38 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
         } catch (CameraAccessException e) {
             Log.e(TAG, Log.getStackTraceString(e));
+        }
+    }
+
+    private void processStillBurst(int expectedFrames) {
+        // Camera2 can complete the sequence before all gyro records and image copies arrive.
+        int waits = 0;
+        while (PhotonCamera.getGyro().capturingNumber < expectedFrames || mImageSaver.bufferSize() < expectedFrames) {
+            if (waits++ > 1000) {
+                Log.d(TAG, "GyroBurstTimeout");
+                break;
+            }
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException ignored) {
+            }
+        }
+        PhotonCamera.getGyro().CompleteSequence();
+        mBackgroundHandler.post(() -> {
+            if (isDualSession) createCameraPreviewSession(false);
+            else unlockFocus();
+        });
+        try {
+            int count = mImageSaver.bufferSize();
+            if (count == 0) return;
+            mImageSaver.updateFrameCount(count);
+            if (mImageSaver.bufferSize() != 0) {
+                mImageSaver.runRaw(mCameraCharacteristics, mCaptureResult, mCaptureRequest,
+                        new ArrayList<>(BurstShakiness), cameraRotation, mExposures);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "runRaw:" + Log.getStackTraceString(e));
+            cameraEventsListener.onProcessingError(PhotonCamera.getStringStatic(R.string.raw_processing_failed));
         }
     }
 

@@ -1101,6 +1101,23 @@ void testAdaptiveHotPixels() {
     raw.pixels[point] = 160;
     photon::CaptureTimings worker;
     opt.alignmentWorkerTimings = &worker;
+    // No prior map or shutter metadata: repair isolated peaks in the merged
+    // plane only. Keep the point source, low noise and untouched U16 samples.
+    for (int cfa = 0; cfa < 4; ++cfa) {
+        auto options = opt;
+        options.sensor.cfa = cfa;
+        auto expected = raw.pixels;
+        for (auto& sample : expected) sample = sample * 64 + 3;
+        expected[site] = expected[site - 2];
+        expected[site + 40] += 450;
+        auto stacked = expected;
+        for (size_t offset : {0, 9, 192 + 16, 192 + 25}) stacked[site + offset] = 65535;
+        repairMappedStack(options, 0, stacked.data());
+        require(stacked == expected, "Unlimited missed an isolated peak or changed scene detail");
+        repairMappedStack(options, raw.exposureNs, stacked.data());
+        require(stacked == expected && loadHotPixels(options, {}).empty(),
+                "Unlimited learned from a single merged plane or changed clean data");
+    }
     auto live = processBurst(opt, std::vector<BurstFrame>(5, packFrame(raw, 10)));
     require(worker.summary().find("hotPixelWait=") == std::string::npos, "Started provisional alignment without a map");
     require(live.hotPixelSites == std::vector<size_t>{site} && stats.correctedPerFrame == std::vector<int>(5, 1),
@@ -1125,9 +1142,11 @@ void testAdaptiveHotPixels() {
         options.tunables.enableHotPixelCorrection = false;
         repairMappedStack(options, raw.exposureNs, stacked.data());
         require(stacked == input, "Disabled Unlimited correction changed the stack");
-        repairMappedStack(opt, raw.exposureNs / 2 - 1, stacked.data());
+        options.tunables.enableHotPixelCorrection = true;
+        options.tunables.enableHotPixelDetection = false;
+        repairMappedStack(options, raw.exposureNs / 2 - 1, stacked.data());
         require(stacked == input, "Unlimited applied a map below its shutter threshold");
-        repairMappedStack(opt, raw.exposureNs / 2, stacked.data());
+        repairMappedStack(options, raw.exposureNs / 2, stacked.data());
         require(stacked == expected && std::filesystem::last_write_time(file) == stamp,
                 "Unlimited failed to apply the learned map read-only at its shutter threshold");
     }

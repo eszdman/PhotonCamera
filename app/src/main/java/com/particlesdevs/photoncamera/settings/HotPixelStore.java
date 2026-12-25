@@ -25,7 +25,6 @@ public final class HotPixelStore {
 
     /** Unlimited averages the full sensor plane, with no software crop or binning. */
     public static void repairUnlimited(ByteBuffer output, Parameters p, long exposureNs) {
-        if (exposureNs <= 0) return;
         double s = 0, o = 0;
         for (Pair<Double, Double> n : p.noiseModeler.computeModel) {
             s += n.first;

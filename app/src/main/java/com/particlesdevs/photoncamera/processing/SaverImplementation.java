@@ -6,14 +6,13 @@ import android.hardware.camera2.CaptureResult;
 import android.media.Image;
 import android.media.ImageReader;
 
-import com.particlesdevs.photoncamera.util.RawFormat;
-import android.graphics.Rect;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.capture.CaptureController;
 import com.particlesdevs.photoncamera.capture.ZoomController;
 import com.particlesdevs.photoncamera.control.GyroBurst;
 import com.particlesdevs.photoncamera.processing.processor.ProcessorBase;
 import com.particlesdevs.photoncamera.util.Allocator;
+import com.particlesdevs.photoncamera.util.RawFormat;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -32,77 +31,56 @@ public class SaverImplementation {
     }
 
     protected ImageFrame getFrame(Image image, int burstWhiteLevel) {
+        int format;
         try {
-            image.getFormat();
+            format = image.getFormat();
         } catch (Exception e) {
             // This image is not valid, skip it
             return null;
         }
-        int width;
-        int height;
-        int offset = 0;
-        int capacity = image.getPlanes()[0].getBuffer().capacity();
-        int rowStride = image.getPlanes()[0].getRowStride();
-        int pixelStride = image.getPlanes()[0].getPixelStride();
-        boolean raw = RawFormat.isRaw(image.getFormat());
-        if (raw) {
-            width = image.getWidth();
-            height = image.getHeight();
-            capacity = Math.multiplyExact(rowStride, height);
-        } else {
-            width = rowStride / pixelStride;
-            height = image.getHeight();
-        }
-
-        // Digital zoom: crop a rectangular region of the RAW buffer that the
-        // preview already reflects. This crops both the stored JPEG and RAW/DNG
-        // because both derive from this single ImageFrame.
-        CaptureController captureController = PhotonCamera.getCaptureController();
-        if (raw && captureController != null && captureController.zoomController.isZoomed()) {
-            int logicalW = image.getWidth();
-            int logicalH = image.getHeight();
-            ZoomController.CropRegion cropRegion =
-                    captureController.zoomController.computeCropRegion(logicalW, logicalH);
-            boolean useZoomCrop = cropRegion.width < logicalW || cropRegion.height < logicalH;
-            if (useZoomCrop) {
-                ImageFrame frame = ImageFrame.fromCrop(
-                        image.getPlanes()[0].getBuffer(), image.getFormat(),
-                        logicalW, logicalH, rowStride, pixelStride, cropRegion,
-                        PhotonCamera.getSettings().binning,
-                        ImageFrame.cfaPatternFromSensor(), burstWhiteLevel);
-                if (frame == null) return null;
-                frame.timestamp = image.getTimestamp();
-                return frame;
-            }
-        }
-
-        if(PhotonCamera.getSettings().aspect169){
-            if(width > height){
-                height = Math.min(height, width * 9 / 16);
-                if (raw) height &= PhotonCamera.getSettings().binning ? ~3 : ~1;
-                int offsetH;
-                if (ImageSaver.SETTINGS.cropType) {
-                    // Do nothing
-                } else {
-                    offsetH = (image.getHeight() - height) / 2;
-                    offsetH -= offsetH % 2;
-                    offset = rowStride * offsetH;
-                }
-                capacity = rowStride * height;
-            }
-        }
         boolean doBinning = PhotonCamera.getSettings().binning;
+        boolean centerCrop = !ImageSaver.SETTINGS.cropType;
+        if (RawFormat.isRaw(format)) {
+            CaptureController controller = PhotonCamera.getCaptureController();
+            if (controller != null && controller.zoomController.isZoomed()) {
+                int width = image.getWidth();
+                int height = image.getHeight();
+                ZoomController.CropRegion crop = controller.zoomController.computeCropRegion(width, height);
+                if (crop.width < width || crop.height < height) {
+                    return RawFrameCopier.copy(image, crop, doBinning, centerCrop, burstWhiteLevel);
+                }
+            }
+            // Keep the photo allocator lock out of parallel buffered copies.
+            synchronized (Allocator.class) {
+                Allocator.binning = doBinning;
+                return RawFrameCopier.copy(image, null, doBinning, centerCrop, burstWhiteLevel);
+            }
+        }
+
+        Image.Plane plane = image.getPlanes()[0];
+        int capacity = plane.getBuffer().capacity();
+        int rowStride = plane.getRowStride();
+        int width = rowStride / plane.getPixelStride();
+        int height = image.getHeight();
+        int offset = 0;
+        if (PhotonCamera.getSettings().aspect169 && width > height) {
+            height = Math.min(height, width * 9 / 16);
+            if (centerCrop) {
+                int top = ((image.getHeight() - height) / 2) & ~1;
+                offset = rowStride * top;
+            }
+            capacity = rowStride * height;
+        }
         ImageFrame frame;
         synchronized (Allocator.class) {
             Allocator.binning = doBinning;
-            frame = new ImageFrame(image.getPlanes()[0].getBuffer(), image.getFormat(), width, rowStride, offset, capacity,
+            frame = new ImageFrame(plane.getBuffer(), format, width, rowStride, offset, capacity,
                     ImageFrame.cfaPatternFromSensor(), doBinning, burstWhiteLevel);
         }
-        if (!raw) frame.height = doBinning ? height / 2 : height;
+        frame.height = doBinning ? height / 2 : height;
         frame.sourceWidth = image.getWidth();
         frame.sourceHeight = image.getHeight();
         frame.timestamp = image.getTimestamp();
-
         return frame;
     }
 

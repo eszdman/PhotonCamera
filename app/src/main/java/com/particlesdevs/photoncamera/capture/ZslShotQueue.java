@@ -1,6 +1,15 @@
 package com.particlesdevs.photoncamera.capture;
 
+import android.media.Image;
+
+import com.particlesdevs.photoncamera.processing.RawBurst;
+import com.particlesdevs.photoncamera.processing.ZslShot;
+import com.particlesdevs.photoncamera.util.Log;
+
 import java.util.ArrayDeque;
+import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
 /** One sensor/copy operation at a time, independent of the serial HDRX saver. */
@@ -50,6 +59,36 @@ final class ZslShotQueue {
             capturing = false;
         }
         onChanged.run();
+    }
+
+    /** Transfer a reserved capture to the copy worker, releasing camera images before encoding. */
+    void submit(Executor executor, ZslShot shot, List<Image> images, Consumer<RawBurst> prepare) {
+        try {
+            executor.execute(() -> {
+                long bytes;
+                try {
+                    prepare.accept(shot.burst);
+                    bytes = shot.burst.retainedBytes();
+                } catch (RuntimeException e) {
+                    shot.close();
+                    onError.accept(e);
+                    cancelCapture();
+                    return;
+                } finally {
+                    // Also covers images skipped before submission or on camera teardown.
+                    for (Image image : images) image.close();
+                }
+                if (shot.burst.frames.isEmpty()) {
+                    Log.w("ZslShotQueue", "ZSL: no usable frames");
+                    cancelCapture();
+                    return;
+                }
+                enqueue(bytes, shot);
+            });
+        } catch (RejectedExecutionException e) {
+            for (Image image : images) image.close();
+            cancelCapture();
+        }
     }
 
     /** Called by the copy worker. The first worker drains the FIFO; later workers

@@ -131,7 +131,7 @@ public class UnlimitedProcessor extends ProcessorBase {
             Long exposureNs = captureResult.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             if (exposureNs == null && captureRequest != null)
                 exposureNs = captureRequest.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
-            if (exposureNs != null) HotPixelStore.repairUnlimited(unlimitedBuffer, parameters, exposureNs);
+            HotPixelStore.repairUnlimited(unlimitedBuffer, parameters, exposureNs != null ? exposureNs : 0L);
             parameters.mergeTimeNs += SystemClock.elapsedRealtimeNanos() - mergeStartNs;
             IncreaseWLBL(parameters);
             if (ImageFormatConfig.savesRaw(saveMode)) {

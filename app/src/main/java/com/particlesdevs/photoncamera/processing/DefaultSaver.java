@@ -9,7 +9,6 @@ import com.particlesdevs.photoncamera.util.Log;
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
 import com.particlesdevs.photoncamera.control.GyroBurst;
-import com.particlesdevs.photoncamera.processing.processor.HdrxProcessor;
 import com.particlesdevs.photoncamera.processing.processor.UnlimitedProcessor;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -20,11 +19,9 @@ public class DefaultSaver extends SaverImplementation {
     private static final String TAG = "DefaultSaver";
     final UnlimitedProcessor mUnlimitedProcessor;
     final RawVideoProcessor mRawVideoProcessor;
-    final HdrxProcessor hdrxProcessor;
 
     public DefaultSaver(ProcessingEventsListener processingEventsListener) {
         super(processingEventsListener);
-        this.hdrxProcessor = new HdrxProcessor(processingEventsListener);
         this.mUnlimitedProcessor = new UnlimitedProcessor(processingEventsListener);
         this.mRawVideoProcessor = new RawVideoProcessor(processingEventsListener);
     }
@@ -41,38 +38,15 @@ public class DefaultSaver extends SaverImplementation {
         Log.d(TAG, "Acquired:" + IMAGE_BUFFER.size());
         bufferLock = true;
         Log.d(TAG,"Size:"+IMAGE_BUFFER.size());
-        /*if (PhotonCamera.getSettings().frameCount == 1) {
-            Path dngFile = ImagePath.newDNGFilePath();
-            Log.d(TAG, "Size:" + IMAGE_BUFFER.size());
-            boolean imageSaved = ImageSaver.Util.saveSingleRaw(dngFile, IMAGE_BUFFER.get(0),
-                    characteristics, captureResult, cameraRotation);
-            processingEventsListener.notifyImageSavedStatus(imageSaved, dngFile);
-            processingEventsListener.onProcessingFinished("Saved Unprocessed RAW");
-            IMAGE_BUFFER.clear();
-            bufferLock = false;
-            return;
-        }*/
         Path dngFile = ImagePath.newDNGFilePath();
         Path imageFile = ImagePath.newImageFilePath();
-        //Remove broken images
-            /*for(int i =0; i<IMAGE_BUFFER.size();i++){
-                try{
-                    IMAGE_BUFFER.get(i).getFormat();
-                } catch (IllegalStateException e){
-                    IMAGE_BUFFER.remove(i);
-                    i--;
-                    Log.d(TAG,"IMGBufferSize:"+IMAGE_BUFFER.size());
-                    e.printStackTrace();
-                }
-            }*/
-        hdrxProcessor.configure(
-                PhotonCamera.getSettings().rawSaver,
-                PhotonCamera.getSettings().selectedMode
-        );
-        ArrayList<ImageFrame> slicedBuffer = new ArrayList<>();
+        RawBurst burst = new RawBurst(characteristics, captureResult, captureRequest, cameraRotation,
+                imageFormat, PhotonCamera.getSettings().selectedMode, PhotonCamera.getSettings().rawSaver,
+                burstShakiness, exposures);
         ArrayList<ImageFrame> imagebuffer = new ArrayList<>();
-        for(int i =0; i<frameCount;i++){
-            slicedBuffer.add(IMAGE_BUFFER.get(i));
+        for (int i = 0; i < frameCount; i++) {
+            ImageFrame frame = IMAGE_BUFFER.get(i);
+            if (frame != null && frame.buffer != null) burst.frames.add(frame);
         }
         for(int i = frameCount; i<IMAGE_BUFFER.size();i++){
             imagebuffer.add(IMAGE_BUFFER.get(i));
@@ -95,31 +69,9 @@ public class DefaultSaver extends SaverImplementation {
         IMAGE_BUFFER.clear();
         IMAGE_BUFFER = imagebuffer;
         bufferLock = false;
-        for(int i =0; i<slicedBuffer.size();i++){
-            if (slicedBuffer.get(i) == null || slicedBuffer.get(i).buffer == null) {
-                slicedBuffer.remove(i);
-                i--;
-                Log.d(TAG, "IMGBufferSize:" + slicedBuffer.size());
-            }
+        try (RawBurst owned = burst) {
+            owned.save(this, dngFile, imageFile, ParseExif.parse(captureResult, captureRequest));
         }
-
-        Log.d(TAG,"moving images");
-        //Log.d(TAG,"moved images:"+slicedBuffer.size());
-        hdrxProcessor.start(
-                dngFile,
-                imageFile,
-                ParseExif.parse(captureResult, captureRequest),
-                burstShakiness,
-                slicedBuffer,
-                exposures,
-                imageFormat,
-                cameraRotation,
-                characteristics,
-                captureResult,
-                captureRequest,
-                processingCallback
-        );
-        slicedBuffer.clear();
     }
 
     public void processStart(int imageFormat, CameraCharacteristics characteristics, CaptureResult captureResult, CaptureRequest captureRequest, int cameraRotation) {
