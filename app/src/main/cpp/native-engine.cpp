@@ -389,27 +389,26 @@ Java_com_particlesdevs_photoncamera_api_NativeEngine_nativeGetCameraMethod(
     
     jobjectArray globalParams = nullptr;
     if (parameterTypes != nullptr) {
-        int argLength = env->GetArrayLength(parameterTypes);
-        for (int i = 0; i < argLength; i++) {
-            jobject element = env->GetObjectArrayElement(parameterTypes, i);
-            if (element != nullptr) {
-                jobject globalElement = env->NewGlobalRef(element);
-                env->SetObjectArrayElement(parameterTypes, i, globalElement);
-            }
-        }
         globalParams = (jobjectArray)env->NewGlobalRef(parameterTypes);
     }
     
     // Execute camera method resolution asynchronously
     auto future = std::async(std::launch::async, &getCameraMethod_internal, 
                             globalClass, globalMethodName, globalParams);
-    auto result = future.get();
+    jobject globalMethod = future.get();
+    
+    env->DeleteGlobalRef(globalClass);
+    env->DeleteGlobalRef(globalMethodName);
+    env->DeleteGlobalRef(globalParams);
     
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();
         env->ExceptionClear();
     }
     
+    // Return a local reference so the global one can be released
+    jobject result = env->NewLocalRef(globalMethod);
+    env->DeleteGlobalRef(globalMethod);
     return result;
 }
 
@@ -475,12 +474,18 @@ Java_com_particlesdevs_photoncamera_api_NativeEngine_nativeGetCameraField(
     // Execute camera field resolution asynchronously
     auto future = std::async(std::launch::async, &getCameraField_internal, 
                             globalObject, globalFieldName);
-    auto result = future.get();
+    jobject globalField = future.get();
+    
+    env->DeleteGlobalRef(globalObject);
+    env->DeleteGlobalRef(globalFieldName);
     
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();
         env->ExceptionClear();
     }
     
+    // Return a local reference so the global one can be released
+    jobject result = env->NewLocalRef(globalField);
+    env->DeleteGlobalRef(globalField);
     return result;
 }
