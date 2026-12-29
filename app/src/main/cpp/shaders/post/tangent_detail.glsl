@@ -265,6 +265,11 @@ void main(){
     vec3 chroma = correction-dot(correction,Y);
     ramp *= 1.-smoothstep(.5*v,2.*v,dot(chroma,chroma));
     estimate += ramp*correction;
+    // A shallow defocus fit also removes the grain left in nearby flats.
+    // Return the binomial mid band, not the noisy center. Fade it out on
+    // steep slopes, where demosaicing already preserves more variation.
+    float grain = .24*ramp*(1.-smoothstep(4.*v,8.*v,plane));
+    estimate += grain*dot(.25*near-estimate,Y);
     // Recover color independently of luma. Favor the binomial low pass for
     // weak patterns; only strong color evidence earns back the center band.
     vec3 color = mix(.25*near,original,guide.a/(guide.a+2.5*2.5))-estimate;

@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <string_view>
 
@@ -752,6 +753,53 @@ void checkPackedLuma(photon::gpu::ComputeContext& context) {
     }
 }
 
+void checkDefocusGrain(photon::gpu::ComputeContext& context) {
+    // The flat half and the middle of each soft transition have the same
+    // brightness. Difference independent renders so the slope isn't noise.
+    constexpr Size size{768, 512};
+    PostPipelineSettings p;
+    p.tone.sensorPixels = size;
+    p.bayer.cfaPattern = 3;
+    p.linear.whitePoint = {.55f, 1.f, .47f};
+    p.linear.noiseS = .0004f/9;
+    p.linear.noiseO = .000004f/9;
+    p.linear.denoise = true;
+    p.display.sharpness = .2f;
+    std::mt19937 rng(976);
+    std::normal_distribution<float> normal;
+    auto render = [&]() {
+        std::vector<uint16_t> raw(size.x*size.y);
+        for (int y=0; y<size.y; ++y) for (int x=0; x<size.x; ++x) {
+            const float d = 64.f - std::abs(x%256 - 128);
+            const float level = .043f * (y<256 ? 1.f : 1.f+.78f*std::tanh(d/32));
+            const int phase = 3 ^ (2*(y%2) + x%2);
+            const float value = level*p.linear.whitePoint[(phase+1)/2];
+            const float sigma = std::sqrt(value*p.linear.noiseS+p.linear.noiseO);
+            raw[y*size.x+x] = f32ToF16(value+sigma*normal(rng));
+        }
+        return renderPostPipeline(context, size, raw, p).pixels;
+    };
+    auto luma = [](uint32_t pixel) {
+        return .299*(pixel&255) + .587*((pixel>>8)&255) + .114*((pixel>>16)&255);
+    };
+    const auto a = render(), b = render();
+    // Check both overall noise and fine vertical differences. Matching one
+    // alone can still leave either a smooth strip or a ridge of fine speckles.
+    double power[2] = {}, fine[2] = {};
+    for (int patch=0; patch<2; ++patch) {
+        for (int y=24; y<232; ++y) for (int x=0; x<size.x; ++x) {
+            if (std::abs(x%128-64) >= 20) continue;
+            const int i = (y+patch*256)*size.x+x;
+            const double delta = luma(a[i])-luma(b[i]);
+            const double high = delta - (luma(a[i+size.x])-luma(b[i+size.x]));
+            power[patch] += delta*delta;
+            fine[patch] += high*high;
+        }
+    }
+    require(power[1] > .80*power[0] && power[1] < 1.22*power[0], "Uneven defocus grain");
+    require(fine[1] > .75*fine[0] && fine[1] < 1.32*fine[0], "Uneven fine grain on defocus ramp");
+}
+
 void checkLocalLaplacian(photon::gpu::ComputeContext& context) {
     using Algorithm = settings::LocalLaplacian2::Algorithm;
     PostPipelineSettings shot;
@@ -843,6 +891,7 @@ int main(int argc, char** argv) try {
     checkPackedLuma(context);
     checkPackedGradients(context);
     checkLocalLaplacian(context);
+    checkDefocusGrain(context);
     checkHistogram(context, {101, 103}); // Partial workgroups, even sample width.
     checkHistogram(context, {103, 101}); // Odd sample width: ignore the last half-word of each row.
     checkHistogram(context, {1, 1});
