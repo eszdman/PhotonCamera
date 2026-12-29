@@ -3609,6 +3609,42 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         }
     }
 
+    static Integer videoDenoisingMode(String value) {
+        return switch (value) {
+            case "quick" -> CaptureRequest.NOISE_REDUCTION_MODE_FAST;
+            case "best" -> CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY;
+            case "off" -> CaptureRequest.NOISE_REDUCTION_MODE_OFF;
+            default -> null;
+        };
+    }
+
+    static Integer videoSharpnessMode(String value) {
+        return switch (value) {
+            case "quick" -> CaptureRequest.EDGE_MODE_FAST;
+            case "best" -> CaptureRequest.EDGE_MODE_HIGH_QUALITY;
+            case "off" -> CaptureRequest.EDGE_MODE_OFF;
+            default -> null;
+        };
+    }
+
+    // Keep the record template's default for Auto or unsupported modes.
+    private void setVideoProcessingMode(CaptureRequest.Key<Integer> key,
+                                        CameraCharacteristics.Key<int[]> availableKey, Integer mode) {
+        if (mode == null || mCameraCharacteristics == null) return;
+        try {
+            int[] available = mCameraCharacteristics.get(availableKey);
+            if (available == null) return;
+            for (int supported : available) {
+                if (supported == mode) {
+                    mPreviewRequestBuilder.set(key, mode);
+                    return;
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, "Video processing mode rejected: " + key + "=" + mode, e);
+        }
+    }
+
     private void setCaptureRequestBuilder() throws CameraAccessException {
         mPreviewRequestBuilder = null;
         mVideoRecorderSurface = null;
@@ -3641,6 +3677,12 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         mPreviewMeteringAF = mInitialMeteringAF;
         mPreviewAFMode = PreferenceKeys.getAfMode();
         if (recordTemplate) {
+            setVideoProcessingMode(CaptureRequest.NOISE_REDUCTION_MODE,
+                    CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                    videoDenoisingMode(PreferenceKeys.getVideoDenoisingMode()));
+            setVideoProcessingMode(CaptureRequest.EDGE_MODE,
+                    CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                    videoSharpnessMode(PreferenceKeys.getVideoSharpnessMode()));
             mPreviewRequestBuilder.set(CONTROL_AF_MODE, CONTROL_AF_MODE_CONTINUOUS_VIDEO);
             mPreviewAFMode = CONTROL_AF_MODE_CONTINUOUS_VIDEO;
             // Explicit ON/OFF: leaving the key unset would inherit whatever the

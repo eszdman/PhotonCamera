@@ -188,6 +188,18 @@
         <item>hlg</item>
         <item>pq</item>
     </string-array>
+    <string-array name="video_processing_entries">
+        <item>@string/auto</item>
+        <item>@string/video_processing_quick</item>
+        <item>@string/video_processing_best</item>
+        <item>@string/off</item>
+    </string-array>
+    <string-array name="video_processing_entryvalues" translatable="false">
+        <item>auto</item>
+        <item>quick</item>
+        <item>best</item>
+        <item>off</item>
+    </string-array>
     <string-array name="video_ois_entries">
         <item>On</item>
         <item>Auto</item>

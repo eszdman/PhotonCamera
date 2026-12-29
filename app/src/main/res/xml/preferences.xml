@@ -203,6 +203,24 @@
                     android:defaultValue="@string/video_color_range_default"/>
             <ListPreference
                     android:layout="@layout/preference_with_margin"
+                    android:key="@string/pref_video_denoising_key"
+                    android:title="@string/video_denoising"
+                    app:useSimpleSummaryProvider="true"
+                    android:icon="@drawable/ic_compressor"
+                    android:entries="@array/video_processing_entries"
+                    android:entryValues="@array/video_processing_entryvalues"
+                    android:defaultValue="@string/video_processing_default"/>
+            <ListPreference
+                    android:layout="@layout/preference_with_margin"
+                    android:key="@string/pref_video_sharpness_key"
+                    android:title="@string/sharpness"
+                    app:useSimpleSummaryProvider="true"
+                    android:icon="@drawable/ic_grain_black_24dp"
+                    android:entries="@array/video_processing_entries"
+                    android:entryValues="@array/video_processing_entryvalues"
+                    android:defaultValue="@string/video_processing_default"/>
+            <ListPreference
+                    android:layout="@layout/preference_with_margin"
                     android:key="@string/pref_video_ois_key"
                     android:title="@string/video_ois"
                     android:summary="@string/video_ois_summary"

@@ -271,6 +271,10 @@
     <string name="video_hdr_transfer_default" translatable="false">hlg</string>
     <string name="video_color_range">Color range</string>
     <string name="video_color_range_default" translatable="false">limited</string>
+    <string name="video_denoising">Denoising</string>
+    <string name="video_processing_quick">Quick</string>
+    <string name="video_processing_best">Best</string>
+    <string name="video_processing_default" translatable="false">auto</string>
     <string name="video_ois">Optical stabilization (OIS)</string>
     <string name="video_ois_default" translatable="false">auto</string>
     <string name="video_ois_summary">On keeps OIS enabled for video, including when EIS is active. Auto sends no OIS key and lets the camera decide.</string>

@@ -18,6 +18,8 @@
     <string name="pref_video_hdr_key" translatable="false">pref_video_hdr_key</string>
     <string name="pref_video_hdr_transfer_key" translatable="false">pref_video_hdr_transfer_key</string>
     <string name="pref_video_color_range_key" translatable="false">pref_video_color_range_key</string>
+    <string name="pref_video_denoising_key" translatable="false">pref_video_denoising_key</string>
+    <string name="pref_video_sharpness_key" translatable="false">pref_video_sharpness_key</string>
     <string name="pref_video_ois_key" translatable="false">pref_video_ois_key</string>
     <string name="pref_video_hdr_session_type_key" translatable="false">pref_video_hdr_session_type_key</string>
     <string name="pref_video_sdr_session_type_key" translatable="false">pref_video_sdr_session_type_key</string>

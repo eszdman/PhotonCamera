@@ -86,6 +86,8 @@ public class PreferenceKeys {
         COMMON_KEYS.add(Key.KEY_VIDEO_HDR.mValue);
         COMMON_KEYS.add(Key.KEY_VIDEO_HDR_TRANSFER.mValue);
         COMMON_KEYS.add(Key.KEY_VIDEO_COLOR_RANGE.mValue);
+        COMMON_KEYS.add(Key.KEY_VIDEO_DENOISING.mValue);
+        COMMON_KEYS.add(Key.KEY_VIDEO_SHARPNESS.mValue);
         COMMON_KEYS.add(Key.KEY_VIDEO_OIS.mValue);
         COMMON_KEYS.add(Key.KEY_VIDEO_HDR_SESSION_TYPE.mValue);
         COMMON_KEYS.add(Key.KEY_VIDEO_SDR_SESSION_TYPE.mValue);
@@ -186,6 +188,8 @@ public class PreferenceKeys {
         settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_VIDEO_HDR, false);
         settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_VIDEO_HDR_TRANSFER, resources.getString(R.string.video_hdr_transfer_default));
         settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_VIDEO_COLOR_RANGE, resources.getString(R.string.video_color_range_default));
+        settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_VIDEO_DENOISING, resources.getString(R.string.video_processing_default));
+        settingsManager.setInitial(SCOPE_GLOBAL, Key.KEY_VIDEO_SHARPNESS, resources.getString(R.string.video_processing_default));
         // Migrate the legacy video OIS boolean ("1"/"0") to the new mode
         // values ("on"/"auto"/"off") before the default is seeded.
         String legacyVideoOis = settingsManager.getString(SCOPE_GLOBAL, Key.KEY_VIDEO_OIS, null);
@@ -1080,6 +1084,14 @@ public class PreferenceKeys {
         preferenceKeys.settingsManager.set(SCOPE_GLOBAL, Key.KEY_VIDEO_COLOR_RANGE, value);
     }
 
+    public static String getVideoDenoisingMode() {
+        return preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_VIDEO_DENOISING, "auto");
+    }
+
+    public static String getVideoSharpnessMode() {
+        return preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_VIDEO_SHARPNESS, "auto");
+    }
+
     /** Video OIS mode: "on", "auto" (no OIS key sent, HAL decides) or "off". */
     public static String getVideoOisMode() {
         return preferenceKeys.settingsManager.getString(SCOPE_GLOBAL, Key.KEY_VIDEO_OIS, "auto");
@@ -1282,6 +1294,8 @@ public class PreferenceKeys {
         KEY_VIDEO_HDR(R.string.pref_video_hdr_key),
         KEY_VIDEO_HDR_TRANSFER(R.string.pref_video_hdr_transfer_key),
         KEY_VIDEO_COLOR_RANGE(R.string.pref_video_color_range_key),
+        KEY_VIDEO_DENOISING(R.string.pref_video_denoising_key),
+        KEY_VIDEO_SHARPNESS(R.string.pref_video_sharpness_key),
         KEY_VIDEO_OIS(R.string.pref_video_ois_key),
         KEY_VIDEO_HDR_SESSION_TYPE(R.string.pref_video_hdr_session_type_key),
         KEY_VIDEO_SDR_SESSION_TYPE(R.string.pref_video_sdr_session_type_key),
