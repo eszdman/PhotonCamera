@@ -596,6 +596,13 @@
                 android:entryValues="@array/focuspeakset_entryValues"
                 android:defaultValue="2"
                 />
+        <com.particlesdevs.photoncamera.ui.settings.custompreferences.ManagedSwitchPreference
+                android:layout="@layout/preference_with_margin"
+                android:key="@string/pref_wysiwyg_preview_key"
+                android:title="@string/wysiwyg_preview"
+                android:summary="@string/wysiwyg_preview_summary"
+                android:icon="@drawable/ic_focus"
+                android:defaultValue="true"/>
         <ListPreference
                 android:layout="@layout/preference_with_margin"
                 android:key="@string/pref_show_afdata_key"

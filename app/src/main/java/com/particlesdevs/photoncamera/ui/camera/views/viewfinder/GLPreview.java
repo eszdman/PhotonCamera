@@ -53,7 +53,8 @@ public class GLPreview extends GLSurfaceView {
         handler = new Handler(Looper.getMainLooper());
         mRenderer = new MainRenderer(this);
 
-        setEGLContextClientVersion(2);
+        // The preview shaders are ESSL 3.00 and the DSP scope uses pixel-pack buffers.
+        setEGLContextClientVersion(3);
         setRenderer(mRenderer);
         setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
     }
@@ -183,6 +184,11 @@ public class GLPreview extends GLSurfaceView {
         if (mRenderer != null) {
             queueEvent(() -> mRenderer.requestAnalysis(callback));
         }
+    }
+
+    /** A null listener stops sampling and retires outstanding readbacks. */
+    public void setPreviewCorrection(PreviewCorrection listener) {
+        if (mRenderer != null) mRenderer.setPreviewCorrection(listener);
     }
 
     public void setMirror(boolean mirror) {

@@ -2,7 +2,6 @@
 precision mediump float;
 uniform samplerExternalOES sTexture;
 uniform vec2 resolution;
-uniform bool enablePeak;
 uniform bool mirror;
 // Rounded viewfinder corners (px, 0 = square). Fragments outside the rounded
 // rect are dropped so the blurred backdrop beneath the preview shows through.
@@ -16,9 +15,20 @@ uniform vec2 uSharpOrigin;
 // fragment's position inside the current sharp rect and stays valid across
 // surface resizes.
 uniform sampler2D sSnapshot;
+uniform highp sampler3D sPreviewCube;
+uniform bool uUseLut;
 uniform float uSnapshotAlpha;
 out vec4 Output;
-in vec2 texCoord;
+in highp vec2 texCoord;
+// Same nonuniform RGB axis as PreviewCube: 0, 4, 16, then 14 equal
+// intervals to white. This coordinate depends only on the pixel color.
+highp vec3 cubePosition(highp vec3 rgb) {
+    highp vec3 x = rgb * 255.0;
+    highp vec3 node = min(x * 0.25, min(1.0 + (x - 4.0) / 12.0,
+                                      2.0 + (x - 16.0) * (14.0 / 239.0)));
+    return (node + 0.5) / 17.0;
+}
+
 void main() {
     if (uCornerRadius > 0.0) {
         vec2 halfSize = resolution * 0.5;
@@ -29,10 +39,12 @@ void main() {
         if (cornerDist > 0.0)
             discard;
     }
-    vec2 uv = texCoord.xy;
+    highp vec2 uv = texCoord.xy;
     if(mirror)
         uv.y = 1.0 - uv.y;
-    vec4 color = texture(sTexture, uv);
+    vec4 center = texture(sTexture, uv);
+    vec4 color = center;
+    if (uUseLut) color.rgb = texture(sPreviewCube, cubePosition(center.rgb)).rgb;
     if (uSnapshotAlpha > 0.001) {
         // Map the current sharp rect onto the snapshot: the previous capture is
         // stretched into the animating rect while it crossfades away.
@@ -40,21 +52,22 @@ void main() {
         vec2 localUv = (gl_FragCoord.xy - uSharpOrigin) / sharpSize;
         color = mix(color, texture(sSnapshot, clamp(localUv, 0.0, 1.0)), uSnapshotAlpha);
     }
-    vec2 size = resolution;
-    // focus peaking
-    vec4 avg = vec4(0.0);
-    for (int i = -1; i <= 1; i++) {
-        for (int j = -1; j <= 1; j++) {
-            avg += texture(sTexture, uv + vec2(i*2, j*2) / size);
-        }
-    }
-    avg /= 9.0;
-    float diff = dot(abs(color - avg), vec4(0.299, 0.587, 0.114, 0.0));
-    float denoiseK = 0.05;
-    // denoise
-    float w = (diff * diff) /(denoiseK + (diff * diff));
-    vec4 dc = vec4(1.0,0.0,1.0,0.0);
-    if(enablePeak)
-        color = color + dc*32.0*diff*w;
+#ifdef FOCUS_PEAKING
+    // Reuse the live center, not the crossfaded color, in the 3x3 average.
+    vec2 d = 2.0 / resolution;
+    vec3 sum = texture(sTexture, uv - d).rgb;
+    sum += texture(sTexture, uv - vec2(d.x, 0.0)).rgb;
+    sum += texture(sTexture, uv + vec2(-d.x, d.y)).rgb;
+    sum += texture(sTexture, uv - vec2(0.0, d.y)).rgb;
+    sum += center.rgb;
+    sum += texture(sTexture, uv + vec2(0.0, d.y)).rgb;
+    sum += texture(sTexture, uv + vec2(d.x, -d.y)).rgb;
+    sum += texture(sTexture, uv + vec2(d.x, 0.0)).rgb;
+    sum += texture(sTexture, uv + d).rgb;
+    float diff = dot(abs(center.rgb - sum / 9.0), vec3(0.299, 0.587, 0.114));
+    float squared = diff * diff;
+    float weight = squared / (0.05 + squared);
+    color.rb += vec2(32.0 * diff * weight);
+#endif
     Output = color;
 }

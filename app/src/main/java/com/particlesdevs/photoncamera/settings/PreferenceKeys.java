@@ -49,6 +49,7 @@ public class PreferenceKeys {
         COMMON_KEYS.add(Key.KEY_SAVE_PER_LENS_SETTINGS.mValue);
         COMMON_KEYS.add(Key.KEY_PRESERVE_MANUAL_WB.mValue);
         COMMON_KEYS.add(Key.KEY_SHOW_AF_DATA.mValue);
+        COMMON_KEYS.add(Key.KEY_WYSIWYG_PREVIEW.mValue);
         COMMON_KEYS.add(Key.KEY_THEME_ACCENT.mValue);
         COMMON_KEYS.add(Key.KEY_THEME.mValue);
         COMMON_KEYS.add(Key.KEY_SHOW_GRID.mValue);
@@ -216,7 +217,7 @@ public class PreferenceKeys {
         settingsManager.setDefaults(Key.CAMERA_ID, resources.getString(R.string.camera_id_default), new String[]{"0", "1"});
         settingsManager.setDefaults(Key.TONEMAP, resources.getString(R.string.tonemap_default), new String[]{resources.getString(R.string.tonemap_default)});
         settingsManager.setDefaults(Key.GAMMA, resources.getString(R.string.gamma_default), new String[]{resources.getString(R.string.gamma_default)});
-        settingsManager.setDefaults(Key.KEY_SHOW_AF_DATA, "0", new String[]{"0", "1", "2", "3", "4"});
+        settingsManager.setDefaults(Key.KEY_SHOW_AF_DATA, "0", new String[]{"0", "1", "2", "3", "4", "5"});
 
 
         settingsManager.addListener((settingsManager1, key) -> {
@@ -373,6 +374,10 @@ public class PreferenceKeys {
      */
     public static int getAfDataValue() {
         return preferenceKeys.settingsManager.getInteger(SCOPE_GLOBAL, Key.KEY_SHOW_AF_DATA);
+    }
+
+    public static boolean isWysiwygPreviewEnabled() {
+        return preferenceKeys.settingsManager.getBoolean(SCOPE_GLOBAL, Key.KEY_WYSIWYG_PREVIEW, true);
     }
 
     public static boolean isAfDataOn() {
@@ -1310,6 +1315,7 @@ public class PreferenceKeys {
         KEY_RAWVIDEO_CONTAINER(R.string.pref_rawvideo_container_key),
         KEY_RAWVIDEO_CROP_169(R.string.pref_rawvideo_crop_169_key),
         KEY_SHOW_AF_DATA(R.string.pref_show_afdata_key),
+        KEY_WYSIWYG_PREVIEW(R.string.pref_wysiwyg_preview_key),
         KEY_SHOW_HORIZON(R.string.pref_horizon),
         KEY_SAVE_RAW(R.string.pref_save_raw_key),
         KEY_SAVE_HEIC(R.string.pref_save_heic_key),

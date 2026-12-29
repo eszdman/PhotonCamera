@@ -78,7 +78,10 @@
     <string name="info">Info</string>
     <string name="filename">"File Name "</string>
     <string name="turn_on_afdata" translatable="false">Viewfinder HUD / Debug</string>
-    <string name="afdata_summary">Viewfinder overlay: HUD, live histogram, or full raw sensor debug data</string>
+    <string name="afdata_summary">Viewfinder overlay: HUD, live histogram, RAW histogram (continuous ZSL only), waveform, or full sensor debug data</string>
+    <string name="hud_raw_waiting" translatable="false">RAW…</string>
+    <string name="wysiwyg_preview">WYSIWYG preview</string>
+    <string name="wysiwyg_preview_summary">What You See Is What You Get preview rendering for Motion ZSL</string>
     <string name="histogram">Histogram</string>
     <string name="export_settings">Export Settings</string>
     <string name="import_settings">Import Settings</string>

@@ -89,6 +89,7 @@ import com.particlesdevs.photoncamera.control.TouchFocus;
 import com.particlesdevs.photoncamera.debugclient.DebugSender;
 import com.particlesdevs.photoncamera.manual.ParamController;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
+import com.particlesdevs.photoncamera.processing.microPipeline.MicroPipelineStream;
 import com.particlesdevs.photoncamera.processing.parameters.ExposureIndex;
 import com.particlesdevs.photoncamera.processing.parameters.FrameNumberSelector;
 import com.particlesdevs.photoncamera.processing.parameters.IsoExpoSelector;
@@ -113,6 +114,7 @@ import org.jetbrains.annotations.TestOnly;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -444,6 +446,16 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      */
     public ImageSaver mImageSaver;
     public HashMap<Long, Double> mExposures = new HashMap<>();
+
+    public interface RawHistogramListener {
+        /** Reader detached or replaced, after old worker callbacks have stopped. */
+        default void onRawReset() {}
+        default void onRawWorker(MicroPipelineStream stream) {}
+        /** RAW preview worker. Counts are borrowed; swap the optional developed grid
+         * for a free direct RGBA buffer. Return null only for a null input. */
+        ByteBuffer onRawHistogram(long timestampNs, int[] counts, @Nullable ByteBuffer developed,
+                                  int rotationDegrees, boolean mirror);
+    }
 
     private final ZslShotQueue zslQueue = new ZslShotQueue(this::notifyZslQueueChanged, this::reportZslError);
     private final ZslCapture zslCapture = new ZslCapture(this::processBufferedBurst, this::cancelZslCapture,

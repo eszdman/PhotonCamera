@@ -11,6 +11,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.text.TextPaint;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
@@ -26,16 +27,19 @@ import com.particlesdevs.photoncamera.circularbarlib.util.Motion;
  * Renders on standard hardware-accelerated Android View pipeline with zero CPU overhead.
  */
 public class ViewfinderHudView extends View {
+    public static final int MODE_RAW_HISTOGRAM = 5;
     public static final float WAVEFORM_WIDTH_DP = 144f;
     public static final float WAVEFORM_HEIGHT_DP = 72f;
     private static final float HISTOGRAM_WIDTH_DP = 72f;
     private static final float HISTOGRAM_HEIGHT_DP = 36f;
+    private static final long HISTOGRAM_STALE_MS = 1000;
 
     private final TextPaint hudPaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
     private final Paint strikePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint histBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint histBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint histChannelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint histLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint wavePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint waveBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint waveGridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -58,12 +62,33 @@ public class ViewfinderHudView extends View {
     private boolean mIsOisSupported = false;
     private boolean mIsOisActive = false;
 
-    private int[][] mHistColorsMap = null;
-    private int mHistMaxY = 1;
-    private int mHistSize = 64;
+    private static final class HistogramPlot {
+        final String label, waiting;
+        int[][] colorsMap;
+        int maxY, size;
+        long expiresAt = Long.MAX_VALUE;
+
+        HistogramPlot(String label, String waiting) {
+            this.label = label;
+            this.waiting = waiting;
+        }
+
+        void clear() {
+            colorsMap = null;
+            maxY = 1;
+            size = 0;
+            expiresAt = Long.MAX_VALUE;
+        }
+    }
+
+    // The primary plot is also used, without a label or timeout, by mode 2.
+    private final HistogramPlot primary = new HistogramPlot(getResources().getString(R.string.raw_string),
+            getResources().getString(R.string.hud_raw_waiting));
+    private final Runnable expiryCheck = this::expireHistograms;
+    private boolean expiryScheduled;
     private Bitmap mWaveBitmap = null;
 
-    private int mHudMode = 0; // 0 = Off, 1 = HUD, 2 = HUD + Histogram, 4 = HUD + Waveform
+    private int mHudMode = 0;
     private float mAnimatedOrientation = 0f;
     private int mTargetOrientation = 0;
     private ValueAnimator mRotationAnimator = null;
@@ -96,6 +121,9 @@ public class ViewfinderHudView extends View {
         hudPaint.setTextAlign(Paint.Align.LEFT);
         hudPaint.setShadowLayer(4f, 1f, 1f, Color.BLACK);
 
+        histLabelPaint.set(hudPaint);
+        histLabelPaint.setTextSize(9f * mDensity);
+
         strikePaint.setColor(Color.WHITE);
         strikePaint.setStrokeWidth(1.5f * mDensity);
         strikePaint.setStyle(Paint.Style.STROKE);
@@ -126,6 +154,7 @@ public class ViewfinderHudView extends View {
             if (mode == 0) {
                 clear();
             } else {
+                clearScopes();
                 invalidate();
             }
         }
@@ -169,12 +198,43 @@ public class ViewfinderHudView extends View {
     }
 
     public void setHistogramData(int[][] colorsMap, int maxY, int size) {
-        this.mHistColorsMap = colorsMap;
-        this.mHistMaxY = Math.max(1, maxY);
-        this.mHistSize = size;
-        if (mHudMode == 2) {
+        if (mHudMode == 2 || mHudMode == MODE_RAW_HISTOGRAM) {
+            updateHistogram(primary, colorsMap, maxY, size);
+        }
+    }
+
+    private void updateHistogram(HistogramPlot plot, int[][] colorsMap, int maxY, int size) {
+        if (colorsMap == null || colorsMap.length < 3 || size <= 0) {
+            plot.clear();
+        } else {
+            plot.colorsMap = colorsMap;
+            plot.maxY = Math.max(1, maxY);
+            plot.size = size;
+            if (mHudMode == MODE_RAW_HISTOGRAM) plot.expiresAt = scopeDeadline();
+        }
+        invalidate();
+    }
+
+    private long scopeDeadline() {
+        if (!expiryScheduled) expiryScheduled = postDelayed(expiryCheck, HISTOGRAM_STALE_MS);
+        return SystemClock.uptimeMillis() + HISTOGRAM_STALE_MS;
+    }
+
+    private void expireHistograms() {
+        long now = SystemClock.uptimeMillis();
+        if (primary.expiresAt <= now) {
+            primary.clear();
             invalidate();
         }
+        long next = primary.expiresAt;
+        expiryScheduled = next != Long.MAX_VALUE && postDelayed(expiryCheck, next - now);
+    }
+
+    private void clearScopes() {
+        if (expiryScheduled) removeCallbacks(expiryCheck);
+        expiryScheduled = false;
+        primary.clear();
+        mWaveBitmap = null;
     }
 
     /**
@@ -202,7 +262,7 @@ public class ViewfinderHudView extends View {
         mFocalText = null;
         mFocusText = null;
         mWbText = null;
-        mHistColorsMap = null;
+        clearScopes();
         invalidate();
     }
 
@@ -211,8 +271,8 @@ public class ViewfinderHudView extends View {
         super.onDraw(canvas);
         if (mHudMode == 1) {
             drawHUD(canvas);
-        } else if (mHudMode == 2) {
-            drawHUD(canvas);
+        } else if (mHudMode == 2 || mHudMode == MODE_RAW_HISTOGRAM) {
+            if (mHudMode == 2) drawHUD(canvas);
             drawHistogram(canvas);
         } else if (mHudMode == 4) {
             drawHUD(canvas);
@@ -288,22 +348,23 @@ public class ViewfinderHudView extends View {
     }
 
     private void drawHistogram(Canvas canvas) {
-        if (mHistColorsMap == null || mHistColorsMap.length < 3) return;
-
+        boolean raw = mHudMode == MODE_RAW_HISTOGRAM;
+        if (!raw && primary.colorsMap == null) return;
         computeScopeBox(canvas, HISTOGRAM_WIDTH_DP, HISTOGRAM_HEIGHT_DP);
-        float w = scopeBox[6];
-        float h = scopeBox[7];
-        float left = scopeBox[0];
-        float top = scopeBox[1];
-        float right = scopeBox[2];
-        float bottom = scopeBox[3];
-        float pivotX = scopeBox[4];
-        float pivotY = scopeBox[5];
-
         canvas.save();
         if (mAnimatedOrientation != 0f) {
-            canvas.rotate(mAnimatedOrientation, pivotX, pivotY);
+            canvas.rotate(mAnimatedOrientation, scopeBox[4], scopeBox[5]);
         }
+        drawHistogramPlot(canvas, primary, scopeBox[1], raw);
+        canvas.restore();
+    }
+
+    private void drawHistogramPlot(Canvas canvas, HistogramPlot plot, float top, boolean labeled) {
+        float w = scopeBox[6];
+        float h = HISTOGRAM_HEIGHT_DP * mDensity;
+        float left = scopeBox[0];
+        float right = scopeBox[2];
+        float bottom = top + h;
 
         // 1. Draw solid dark background with a 2.5dp bleed buffer to mask underlying OpenGL peaking edges
         float bleedPad = 2.5f * mDensity;
@@ -312,8 +373,15 @@ public class ViewfinderHudView extends View {
         canvas.drawLine(left + (w / 3f), top, left + (w / 3f), bottom, histBorderPaint);
         canvas.drawLine(left + (2f * w / 3f), top, left + (2f * w / 3f), bottom, histBorderPaint);
 
+        if (plot.colorsMap == null) {
+            canvas.drawText(plot.waiting, scopeBox[4] - histLabelPaint.measureText(plot.waiting) / 2f,
+                    top + h / 2f + 3f * mDensity, histLabelPaint);
+            return;
+        }
+
         // 2. Draw additive RGB channels (Red, Green, Blue)
-        float xInterval = w / (float) (mHistSize + 1);
+        float xInterval = w / (plot.size + 1);
+        float yScale = h / plot.maxY;
         histChannelPaint.setAntiAlias(true);
         histChannelPaint.setStyle(Paint.Style.FILL);
         histChannelPaint.setXfermode(histXfermode);
@@ -329,18 +397,19 @@ public class ViewfinderHudView extends View {
 
             histPath.reset();
             histPath.moveTo(left, bottom);
-            for (int j = 0; j < mHistSize; j++) {
-                float val = ((float) mHistColorsMap[i][j] * (h / (float) mHistMaxY));
+            for (int j = 0; j < plot.size; j++) {
+                float val = plot.colorsMap[i][j] * yScale;
                 float px = left + (j * xInterval);
                 float py = bottom - Math.min(val, h);
                 histPath.lineTo(px, py);
             }
-            histPath.lineTo(left + (mHistSize * xInterval), bottom);
+            histPath.lineTo(left + (plot.size * xInterval), bottom);
             canvas.drawPath(histPath, histChannelPaint);
         }
         histChannelPaint.setXfermode(null);
-
-        canvas.restore();
+        if (labeled) {
+            canvas.drawText(plot.label, left + 3f * mDensity, top + 10f * mDensity, histLabelPaint);
+        }
     }
 
     /**
@@ -402,6 +471,7 @@ public class ViewfinderHudView extends View {
         if (mRotationAnimator != null) {
             mRotationAnimator.cancel();
         }
+        if (mHudMode == MODE_RAW_HISTOGRAM) clearScopes();
         super.onDetachedFromWindow();
     }
 }

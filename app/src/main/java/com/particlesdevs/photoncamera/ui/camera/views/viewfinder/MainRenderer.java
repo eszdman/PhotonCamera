@@ -34,10 +34,25 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
     private final FloatBuffer pTexCoord;
     private final float[] mTexRotateMatrix = new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 
-    private SurfaceTexture mSTexture;
+    private volatile SurfaceTexture mSTexture;
 
     private boolean mGLInit = false;
     private boolean mUpdateST = false;
+    // A camera callback can queue early analysis only after the two timestamp
+    // streams have matched. Normal preview and controls never wait for RAW.
+    private volatile boolean shiftPreview;
+    private boolean prepareQueued;
+    private long frameArrival;
+    private volatile boolean prepared;
+    private final PreviewPhase phase = new PreviewPhase();
+    // View.postDelayed can sit behind a UI traversal barrier until the next
+    // vsync. These callbacks only schedule GL work, never touch the view tree.
+    private final android.os.Handler previewClock =
+            androidx.core.os.HandlerCompat.createAsync(android.os.Looper.getMainLooper());
+    private final Runnable prepareFrame = this::preparePreview;
+    private final Runnable presentFrame = this::presentPreview;
+    private final Runnable harvestFrame = this::harvestPreview;
+    private final Runnable queueHarvest = this::queuePreviewHarvest;
     private volatile boolean mMirrorPreview;
 
     /**
@@ -178,16 +193,13 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
     private volatile boolean mRoundCorners;
     private float mRoundCornerRadiusPx = 40f;
 
-    private int mSharpProgram;
+    private SharpProgram mSharpProgram;
+    private SharpProgram mPeakingProgram;
     private int mBlurOesProgram;
     private int mBlur2dProgram;
     private int mPanelBlurProgram;
     private int mEdgeBlurProgram;
     private int mAnalysisProgram;
-    private int uCornerRadius;
-    private int uSharpOrigin;
-    private int uSnapshotAlpha;
-    private int uSnapshotSampler;
     private int uEdgeViewSize;
     private int uEdgeSharpOrigin;
     private int uEdgeSharpSize;
@@ -273,12 +285,25 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
      */
     public static final int ANALYSIS_WIDTH = 256;
     public static final int ANALYSIS_HEIGHT = 192;
+    private int mAnalysisWidth, mAnalysisHeight;
     private int mAnalysisFbo;
     private int mAnalysisTex;
     private ByteBuffer mAnalysisBuffer;
     private int uAnalysisTexRotateMatrix;
     private int uAnalysisMirror;
     private AnalysisCallback mPendingAnalysis;
+    private int uAnalysisGrid;
+    private volatile PreviewCorrection requestedDsp;
+    private PreviewCorrection activeDsp;
+    private int activeGeneration;
+    private int previewLut;
+    private DspHistogram dspHistogram;
+
+    void setPreviewCorrection(PreviewCorrection listener) {
+        shiftPreview = false;
+        requestedDsp = listener;
+        mView.requestRender();
+    }
 
     public interface AnalysisCallback {
         void onAnalysisFrame(byte[] rgba, int width, int height);
@@ -370,7 +395,7 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
 
         // A program can fail to build (unreadable asset, driver hiccup); retry
         // rarely so the pipeline can heal itself without hammering the GL thread.
-        if (mSharpProgram == 0 || mBlurOesProgram == 0 || mBlur2dProgram == 0
+        if (mSharpProgram == null || mPeakingProgram == null || mBlurOesProgram == 0 || mBlur2dProgram == 0
                 || mPanelBlurProgram == 0 || mEdgeBlurProgram == 0
                 || mAnalysisProgram == 0) {
             if (--mProgramRetryCountdown <= 0) {
@@ -379,23 +404,39 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
             }
         }
 
-        synchronized (this) {
-            if (mUpdateST) {
-                mSTexture.updateTexImage();
-                mUpdateST = false;
-                // A fresh frame is on the texture, so it is safe to apply a
-                // transform queued for the camera that produced it. Renders
-                // before this keep the previous frame's transform, which is
-                // what stops the frozen viewfinder frame from flashing 180
-                // degrees (and mirrored) while a facing flip opens.
-                applyPendingTransform();
-            }
-        }
+        boolean freshFrame = latchFrame() || prepared;
+        prepared = false;
 
         // Scopes sample the camera texture before the peaking shader runs.
-        if (mPendingAnalysis != null) {
-            runAnalysisPass();
+        PreviewCorrection requested = requestedDsp;
+        if (requested != null && !requested.needsAnalysis()) requested = null;
+        int generation = requested == null ? 0 : requested.generation();
+        if (requested != activeDsp || generation != activeGeneration) {
+            if (dspHistogram != null) dspHistogram.release();
+            dspHistogram = null;
+            previewLut = 0;
+            shiftPreview = false;
+            phase.reset();
+            activeDsp = requested;
+            activeGeneration = generation;
+            if (requested != null) {
+                try {
+                    dspHistogram = new DspHistogram();
+                } catch (RuntimeException | LinkageError e) {
+                    Log.w("MainRenderer", "DSP scope unavailable", e);
+                }
+            }
         }
+        PreviewCorrection binding = requestedDsp;
+        long drawStamp = freshFrame && (binding != null || dspHistogram != null) ? mSTexture.getTimestamp() : 0;
+        if (freshFrame && dspHistogram != null) {
+            // A prepared frame already has a PBO: poll again, never submit it twice.
+            runDspPass(drawStamp, false);
+            shiftPreview = previewLut != 0 && activeDsp == requestedDsp
+                    && activeGeneration == activeDsp.generation();
+        }
+        // Display-oriented histogram/waveform remain independent of RAW correction.
+        if (mPendingAnalysis != null) runAnalysisPass();
 
         // Sharp preview, letterboxed into the viewfinder rect when the surface
         // is full-bleed (edge blur enabled). Without a sharp rect the whole
@@ -441,29 +482,41 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         // surface is the viewfinder, exactly as before.
         setViewportClamped(sharpLeft, sharpBottom, sharpWidth, sharpHeight, mViewW, mViewH);
         GLES20.glDisable(GLES20.GL_BLEND);
-        GLES20.glUseProgram(mSharpProgram);
-        GLES20.glUniformMatrix4fv(uTexRotateMatrix, 1, false, mTexRotateMatrix, 0);
-        GLES20.glUniform1i(enablePeak, getPeakEnabled());
-        GLES20.glUniform1i(mirror, mMirrorPreview ? 1 : 0);
-        GLES20.glUniform2f(resolution, sharpWidth, sharpHeight);
-        GLES20.glUniform1f(uCornerRadius, mRoundCorners ? mRoundCornerRadiusPx : 0f);
-        GLES20.glUniform2f(uSharpOrigin, sharpLeft, sharpBottom);
+        SharpProgram sharp = mPeakingProgram != null && isPeakingEnabled()
+                ? mPeakingProgram : mSharpProgram;
+        if (sharp == null) return; // Retry compilation on the normal program retry cadence.
+        GLES20.glUseProgram(sharp.id);
+        GLES20.glUniformMatrix4fv(sharp.rotation, 1, false, mTexRotateMatrix, 0);
+        GLES20.glUniform1i(sharp.mirror, mMirrorPreview ? 1 : 0);
+        GLES20.glUniform2f(sharp.resolution, sharpWidth, sharpHeight);
+        GLES20.glUniform1f(sharp.cornerRadius, mRoundCorners ? mRoundCornerRadiusPx : 0f);
+        GLES20.glUniform2f(sharp.origin, sharpLeft, sharpBottom);
         // Mode/aspect switch crossfade: the previous capture's snapshot is
         // mixed over the live preview until its alpha reaches zero.
         boolean snapshot = mSnapshotValid && mSnapshotTex != 0 && mSnapshotAlpha > 0.003f;
-        GLES20.glUniform1f(uSnapshotAlpha, snapshot ? mSnapshotAlpha : 0f);
+        GLES20.glUniform1f(sharp.snapshotAlpha, snapshot ? mSnapshotAlpha : 0f);
+        boolean correct = previewLut != 0 && activeDsp == requestedDsp
+                && activeGeneration == activeDsp.generation();
+        GLES20.glUniform1i(sharp.useLut, correct ? 1 : 0);
+        if (correct) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, previewLut);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        }
         if (snapshot) {
-            GLES20.glUniform1i(uSnapshotSampler, 1);
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mSnapshotTex);
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         }
-        bindQuadAttributes(mSharpProgram);
+        bindQuadAttributes(sharp.position, sharp.texCoord);
         // The blur passes bind 2D textures to unit 0; re-bind the camera texture.
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, hTex[0]);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-        // GLES20.glFlush();
+        // Count the actual sharp pass once, not early reads or animation redraws.
+        if (freshFrame && binding != null)
+            binding.drawn(drawStamp, correct && binding == activeDsp
+                    ? dspHistogram.uploadedTimestamp() : 0);
 
         // Snapshot the just-drawn sharp preview for the mode/aspect switch
         // crossfade. It must happen inside the frame (the back buffer is
@@ -676,6 +729,10 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
     private void bindQuadAttributes(int program) {
         int pos = GLES20.glGetAttribLocation(program, "vPosition");
         int tex = GLES20.glGetAttribLocation(program, "vTexCoord");
+        bindQuadAttributes(pos, tex);
+    }
+
+    private void bindQuadAttributes(int pos, int tex) {
         if (pos >= 0) {
             GLES20.glEnableVertexAttribArray(pos);
             GLES20.glVertexAttribPointer(pos, 2, GLES20.GL_FLOAT, false, 4 * 2, pVertex);
@@ -686,18 +743,49 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         }
     }
 
-    private int uTexRotateMatrix;
-    private int vPosition;
-    private int vTexCoord;
-    private int enablePeak;
-    private int mirror;
-    private int resolution;
+    // Uniform and attribute locations belong to a particular linked program.
+    private static final class SharpProgram {
+        final int id, position, texCoord, rotation, mirror, resolution, cornerRadius, origin, snapshotAlpha, useLut;
+
+        static SharpProgram compile(String vertex, String fragment) {
+            int id = loadShader(vertex, fragment);
+            return id == 0 ? null : new SharpProgram(id);
+        }
+
+        private SharpProgram(int id) {
+            this.id = id;
+            position = GLES20.glGetAttribLocation(id, "vPosition");
+            texCoord = GLES20.glGetAttribLocation(id, "vTexCoord");
+            rotation = GLES20.glGetUniformLocation(id, "uTexRotateMatrix");
+            mirror = GLES20.glGetUniformLocation(id, "mirror");
+            resolution = GLES20.glGetUniformLocation(id, "resolution");
+            cornerRadius = GLES20.glGetUniformLocation(id, "uCornerRadius");
+            origin = GLES20.glGetUniformLocation(id, "uSharpOrigin");
+            snapshotAlpha = GLES20.glGetUniformLocation(id, "uSnapshotAlpha");
+            useLut = GLES20.glGetUniformLocation(id, "uUseLut");
+            // The snapshot, external camera and 3D cube require distinct units.
+            GLES20.glUseProgram(id);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(id, "sSnapshot"), 1);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(id, "sPreviewCube"), 2);
+        }
+    }
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
         // The EGL context is fresh: drop any GL resources from the previous one.
         releaseBlurTargets();
         releaseAnalysisTarget();
+        // Buffer names and fence handles died with the previous context.
+        dspHistogram = null;
+        activeDsp = null;
+        synchronized (this) {
+            mUpdateST = prepareQueued = false;
+            prepared = shiftPreview = false;
+        }
+        previewClock.removeCallbacks(presentFrame);
+        previewClock.removeCallbacks(queueHarvest);
+        phase.reset();
+        previewLut = 0;
         mSnapshotTex = 0;
         mSnapshotValid = false;
 
@@ -706,7 +794,8 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         mSTexture.setOnFrameAvailableListener(this);
 
         // Program names are context-local; the old ones died with the context.
-        mSharpProgram = 0;
+        mSharpProgram = null;
+        mPeakingProgram = null;
         mBlurOesProgram = 0;
         mBlur2dProgram = 0;
         mPanelBlurProgram = 0;
@@ -726,33 +815,13 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
      * cannot permanently disable the blur pipeline.
      */
     private void ensureGlPrograms() {
-        if (mSharpProgram == 0) {
-            String vss_default = loadAsset("shaders/preview/main_vs.glsl");
-            String fss_default = loadAsset("shaders/preview/main_fs.glsl");
-            mSharpProgram = loadShader(vss_default, fss_default);
-            if (mSharpProgram != 0) {
-                GLES20.glUseProgram(mSharpProgram);
-                uTexRotateMatrix = GLES20.glGetUniformLocation(mSharpProgram, "uTexRotateMatrix");
-                GLES20.glUniformMatrix4fv(uTexRotateMatrix, 1, false, mTexRotateMatrix, 0);
-                vPosition = GLES20.glGetAttribLocation(mSharpProgram, "vPosition");
-                vTexCoord = GLES20.glGetAttribLocation(mSharpProgram, "vTexCoord");
-                enablePeak = GLES20.glGetUniformLocation(mSharpProgram, "enablePeak");
-                mirror = GLES20.glGetUniformLocation(mSharpProgram, "mirror");
-                resolution = GLES20.glGetUniformLocation(mSharpProgram, "resolution");
-                uCornerRadius = GLES20.glGetUniformLocation(mSharpProgram, "uCornerRadius");
-                uSharpOrigin = GLES20.glGetUniformLocation(mSharpProgram, "uSharpOrigin");
-                uSnapshotAlpha = GLES20.glGetUniformLocation(mSharpProgram, "uSnapshotAlpha");
-                uSnapshotSampler = GLES20.glGetUniformLocation(mSharpProgram, "sSnapshot");
-                // The snapshot sampler must live on its own texture unit: two
-                // sampler types sharing a unit makes the driver reject the draw
-                // (the sharp pass would silently stop rendering, leaving only
-                // the blurred backdrop on screen).
-                GLES20.glUniform1i(uSnapshotSampler, 1);
-                GLES20.glVertexAttribPointer(vPosition, 2, GLES20.GL_FLOAT, false, 4 * 2, pVertex);
-                GLES20.glVertexAttribPointer(vTexCoord, 2, GLES20.GL_FLOAT, false, 4 * 2, pTexCoord);
-                GLES20.glEnableVertexAttribArray(vPosition);
-                GLES20.glEnableVertexAttribArray(vTexCoord);
-                GLES20.glUniform2f(resolution, mViewW, mViewH);
+        if (mSharpProgram == null || mPeakingProgram == null) {
+            String vertex = loadAsset("shaders/preview/main_vs.glsl");
+            String fragment = loadAsset("shaders/preview/main_fs.glsl");
+            if (mSharpProgram == null) mSharpProgram = SharpProgram.compile(vertex, fragment);
+            if (mPeakingProgram == null && !fragment.isEmpty()) {
+                // Never rely on the driver to skip texture fetches behind a uniform.
+                mPeakingProgram = SharpProgram.compile(vertex, "#define FOCUS_PEAKING\n" + fragment);
             }
         }
 
@@ -826,6 +895,7 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
                 uAnalysisTexRotateMatrix =
                         GLES20.glGetUniformLocation(mAnalysisProgram, "uTexRotateMatrix");
                 uAnalysisMirror = GLES20.glGetUniformLocation(mAnalysisProgram, "mirror");
+                uAnalysisGrid = GLES20.glGetUniformLocation(mAnalysisProgram, "sensorGrid");
             }
         }
     }
@@ -912,12 +982,16 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         mBlurH = 0;
     }
 
-    private boolean ensureAnalysisTarget() {
-        if (mAnalysisFbo != 0 && mAnalysisTex != 0) {
+    private boolean ensureAnalysisTarget(int width, int height) {
+        // Both passes draw and read a viewport from (0,0). Grow, never
+        // alternate target sizes when waveform and correction run together.
+        if (mAnalysisFbo != 0 && mAnalysisWidth >= width && mAnalysisHeight >= height) {
             return true;
         }
         releaseAnalysisTarget();
-        mAnalysisTex = createBlurTexture(ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
+        mAnalysisWidth = width;
+        mAnalysisHeight = height;
+        mAnalysisTex = createBlurTexture(width, height);
         mAnalysisFbo = createBlurFramebuffer(mAnalysisTex);
         if (mAnalysisTex == 0 || mAnalysisFbo == 0) {
             releaseAnalysisTarget();
@@ -940,28 +1014,109 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         mAnalysisBuffer = null;
     }
 
-    /**
-     * Renders the camera texture into the analysis target and reads it back.
-     * Mirrors the sharp pass's rotation/mirror so the scope's columns match the
-     * displayed image, but applies no focus peaking. GL thread only.
-     */
-    private void runAnalysisPass() {
-        AnalysisCallback callback = mPendingAnalysis;
-        mPendingAnalysis = null;
-        if (callback == null || mAnalysisProgram == 0 || !ensureAnalysisTarget()) {
-            return;
-        }
+    /** Draw the unmodified system preview, not the composited window. */
+    private boolean drawAnalysis(int width, int height, boolean sensorGrid) {
+        if (mAnalysisProgram == 0 || !ensureAnalysisTarget(width, height)) return false;
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, mAnalysisFbo);
-        GLES30.glViewport(0, 0, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
+        GLES30.glViewport(0, 0, width, height);
         GLES20.glDisable(GLES20.GL_BLEND);
         GLES20.glUseProgram(mAnalysisProgram);
         GLES20.glUniformMatrix4fv(uAnalysisTexRotateMatrix, 1, false, mTexRotateMatrix, 0);
         GLES20.glUniform1i(uAnalysisMirror, mMirrorPreview ? 1 : 0);
+        GLES20.glUniform2f(uAnalysisGrid, sensorGrid ? 1f / width : 0f, sensorGrid ? 1f / height : 0f);
         bindQuadAttributes(mAnalysisProgram);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, hTex[0]);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
 
+        return true;
+    }
+
+    private synchronized boolean latchFrame() {
+        if (!mUpdateST) return false;
+        mSTexture.updateTexImage();
+        mUpdateST = false;
+        // Only the newly latched camera frame may use a pending facing transform.
+        applyPendingTransform();
+        return true;
+    }
+
+    // GL queue event, not onDrawFrame: submit the tiny system grid now without
+    // swapping the displayed frame. No sleeping render thread or camera lock.
+    private void preparePreview() {
+        long arrival;
+        synchronized (this) {
+            prepareQueued = false;
+            if (!mUpdateST || mSettleTracking || !mView.isAvailable()) return;
+            if (!shiftPreview || dspHistogram == null || activeDsp != requestedDsp
+                    || activeGeneration != activeDsp.generation()) {
+                mView.requestRender();
+                return;
+            }
+            arrival = frameArrival;
+            latchFrame();
+        }
+        long stamp = mSTexture.getTimestamp();
+        runDspPass(stamp, true);
+        prepared = true;
+        long delay = phase.delayMillis(stamp, activeDsp.latest(), System.nanoTime() - arrival);
+        // Poll the flushed PBO before presentation (measured P95 ~1 ms).
+        // Even immediate mode needs early readbacks to recover on its own.
+        if (dspHistogram != null) previewClock.postDelayed(queueHarvest, 2);
+        if (delay == 0 || dspHistogram == null || !previewClock.postDelayed(presentFrame, delay)) {
+            mView.requestRender();
+        }
+    }
+
+    private void queuePreviewHarvest() {
+        if (shiftPreview && mView.isAvailable()) mView.queueEvent(harvestFrame);
+    }
+
+    private void harvestPreview() {
+        if (dspHistogram == null || !mView.isAvailable() || activeDsp != requestedDsp
+                || activeGeneration != activeDsp.generation()) return;
+        try {
+            dspHistogram.poll(activeDsp);
+        } catch (RuntimeException | LinkageError e) {
+            disableDsp(e);
+        }
+    }
+
+    private void presentPreview() {
+        if (prepared && !mSettleTracking && mView.isAvailable()) mView.requestRender();
+    }
+
+    private void runDspPass(long timestamp, boolean prepare) {
+        try {
+            if (dspHistogram.beginFrame(timestamp, activeDsp)
+                    && drawAnalysis(DspHistogram.WIDTH, DspHistogram.HEIGHT, true)) {
+                dspHistogram.submit(timestamp);
+            }
+            // Flush only the early submission. The normal draw still polls
+            // with zero timeout and can reuse a recent LUT after a late frame.
+            if (prepare) GLES20.glFlush();
+            else previewLut = dspHistogram.updateLut(timestamp, activeDsp);
+        } catch (RuntimeException | LinkageError e) {
+            disableDsp(e);
+        } finally {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            GLES30.glViewport(0, 0, mViewW, mViewH);
+        }
+    }
+
+    private void disableDsp(Throwable failure) {
+        Log.w("MainRenderer", "Disabling DSP scope for this session", failure);
+        shiftPreview = false;
+        previewLut = 0;
+        dspHistogram.release();
+        dspHistogram = null;
+    }
+
+    // Existing one-shot display-oriented histogram and waveform.
+    private void runAnalysisPass() {
+        AnalysisCallback callback = mPendingAnalysis;
+        mPendingAnalysis = null;
+        if (callback == null || !drawAnalysis(ANALYSIS_WIDTH, ANALYSIS_HEIGHT, false)) return;
         int bytes = ANALYSIS_WIDTH * ANALYSIS_HEIGHT * 4;
         if (mAnalysisBuffer == null || mAnalysisBuffer.capacity() < bytes) {
             mAnalysisBuffer = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
@@ -1000,6 +1155,7 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
     }
 
     public synchronized void onFrameAvailable(SurfaceTexture st) {
+        if (st != mSTexture) return;
         if (mSettleTracking) {
             if (!mSettleCounter.onFrame()) {
                 // Freeze: consume the frame on the GL thread (releasing its
@@ -1029,7 +1185,15 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
             }
         }
         mUpdateST = true;
-        mView.requestRender();
+        if (shiftPreview) {
+            frameArrival = System.nanoTime();
+            if (!prepareQueued) {
+                prepareQueued = true;
+                mView.queueEvent(prepareFrame);
+            }
+        } else {
+            mView.requestRender();
+        }
     }
 
     private static String GetSupportedVersion() {
@@ -1113,21 +1277,10 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         mMirrorPending = true;
     }
 
-    private int getPeakEnabled() {
-        int focusPeakSetting = PhotonCamera.getSettings().focusPeak;
-        if (focusPeakSetting == 1) {
-            return 1; // On
-        } else if (focusPeakSetting == 2) {
-            // Auto: show peaking when manual focus mode is active OR when focus parameter
-            // is selected via UI
-            if (mManualModeConsole != null) {
-                return (mManualModeConsole.isManualFocusModeActive() || mManualModeConsole.isFocusParameterSelected())
-                        ? 1
-                        : 0;
-            }
-            return 0;
-        }
-        return 0; // Off
+    private boolean isPeakingEnabled() {
+        int mode = PhotonCamera.getSettings().focusPeak;
+        return mode == 1 || (mode == 2 && mManualModeConsole != null
+                && (mManualModeConsole.isManualFocusModeActive() || mManualModeConsole.isFocusParameterSelected()));
     }
 
     public void setOrientation(int or) {
