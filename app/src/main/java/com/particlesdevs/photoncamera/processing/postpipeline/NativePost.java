@@ -10,6 +10,7 @@ import com.particlesdevs.photoncamera.processing.ml.ImageNoiseEstimator;
 import com.particlesdevs.photoncamera.processing.render.Converter;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.settings.PreferenceKeys;
+import com.particlesdevs.photoncamera.settings.TunablePreferences;
 import com.particlesdevs.photoncamera.settings.TunableSettingsAdapter;
 import com.particlesdevs.photoncamera.ui.settings.custompreferences.TunablePngPreference;
 import com.particlesdevs.photoncamera.util.FileManager;
@@ -18,7 +19,6 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Map;
 
 /** Android capture metadata for one synchronous C++ post render. */
@@ -106,14 +106,8 @@ final class NativePost {
             if (correction != null && correction.length >= 2 && (correction[0] != 0 || correction[1] != 0))
                 aberration = correction;
         }
-        ArrayList<String> prefs = new ArrayList<>();
-        for (Map.Entry<String, ?> entry : PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll().entrySet()) {
-            if (entry.getKey().startsWith("pref_tunable_")) {
-                prefs.add(entry.getKey());
-                prefs.add(String.valueOf(entry.getValue()));
-            }
-        }
-        preferences = prefs.toArray(new String[0]);
+        preferences = TunablePreferences.snapshot(
+                PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll());
     }
 
     // Camera-independent snapshot: all sensor metadata is supplied by the DNG.
@@ -145,14 +139,7 @@ final class NativePost {
         // Merge and post use the same current preferences, independent of the input file.
         Map<String, ?> current = PhotonCamera.getSettingsManagerStatic().getDefaultPreferences().getAll();
         replayMergeSettings = TunableSettingsAdapter.mergePacket(current);
-        ArrayList<String> prefs = new ArrayList<>();
-        for (Map.Entry<String, ?> entry : current.entrySet()) {
-            if (entry.getKey().startsWith("pref_tunable_")) {
-                prefs.add(entry.getKey());
-                prefs.add(String.valueOf(entry.getValue()));
-            }
-        }
-        preferences = prefs.toArray(new String[0]);
+        preferences = TunablePreferences.snapshot(current);
     }
 
     void runDng(File input, NativeFrame frame) throws java.io.IOException {
@@ -166,11 +153,10 @@ final class NativePost {
     private void runFile(byte[] path, BurstReprocessor archive, NativeFrame frame) throws java.io.IOException {
         PhotonCamera.awaitVulkanPipelines();
         File watermark = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
-        File lut = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
         ImageNoiseEstimator.ensureLoaded();
         renderFile(path, archive, PhotonCamera.getAppContext().getAssets(),
                 PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
-                lut == null ? null : pathBytes(lut), frame);
+                TunablePngPreference.postLutPath(PhotonCamera.getAppContext(), preferences), frame);
         if (frame == null) return; // Merge-only archive replay already wrote its DNG metadata.
         // Standalone DNG replay records only the render. Burst replay also carries its existing merge metadata.
         String description = archive == null
@@ -187,11 +173,10 @@ final class NativePost {
 
     void run(ByteBuffer raw, ShortBuffer kernels, NativeFrame frame) {
         File watermark = new File(FileManager.sPHOTON_TUNING_DIR, "watermark.png");
-        File lut = TunablePngPreference.getSelectedPngFile(PhotonCamera.getAppContext(), "pref_tunable_initial_postlut", null);
         if (kernels == null) ImageNoiseEstimator.ensureLoaded();
         render(raw, kernels, PhotonCamera.getAppContext().getAssets(),
                 PreferenceKeys.isShowWatermarkOn() ? (watermark.exists() ? pathBytes(watermark) : new byte[0]) : null,
-                lut == null ? null : pathBytes(lut), frame);
+                TunablePngPreference.postLutPath(PhotonCamera.getAppContext(), preferences), frame);
     }
 
     private static byte[] pathBytes(File file) {

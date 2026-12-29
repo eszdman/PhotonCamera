@@ -7,12 +7,12 @@
 #include "framework/CaptureTimings.hpp"
 #include "framework/kompute/ComputeContext.hpp"
 #include "framework/DenoiseSupport.hpp"
+#include "framework/tuning/Preferences.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
 #include <functional>
 #include <memory>
-#include <unordered_map>
 
 namespace photon::esd4d { struct BurstResult; }
 
@@ -113,7 +113,7 @@ struct PostPipelineSettings {
     bool tenBitOutput = false;
     // Set wideAspect only when the capture controller has not already zoom-cropped the sensor.
     bool wideAspect = false;
-    using Preferences = std::unordered_map<std::string, std::string>;
+    using Preferences = tuning::Preferences;
     void loadTunables(const Preferences&);
     Size fullRawSize{};    // Set on a digitally cropped capture.
     // Transfer the reference map and its generation sigma from a completed native burst.

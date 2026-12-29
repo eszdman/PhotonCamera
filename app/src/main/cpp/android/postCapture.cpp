@@ -1,4 +1,5 @@
 #include "KernelSupportOwner.hpp"
+#include "TunablePreferences.hpp"
 #include "framework/DenoiseSupport.hpp"
 #include "halfConvert.h"
 #include "NativeFrame.hpp"
@@ -23,19 +24,7 @@ void check(JNIEnv *env) {
         throw std::runtime_error("Android post callback failed");
 }
 
-std::string stringValue(JNIEnv *env, jstring value) {
-    if (!value)
-        throw std::invalid_argument("Missing post setting");
-    const char *text = env->GetStringUTFChars(value, nullptr);
-    check(env);
-    struct Release {
-        JNIEnv *env;
-        jstring value;
-        const char *text;
-        ~Release() { env->ReleaseStringUTFChars(value, text); }
-    } release{env, value, text};
-    return text;
-}
+using photon::tuning::stringValue;
 
 // All fields belong to the @Keep NativePost snapshot for this shot.
 struct Shot {
@@ -73,19 +62,7 @@ struct Shot {
     }
     PostPipelineSettings::Preferences preferences() const {
         auto a = static_cast<jobjectArray>(reference("preferences", "[Ljava/lang/String;"));
-        PostPipelineSettings::Preferences result;
-        const int count = env->GetArrayLength(a);
-        if (count % 2)
-            throw std::invalid_argument("Incomplete post preferences");
-        for (int i = 0; i < count; i += 2) {
-            auto key = static_cast<jstring>(env->GetObjectArrayElement(a, i));
-            auto value = static_cast<jstring>(env->GetObjectArrayElement(a, i + 1));
-            check(env);
-            result.emplace(stringValue(env, key), stringValue(env, value));
-            env->DeleteLocalRef(key);
-            env->DeleteLocalRef(value);
-        }
-        return result;
+        return photon::tuning::readPreferences(env, a);
     }
 };
 
