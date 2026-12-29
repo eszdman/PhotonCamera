@@ -13,9 +13,13 @@ if(ANDROID AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_link_options("-Wl,--build-id=none")
 endif()
 
-# Bitmap JNI and PostPipeline both use the same CPU histogram library.
+# Gallery, RAW viewfinder and PostPipeline share the CPU histogram library.
 add_subdirectory(halide/histogram)
-add_library(galleryHistogram SHARED android/halideGalleryHistogram.cpp)
+add_library(galleryHistogram SHARED android/halideGalleryHistogram.cpp android/rawPreview.cpp
+        android/microPipeline.cpp android/workerAffinity.cpp)
+target_compile_features(galleryHistogram PRIVATE cxx_std_17)
+# Keep the per-frame Bayer gather optimized even in debuggable builds.
+set_source_files_properties(android/rawPreview.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 target_link_libraries(galleryHistogram PRIVATE photon_histogram jnigraphics)
 
 # Offline DNG replay is an opt-in instrumentation helper, absent from release.
@@ -36,6 +40,7 @@ FetchContent_Declare(tinydng_v3
     URL https://codeload.github.com/ParticlesDevs/tinydng/tar.gz/90968ed327f9ba181d9c77019e6827a039a21681
     URL_HASH SHA256=65e677fb5a69235019dff716197f8c3b508225cbefd9d71b850a6c9019a211f0)
 FetchContent_MakeAvailable(tinydng_v3)
+target_include_directories(galleryHistogram PRIVATE "${tinydng_v3_SOURCE_DIR}")
 
 if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/deps/technicallyflac.h)
     file(DOWNLOAD
@@ -305,6 +310,8 @@ if (${ANDROID_ABI} STREQUAL "arm64-v8a"
 endif()
 
 add_subdirectory(esd4d)
+add_subdirectory(microPipeline)
+target_link_libraries(galleryHistogram PRIVATE microPipeline)
 
 # Android Studio imports files attached to native targets, not custom command inputs.
 # Compilation and embedding stay with ESD4D, postpipeline and FlowNet.

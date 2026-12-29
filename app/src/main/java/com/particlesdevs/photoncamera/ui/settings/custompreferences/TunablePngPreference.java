@@ -12,7 +12,6 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.preference.Preference;
-import androidx.preference.PreferenceManager;
 import androidx.preference.PreferenceViewHolder;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -26,6 +25,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -399,15 +399,17 @@ public class TunablePngPreference extends Preference {
         return pngs;
     }
 
-    public static File getSelectedPngFile(Context context, String prefKey, String defaultValue) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-        String fileName = prefs.getString(prefKey, defaultValue);
-        if (fileName == null || fileName.isEmpty()) {
-            return null;
-        }
-        File pngFile = new File(getPngsDir(context), fileName);
-        if (pngFile.exists()) {
-            return pngFile;
+    /** Resolve the same selection as the native tunables, even when an edit races a reload. */
+    public static byte[] postLutPath(Context context, String[] preferences) {
+        for (int i = 0; i + 1 < preferences.length; i += 2) {
+            if (!"pref_tunable_initial_postlut".equals(preferences[i])) continue;
+            String name = preferences[i + 1];
+            // Imported LUTs are basenames in the private PNG directory.
+            if (name == null || name.isEmpty() || name.indexOf('/') >= 0 || name.indexOf('\0') >= 0)
+                return null;
+            File file = new File(getPngsDir(context), name);
+            // JNI's modified UTF-8 does not encode supplementary characters like a filesystem path.
+            return file.isFile() ? file.getAbsolutePath().getBytes(StandardCharsets.UTF_8) : null;
         }
         return null;
     }

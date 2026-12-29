@@ -1,4 +1,4 @@
 {
-  global: _ZN6photon9histogram*;
+  global: _ZN6photon9histogram*; _ZNK6photon9histogram10PreviewLlf*;
   local: *;
 };
