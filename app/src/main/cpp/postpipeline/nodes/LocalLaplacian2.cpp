@@ -59,6 +59,7 @@ struct LocalLaplacian2 {
 
 #ifndef PHOTON_DISCOVER_TUNABLES
 #include "PostNodes.hpp"
+#include "../ClassicRemap.hpp"
 #include "down_rgb.hpp"
 #include "down_luma.hpp"
 #include "remap_packed.hpp"
@@ -80,22 +81,13 @@ class LocalLaplacian2 final : public DisplayNode {
     void run(PostState&) override;
 };
 
-constexpr int anchors = 24, samples = 512, maxLevels = 12;
+using classic::anchors;
+using classic::samples;
+constexpr int maxLevels = 12;
 SampledR32f remapLut(PostState& s, const settings::LocalLaplacian2& t) {
     const float sigma = std::clamp(t.midtone, .001f, 1.f);
     std::vector<float> values(samples * anchors);
-    for (int k = 0; k < anchors; ++k) {
-        float anchor = (k + .5f) / anchors;
-        for (int i = 0; i < samples; ++i) {
-            float c = float(i) / (samples - 1) - anchor;
-            float slope = c > 0 ? t.shadows : t.highlights;
-            float d = std::abs(c), w = std::min(d / (2 * sigma), 1.f);
-            float v = d > 2 * sigma ? sigma + slope * (d - sigma)
-                                    : sigma * 2 * (1 - w) * w + w * w * (sigma + sigma * slope);
-            v = anchor + (c > 0 ? v : -v) + t.detail * c * std::exp(-c * c / (2 * sigma * sigma / 3));
-            values[k * samples + i] = v;
-        }
-    }
+    classic::fill(values.data(), sigma, t.detail, t.shadows, t.highlights);
     return s.uploadSampledR32f(values, {samples, anchors});
 }
 
