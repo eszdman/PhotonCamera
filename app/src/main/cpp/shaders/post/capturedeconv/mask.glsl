@@ -1,4 +1,5 @@
 #define PACKED 0
+#include "highlight_edge.glsl"
 uniform sampler2D InputBuffer;
 uniform int originY;
 uniform ivec2 validSize;
@@ -61,17 +62,19 @@ float maskAt(ivec2 p) {
     // Estimate variance over the same 21-pixel footprint as the clip test.
     // Center first to avoid cancellation on bright, nearly uniform surfaces.
     float center = luminanceAt(p);
-    float sum = 0.0, squares = 0.0;
+    float sum = 0.0, squares = 0.0, peakDelta = 0.0;
     for (int y = -2; y <= 2; ++y) {
         ivec2 q = p + ivec2(0, y);
         vec3 d = vec3(luminanceAt(q - ivec2(1, 0)), luminanceAt(q),
                       luminanceAt(q + ivec2(1, 0))) - center;
         sum += dot(d, vec3(1.0));
         squares += dot(d, d);
+        peakDelta = max(peakDelta, max(max(d.x, d.y), d.z));
         if (abs(y) < 2) {
             vec2 ends = vec2(luminanceAt(q - ivec2(2, 0)), luminanceAt(q + ivec2(2, 0))) - center;
             sum += ends.x + ends.y;
             squares += dot(ends, ends);
+            peakDelta = max(peakDelta, max(ends.x, ends.y));
         }
     }
     float mean = center + sum / 21.0;
@@ -79,7 +82,7 @@ float maskAt(ivec2 p) {
     // Allow one standard error of sample variance for Gaussian noise (20 degrees of freedom).
     float noise = (noiseModel.x * mean + noiseModel.y) * (1.0 + sqrt(2.0 / 20.0));
     float confidence = max(variance - noise, 0.0) / max(variance + noise, 1e-20);
-    return contrastBlend(confidence);
+    return contrastBlend(confidence) * recoveredEdgeWeight(clipLevel, center, peakDelta);
 }
 void main() {
     loadTile();

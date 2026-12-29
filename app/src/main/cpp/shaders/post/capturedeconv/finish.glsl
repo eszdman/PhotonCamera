@@ -1,4 +1,5 @@
 #define PACKED 0
+#include "highlight_edge.glsl"
 #include <utils/import_capturedeconv_gaussian.glsl>
 uniform sampler2D InputBuffer;
 uniform sampler2D EstimateBuffer;
@@ -53,16 +54,19 @@ void main() {
     for (int lane = 0; lane < lanes; ++lane) {
         ivec2 p = ivec2(local.x * lanes + lane, local.y + outputY);
         if (p.x >= validSize.x) break;
+        vec4 original = texelFetch(InputBuffer, p, 0);
+        float before = dot(original.rgb, LUMA);
         float strength = blend[lane];
         if (useMask == 0) {
+            float peak = before;
             for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
                 if (x*x + y*y > 5) continue;
                 vec3 rgb = rgbAt(p + ivec2(x, y));
+                peak = max(peak, dot(rgb, LUMA));
                 if (max(rgb.r, max(rgb.g, rgb.b)) >= 0.95 * clipLevel) strength = 0.0;
             }
+            strength *= recoveredEdgeWeight(clipLevel, before, peak - before);
         }
-        vec4 original = texelFetch(InputBuffer, p, 0);
-        float before = dot(original.rgb, LUMA);
         float gain = before > 1e-7 ? mix(1.0, estimates[lane] / before, strength) : 1.0;
         imageStore(OutputBuffer, p, vec4(original.rgb * gain, original.a));
     }

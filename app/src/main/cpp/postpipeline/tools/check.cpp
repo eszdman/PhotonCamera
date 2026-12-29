@@ -3,6 +3,7 @@
 //
 
 #include "PostGraph.hpp"
+#include "ExposureCurve.hpp"
 #include "framework/CaptureTimings.hpp"
 #include "photon_histogram.hpp"
 #include "postpipeline/nodes/Histogram.hpp"
@@ -196,6 +197,250 @@ void checkPackedBayer2Float(photon::gpu::ComputeContext& context) {
     }
 }
 
+void checkRecoveredExposure() {
+    settings::AutoExposureCurve t;
+    const int n = t.histSize;
+    const std::array<float, 3> extent{2.f, 2.f, 2.f};
+    std::vector<uint32_t> hist(3 * n);
+    std::vector<float> scratch(3 * n);
+    for (int c = 0; c < 3; ++c) {
+        hist[c * n + n / 4] = 96000; // Bright frame, AE gain below one.
+        hist[c * n + 3 * n / 4] = 4000; // Textured snow at 1.5.
+    }
+    auto build = [&](bool recovered, float& white) {
+        std::array<float, 1024> lut{};
+        white = 1.f;
+        exposure::build(t, hist, extent, 1e-6, white, scratch,
+                        [&](int i, float v) { lut[i] = v; }, recovered);
+        return lut;
+    };
+    float oldWhite, white;
+    auto baseline = build(false, oldWhite);
+    auto lut = build(true, white);
+    require(white > 1.5f && white <= 2.f && std::is_sorted(lut.begin(), lut.end()),
+            "Recovered highlight LUT does not span the bright scene");
+    auto sample = [&](float x) { return lut[int(x / white * 1023)]; };
+    require(sample(1.45f) - sample(1.05f) > .1f && sample(1.45f) < 1.f,
+            "Recovered green collapsed to display white");
+    require(std::abs(sample(.25f) - baseline[int(.25f / oldWhite * 1023)]) < .003f,
+            "Highlight extension changed midtone exposure");
+    t.highlightCompression = false;
+    auto disabled = build(false, oldWhite);
+    require(build(true, white) == disabled && white == oldWhite, "Highlight compression toggle ignored");
+    t.highlightCompression = true;
+    hist[n + 3 * n / 4] = 1;
+    baseline = build(false, oldWhite);
+    require(build(true, white) == baseline && white == oldWhite, "One bright green sample changed exposure");
+}
+
+void checkConstrainedBayer2Float(photon::gpu::ComputeContext& context) {
+    constexpr Size size{70, 38}, packed = packedExtent(size); // Partial packed texel and 8x8 context tile.
+    constexpr struct {
+        int pattern;
+        Size offset;
+        bool highlight, enabled;
+        float plateau = 1.f;
+    } cases[] = {
+        {0, {0, 0}, true, true}, {1, {0, 1}, true, true}, {2, {1, 0}, true, true}, {3, {0, 0}, true, true},
+        {0, {0, 0}, true, false}, {0, {0, 0}, false, true},
+        // BGGR burst: highlights plateaued one FP16 step below 1 after merging.
+        {3, {0, 0}, true, true, .99951171875f},
+    };
+    for (const auto& test : cases) {
+        const Size phase{test.pattern % 2, test.pattern / 2};
+        constexpr float background[] = {.375f, .5f, .25f, .375f};
+        const float highlight[] = {.75f, test.plateau, test.plateau, test.plateau};
+        std::vector<uint16_t> raw(size.x * size.y);
+        for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x) {
+            const int u = x - phase.x, v = y - phase.y;
+            const bool lit = test.highlight && u >= 20 && u < 44 && v >= 10 && v < 26;
+            raw[y * size.x + x] = f32ToF16((lit ? highlight : background)[(u & 1) + 2 * (v & 1)]);
+        }
+        // Even near the rail, retain measured green when neither site clipped.
+        raw[(4 + phase.y) * size.x + 5 + phase.x] = f32ToF16(.96875f);
+        // Unspent red outside the old 3x3 mask grid: without the patch Opposed clamped this to 1.
+        raw[(36 + phase.y) * size.x + 68 + phase.x] = f32ToF16(.75f);
+        BayerSettings sensor;
+        sensor.cfaPattern = test.pattern;
+        if (!test.enabled) sensor.hlInpaintOpposed = false; // Exercise defaults otherwise.
+        LinearSettings settings;
+        settings.whitePoint = {.5f, 1.f, .75f};
+        auto& gpu = context.device();
+        auto seq = gpu.sequence();
+        PostState s{gpu, *seq, size, settings, {}, {}, {}};
+        s.mergedBayer = s.uploadPacked(raw.data(), size);
+        PostGraph graph;
+        graph.add(node::Bayer2Float, sensor, test.offset);
+        graph.runAll(s);
+        const auto words = s.readbackRgba({s.cfa.memory, packed});
+        auto sample = [&](int x, int y) {
+            return halfValue(uint16_t(words[2 * packed.x * y + x / 2] >> (16 * (x & 1))));
+        };
+        auto expect = [&](int u, int v, float expected) {
+            const float value = sample(u + test.offset.x, v + test.offset.y);
+            if (!(std::abs(value - expected) < .003f))
+                throw std::runtime_error("Constrained Bayer2Float pattern " + std::to_string(test.pattern) + " at " +
+                    std::to_string(u) + "," + std::to_string(v) + ": expected " + std::to_string(expected) +
+                    ", got " + std::to_string(value));
+        };
+        expect(5, 4, .96875f);
+        expect(68, 36, test.enabled ? 1.5f : 1.f);
+        expect(19, 10, .5f);
+        expect(18, 11, .25f);
+        if (test.highlight) {
+            // hue_adaptive.predict, patch [5:13,10:22] with replicated partial tiles.
+            // Probe both the interior and the corner where edge confidence differs.
+            expect(32, 16, test.enabled ? 1.5f : 1.f);
+            expect(33, 16, test.enabled ? 1.495662f : 1.f);
+            expect(32, 17, test.enabled ? 1.495662f : 1.f);
+            expect(33, 17, test.enabled ? 1.531990f : 1.f);
+            expect(21, 10, test.enabled ? 1.461913f : 1.f);
+            expect(21, 11, test.enabled ? 1.505783f : 1.f);
+        }
+        for (int y = 0; y < size.y; ++y) for (int x = 0; x < packed.x * 4; ++x) {
+            const int sx = x - test.offset.x + phase.x, sy = y - test.offset.y + phase.y;
+            if (x >= size.x || sx < 0 || sx >= size.x || sy < 0 || sy >= size.y)
+                require(sample(x, y) == 0.f, "Constrained Bayer2Float nonzero border or padding");
+        }
+    }
+
+    // Independent linear RGGB references from the adaptive model. Include a
+    // blue-only witness (Samsung), green-only witnesses, a lone saturated red
+    // with weak partners, and a warm wall where both greens reach the rail.
+    constexpr struct {
+        std::array<float, 3> white;
+        std::array<float, 4> input, expected;
+    } adaptiveCases[] = {
+        {{.70703125f, 1.f, .3125f}, {1.f, 1.f, 1.f, .75f}, {2.365417f, 2.366402f, 2.366402f, 2.4f}},
+        {{1.f, .38f, .79f}, {1.f, .61f, .61f, 1.f}, {1.563653f, 1.605263f, 1.605263f, 1.657892f}},
+        {{1.f, .38f, .79f}, {1.f, .19f, .19f, .175f}, {1.035f, .5f, .5f, .221519f}},
+        {{.70703125f, 1.f, .3125f}, {.875f, 1.f, 1.f, .375f}, {1.237569f, 1.218785f, 1.218785f, 1.2f}},
+    };
+    for (const auto& test : adaptiveCases) {
+        LinearSettings linear;
+        linear.whitePoint = {test.white[0], test.white[1], test.white[2]};
+        std::vector<uint16_t> sites(size.x * size.y);
+        for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x)
+            sites[y * size.x + x] = f32ToF16(test.input[(x & 1) + 2 * (y & 1)]);
+        auto& gpu = context.device();
+        auto seq = gpu.sequence();
+        PostState state{gpu, *seq, size, linear, {}, {}, {}};
+        state.mergedBayer = state.uploadPacked(sites.data(), size);
+        BayerSettings bayer;
+        PostGraph graph;
+        graph.add(node::Bayer2Float, bayer, Size{});
+        graph.runAll(state);
+        const auto pixels = state.readbackRgba({state.cfa.memory, packed});
+        for (int c = 0; c < 4; ++c) {
+            const auto word = pixels[2 * packed.x * (16 + c / 2) + 16];
+            const float value = halfValue(uint16_t(word >> (16 * (c & 1))));
+            if (!(std::abs(value - test.expected[c]) < .003f))
+                throw std::runtime_error("Adaptive Constrained plateau channel " + std::to_string(c) +
+                    ": expected " + std::to_string(test.expected[c]) + ", got " + std::to_string(value));
+        }
+    }
+
+    // At an overexposed lamp rim B rises sharply across the green pair.
+    // The green between a dark and a bright B should follow the local slope,
+    // not the other green on the bright side. Transposing swaps the two.
+    for (bool transpose : {false, true}) {
+        constexpr float edge[][4] = {{.53f, .68f, .68f, .17f}, {.91f, 1.f, 1.f, .625f},
+                                     {1.f, 1.f, 1.f, .925f}, {1.f, 1.f, 1.f, 1.f}};
+        std::vector<uint16_t> sites(size.x * size.y);
+        for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x) {
+            const int distance = transpose ? y / 2 - 8 : x / 2 - 16;
+            sites[y * size.x + x] = f32ToF16(edge[std::clamp(distance + 1, 0, 3)][(x & 1) + 2 * (y & 1)]);
+        }
+        LinearSettings linear;
+        linear.whitePoint = {.70703125f, 1.f, .3125f};
+        BayerSettings bayer;
+        auto& gpu = context.device();
+        auto seq = gpu.sequence();
+        PostState state{gpu, *seq, size, linear, {}, {}, {}};
+        state.mergedBayer = state.uploadPacked(sites.data(), size);
+        PostGraph graph;
+        graph.add(node::Bayer2Float, bayer, Size{});
+        graph.runAll(state);
+        const auto pixels = state.readbackRgba({state.cfa.memory, packed});
+        const float gr = halfValue(uint16_t(pixels[2 * packed.x * 16 + 16] >> 16));
+        const float gb = halfValue(uint16_t(pixels[2 * packed.x * 17 + 16]));
+        require(std::abs((transpose ? gr : gb) - 1.26f) < .01f && (transpose ? gb : gr) > 1.65f,
+                "Adaptive Constrained lost the green phase gradient at a blue-last rim");
+    }
+
+    // Coloured LED plateaus: a weak unspent partner rules out an abrupt
+    // rise toward neutral when the two green sites reach the sensor rail.
+    for (const auto& light : {std::array<float, 4>{.28f, 1.f, 1.f, .93f},
+                              std::array<float, 4>{1.f, 1.f, 1.f, .18f}}) {
+        LinearSettings linear;
+        linear.whitePoint = {.425f, 1.f, .60f};
+        BayerSettings bayer;
+        bayer.cfaPattern = 3;
+        std::vector<uint16_t> sites(size.x * size.y);
+        for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x)
+            sites[y * size.x + x] = f32ToF16(light[3 - (x & 1) - 2 * (y & 1)]);
+        auto& device = context.device();
+        auto sequence = device.sequence();
+        PostState state{device, *sequence, size, linear, {}, {}, {}};
+        state.mergedBayer = state.uploadPacked(sites.data(), size);
+        PostGraph test;
+        test.add(node::Bayer2Float, bayer, Size{});
+        test.runAll(state);
+        const auto pixels = state.readbackRgba({state.cfa.memory, packed});
+        const uint32_t top = pixels[2 * packed.x * 16 + 16];
+        const uint32_t bottom = pixels[2 * packed.x * 17 + 16];
+        for (auto green : {halfValue(uint16_t(top >> 16)), halfValue(uint16_t(bottom))})
+            require(green >= 1.f && green < 1.04f, "Constrained false green plateau under coloured light");
+        require(std::abs(halfValue(uint16_t(top)) - light[0] / .425f) < .003f &&
+                std::abs(halfValue(uint16_t(bottom >> 16)) - light[3] / .60f) < .003f,
+                "Constrained changed measured LED colour");
+    }
+
+    // Bright horizontal ramp: Gr is one photosite to the right of Gb.
+    // Both greens clipped, but the red and blue planes still measure the slope.
+    {
+        LinearSettings linear;
+        linear.whitePoint = {.5f, 1.f, .5f};
+        BayerSettings bayer;
+        std::vector<uint16_t> ramp(size.x * size.y);
+        for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x) {
+            const float value = std::clamp(1.25f + (x - 32) * .125f, 1.f, 1.625f);
+            ramp[y * size.x + x] = f32ToF16((x ^ y) & 1 ? 1.f : .5f * value);
+        }
+        auto& device = context.device();
+        auto sequence = device.sequence();
+        PostState state{device, *sequence, size, linear, {}, {}, {}};
+        state.mergedBayer = state.uploadPacked(ramp.data(), size);
+        PostGraph test;
+        test.add(node::Bayer2Float, bayer, Size{});
+        test.runAll(state);
+        const auto pixels = state.readbackRgba({state.cfa.memory, packed});
+        const float gr = halfValue(uint16_t(pixels[2 * packed.x * 16 + 16] >> 16));
+        const float gb = halfValue(uint16_t(pixels[2 * packed.x * 17 + 16]));
+        require(std::abs(gr - 1.375f) < .003f && std::abs(gb - 1.25f) < .003f,
+                "Constrained lost phase detail on clipped green ramp");
+    }
+
+    // All sites spent at a custom sensor rail: a neutral endpoint before lens shading.
+    // Different green gains must be averaged, then the RGB mean normalized exactly once.
+    BayerSettings sensor;
+    sensor.hlClip = .5f;
+    sensor.gainMap = {0x41004200, 0x3c003e00}; // (3, 2.5, 1.5, 1) -> (1.5, 1, .5)
+    LinearSettings settings;
+    settings.whitePoint = {.5f, 1.f, .75f};
+    std::vector<uint16_t> raw(size.x * size.y, f32ToF16(sensor.hlClip));
+    auto& gpu = context.device();
+    auto seq = gpu.sequence();
+    PostState s{gpu, *seq, size, settings, {}, {}, {}};
+    s.mergedBayer = s.uploadPacked(raw.data(), size);
+    PostGraph graph;
+    graph.add(node::Bayer2Float, sensor, Size{});
+    graph.runAll(s);
+    const auto words = s.readbackRgba({s.cfa.memory, packed});
+    require(words[0] == 0x3c003e00 && words[2 * packed.x] == 0x38003c00,
+            "Constrained Bayer2Float sensor rail or lens shading mismatch");
+}
+
 void checkKernelBayerRepair(photon::gpu::ComputeContext& context) {
     constexpr Size size{70, 18}; // Cross a 64-site workgroup and end on a partial texel.
     std::vector<uint16_t> expected(size.x * size.y);
@@ -227,6 +472,38 @@ void checkKernelBayerRepair(photon::gpu::ComputeContext& context) {
         const uint16_t sample = uint16_t(words[2 * packed.x * y + x / 2] >> (16 * (x & 1)));
         if (x >= size.x) require(sample == 0, "Nonzero Bayer repair padding");
         else require(sample == expected[y * size.x + x], "CFA repair missed an impulse or changed another phase");
+    }
+}
+
+void checkRecoveredHighlightEdge(photon::gpu::ComputeContext& context) {
+    // A bright lamp on a darker wall. Recovered white is above 1 but below
+    // the sensor's WB ceiling (3.2), so the ordinary clip mask misses this edge.
+    constexpr Size size{64, 32};
+    std::vector<uint16_t> input(4 * size.x * size.y);
+    for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x) {
+        const float v = x < 31 ? .125f : x == 31 ? .21f : x == 32 ? .70f : 1.5f;
+        const int i = 4 * (y * size.x + x);
+        input[i] = input[i + 1] = input[i + 2] = f32ToF16(v);
+        input[i + 3] = f32ToF16(1.f);
+    }
+    auto& gpu = context.device();
+    for (float radius : {.75f, 1.5f}) for (float ratio : {0.f, .2f}) {
+        auto seq = gpu.sequence();
+        LinearSettings linear;
+        linear.noiseS = linear.noiseO = 0.f;
+        PostState s{gpu, *seq, size, linear, {}, {}, {}};
+        s.rawClipLevel = 3.2f;
+        s.rgb = {s.uploadHalf(input.data(), size, 4), size};
+        s.destination = s.rgba(size);
+        settings::DeconvolutionSharpening tuning;
+        tuning.radius = radius;
+        tuning.contrastRatio = ratio;
+        PostGraph graph;
+        graph.add(node::DeconvolutionSharpening, tuning, 1.f);
+        graph.runAll(s);
+        const auto result = s.readbackRgba(s.rgb);
+        const float edge = halfValue(uint16_t(result[2 * (16 * size.x + 31)]));
+        require(std::abs(edge - .21f) < .001f, "Sharpening introduced a dark halo beside a recovered highlight");
     }
 }
 
@@ -570,6 +847,9 @@ int main(int argc, char** argv) try {
     checkHistogram(context, {103, 101}); // Odd sample width: ignore the last half-word of each row.
     checkHistogram(context, {1, 1});
     checkPackedBayer2Float(context);
+    checkConstrainedBayer2Float(context);
+    checkRecoveredHighlightEdge(context);
+    checkRecoveredExposure();
     checkKernelBayerRepair(context);
     checkPostLifetimes(context);
     DisplaySettings display;
@@ -668,7 +948,7 @@ int main(int argc, char** argv) try {
     checkFinite(renderLinear(context, image, cfa, s));
     s.demosaicing = Demosaicing::quad;
     checkFinite(renderMergedLinear(context, image, raw, sensor, s));
-    // Exercise the clipped-cell mask, row readback and highlight shader.
+    // Exercise the highlight switch through white balance and AMaZE.
     s.demosaicing = Demosaicing::amaze;
     s.denoise = false;
     s.whitePoint = {.35f, 1.f, .8f};
@@ -677,7 +957,7 @@ int main(int argc, char** argv) try {
     checkFinite(repaired);
     sensor.hlInpaintOpposed = false;
     require(repaired != renderMergedLinear(context, image, raw, sensor, s),
-            "opposed highlight switch had no effect");
+            "Bayer highlight switch had no effect");
     PostPipelineSettings options;
     require(options.linearSettings().demosaicing == Demosaicing::tca3fast, "default Bayer demosaicing");
     options.linear.noiseS = .0001f;

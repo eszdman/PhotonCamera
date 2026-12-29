@@ -145,6 +145,12 @@ post_fragment(esd3d2_radial "${post_shader_dir}/denoise/esd3d2_steered.glsl"
     --packed2 GradBuffer --define ESD_PEEL_AXES=1 --define ESD_RADIUS_MODE=1)
 post_fragment(esd3d2_adaptive "${post_shader_dir}/denoise/esd3d2_steered.glsl"
     --define ESD_PEEL_AXES=1 --define ESD_RADIUS_MODE=2)
+set(hl_dir "${post_shader_dir}/Bayer2Float")
+post_fragment(hl_tiles "${hl_dir}/constrained_tiles.glsl" --compute 8 8 --packed4 InputBuffer --zero-border InputBuffer)
+post_fragment(hl_context "${hl_dir}/constrained_filter.glsl" --compute 8 8 --define REGION=1)
+post_fragment(hl_box "${hl_dir}/constrained_filter.glsl" --compute 8 8)
+post_fragment(hl_finish "${hl_dir}/constrained_finish.glsl" --compute 8 8 --packed4 InputBuffer --zero-border InputBuffer
+    --packed4 Calibrated --linear-sampler Field --linear-sampler Region --linear-sampler GainMap)
 post_fragment(tofloat_bayer "${post_shader_dir}/Bayer2Float/tofloat.glsl" --zero-border InputBuffer
     --packed4 InputBuffer --packed4 Output)
 post_fragment(mask_bayer "${post_shader_dir}/Bayer2Float/opposedmask.glsl" --compute 8 8 --packed4 u_raw --word-image MaskOut:write)
