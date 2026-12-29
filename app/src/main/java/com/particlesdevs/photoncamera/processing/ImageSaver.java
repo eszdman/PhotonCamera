@@ -339,21 +339,43 @@ public class ImageSaver {
 
         public static boolean saveSingleRaw(Path dngFilePath,
                                             ByteBuffer buffer, Parameters parameters) {
-            DngCreator dngCreator = new DngCreator();
-            dngCreator.setParameters(parameters);
-            dngCreator.setCompression(true);
-            //dngCreator.setBinning(true);
             try {
-                OutputStream outputStream = Files.newOutputStream(dngFilePath);
-                dngCreator.writeBuffer(outputStream, buffer, parameters.rawSize.x, parameters.rawSize.y);
-                outputStream.close();
+                DngCreator dngCreator = new DngCreator();
+                try {
+                    dngCreator.setParameters(parameters);
+                    dngCreator.setCompression(true);
+                    try (OutputStream output = Files.newOutputStream(dngFilePath)) {
+                        dngCreator.writeBuffer(output, buffer, parameters.rawSize.x, parameters.rawSize.y);
+                    }
+                } finally {
+                    dngCreator.close();
+                }
+                return true;
             } catch (IOException e) {
-                e.printStackTrace();
+                logDngFailure(dngFilePath, e);
                 return false;
-            } finally {
-                dngCreator.close();
+            } catch (RuntimeException e) {
+                // DngCreator wraps stream write failures. Preserve the caller's error handling.
+                logDngFailure(dngFilePath, e);
+                throw e;
             }
-            return true;
+        }
+
+        static void logDngFailure(Path path, Exception failure) {
+            String directory;
+            try {
+                Path parent = path.toAbsolutePath().getParent();
+                directory = parent == null ? "no parent" : parent
+                        + " exists=" + Files.exists(parent)
+                        + " isDirectory=" + Files.isDirectory(parent)
+                        + " readable=" + Files.isReadable(parent)
+                        + " writable=" + Files.isWritable(parent)
+                        + " usableBytes=" + parent.toFile().getUsableSpace();
+            } catch (RuntimeException probeFailure) {
+                // A denied directory probe must not hide the original save error.
+                directory = "unavailable (" + probeFailure + ")";
+            }
+            Log.e(TAG, "DNG save failed: path=" + path + " parent=" + directory, failure);
         }
     }
 }
