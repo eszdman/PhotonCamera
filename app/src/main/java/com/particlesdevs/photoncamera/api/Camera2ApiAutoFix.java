@@ -124,14 +124,12 @@ public class Camera2ApiAutoFix {
         for (Object keyObj : keys) {
             try {
                 if (keyObj instanceof CameraCharacteristics.Key<?>) {
-                    int mpy = 1;
                     CameraCharacteristics.Key<?> key = (CameraCharacteristics.Key<?>) keyObj;
-                    var hw_sensor_exposure_range = key.getName().contains("hw-sensor-exposure-range");
-                    var exposure_time_range = key.getName().contains("exposureTimeRange");
-                    if(hw_sensor_exposure_range){
-                        mpy = 1000;
-                    }
-                    if ((exposure_time_range || hw_sensor_exposure_range) && !key.getName().contains("android")) {
+                    String name = key.getName();
+                    if (name.startsWith("android.")) continue;
+                    boolean huaweiRange = name.endsWith("hw-sensor-exposure-range");
+                    if (huaweiRange || name.endsWith("exposureTimeRange")) {
+                        int mpy = huaweiRange ? 1000 : 1;
                         Object res = characteristics.get(key);
                         long[] vals = new long[2];
                         try {
