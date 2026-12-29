@@ -20,6 +20,7 @@ import java.util.Set;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.ALL_CAMERA_IDS_KEY;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.ALL_CAMERA_LENS_KEY;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERAS_PREFERENCE_FILE_NAME;
+import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERA_CACHE_VERSION_KEY;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERA_COUNT_KEY;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.ALL_DEVICES_NAMES_KEY;
 
@@ -78,6 +79,7 @@ public class SupportedDevice {
 
     private void clearCameraCache() {
         String camerasScope = CAMERAS_PREFERENCE_FILE_NAME.mValue;
+        mSettingsManager.remove(camerasScope, CAMERA_CACHE_VERSION_KEY);
         mSettingsManager.remove(camerasScope, ALL_CAMERA_IDS_KEY);
         mSettingsManager.remove(camerasScope, ALL_CAMERA_LENS_KEY);
         mSettingsManager.remove(camerasScope, CAMERA_COUNT_KEY);

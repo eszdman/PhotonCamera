@@ -101,6 +101,7 @@
     <string name="back_camera_ids" translatable="false">back_camera_ids</string>
     <string name="all_camera_lens" translatable="false">all_camera_lens</string>
     <string name="all_camera_count" translatable="false">all_camera_count</string>
+    <string name="camera_cache_version" translatable="false">camera_cache_version</string>
 
     <string name="_cameras" translatable="false">_cameras</string>
     <string name="_devices" translatable="false">_devices</string>

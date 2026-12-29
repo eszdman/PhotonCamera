@@ -1348,6 +1348,7 @@ public class PreferenceKeys {
         BACK_IDS_KEY(R.string.back_camera_ids),
         ALL_CAMERA_LENS_KEY(R.string.all_camera_lens),
         CAMERA_COUNT_KEY(R.string.all_camera_count),
+        CAMERA_CACHE_VERSION_KEY(R.string.camera_cache_version),
 
         /* SupportedDevice keys */
         DEVICES_PREFERENCE_FILE_NAME(R.string._devices),

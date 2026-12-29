@@ -26,7 +26,9 @@ import java.util.Set;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.ALL_CAMERA_IDS_KEY;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.ALL_CAMERA_LENS_KEY;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERAS_PREFERENCE_FILE_NAME;
+import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERA_CACHE_VERSION_KEY;
 import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERA_COUNT_KEY;
+import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERA_ID;
 
 /**
  * Responsible for Scanning all Camera IDs on a Device and Storing them in SharedPreferences as a {@link Set<String>}
@@ -34,6 +36,8 @@ import static com.particlesdevs.photoncamera.settings.PreferenceKeys.Key.CAMERA_
 public final class CameraManager2 {
     private static final String _CAMERAS = CAMERAS_PREFERENCE_FILE_NAME.mValue;
     private static final String TAG = "CameraManager2";
+    // Bump when camera discovery, routing or persisted lens metadata changes.
+    static final String CAMERA_CACHE_VERSION = "1";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private final Map<String, CameraLensData> mCameraLensDataMap = new LinkedHashMap<>();
     private final SettingsManager mSettingsManager;
@@ -41,12 +45,7 @@ public final class CameraManager2 {
      * This Set stores the set of all valid camera IDs as String,
      * to be saved in SharedPreferences
      */
-    private Set<String> mAllCameraIDsSet = new LinkedHashSet<>();
-    /**
-     * This Set stores the set of {@link CameraLensData} objects as JSON strings,
-     * to be saved in SharedPreferences
-     */
-    private Set<String> mCameraLensDataJSONSet = new LinkedHashSet<>();
+    private final Set<String> mAllCameraIDsSet = new LinkedHashSet<>();
 
     /**
      * Initialise this class.
@@ -67,31 +66,27 @@ public final class CameraManager2 {
         SpecificSetting sp = PhotonCamera.getSpecific().specificSetting;
         String[] ids = sp.cameraIDS;
         Log.d("CameraManager2", "Loaded ids:"+ Arrays.toString(ids));
-            if (!isLoaded()) {
-                if(ids == null)
-                    scanAllCameras(cameraManager);
-                else {
-                    for (String id : ids) {
-                        try {
-                            String physicalID = id;
-                            if(id.contains("-")){
-                                physicalID = id.split("-")[1];
-                            }
-                            CameraCharacteristics cameraCharacteristics = cameraManager.getCameraCharacteristics(physicalID);
-                            CameraLensData cameraLensData = createNewCameraLensData(id, cameraCharacteristics);
-                            mAllCameraIDsSet.add(id);
-                            mCameraLensDataMap.put(id, cameraLensData);
-                        } catch (Exception ignored) {
-                        }
-                    }
-                    findLensZoomFactor(mCameraLensDataMap);
+        boolean cached = loadIfCurrent(cameraManager, ids);
+        if (!cached && ids == null) {
+            scanAllCameras(cameraManager);
+        } else if (!cached) {
+            for (String id : ids) {
+                try {
+                    String physicalID = id.contains("-") ? id.split("-")[1] : id;
+                    CameraCharacteristics characteristics = cameraManager.getCameraCharacteristics(physicalID);
+                    CameraLensData lens = createNewCameraLensData(id, characteristics);
+                    mAllCameraIDsSet.add(id);
+                    mCameraLensDataMap.put(id, lens);
+                } catch (Exception ignored) {
                 }
-                //Override ID detection
-                save();
-            } else {
-                loadFromSave(cameraManager,ids);
             }
-            injectIszVirtualLenses();
+            findLensZoomFactor(mCameraLensDataMap);
+        }
+        // Explicit device profiles own their routes. Repair automatic scans, including
+        // installations that already cached a front sensor under the rear device.
+        boolean repaired = ids == null && usesCompositeIds() && resolveFrontCameras(cameraManager);
+        if (!cached || repaired) save();
+        injectIszVirtualLenses();
     }
     private void initExt(CameraManager cameraManager, String[] ids) {
         for (String id : ids) {
@@ -108,34 +103,83 @@ public final class CameraManager2 {
         }
     }
 
-    private boolean isLoaded(){
-        return mSettingsManager.isSet(_CAMERAS, ALL_CAMERA_IDS_KEY);
-    }
+    private boolean loadIfCurrent(CameraManager cameraManager, String[] ids) {
+        String version = mSettingsManager.getString(_CAMERAS, CAMERA_CACHE_VERSION_KEY, null);
+        if (!CAMERA_CACHE_VERSION.equals(version)) {
+            log("Rescanning cameras: cache version " + version + " -> " + CAMERA_CACHE_VERSION);
+            return false;
+        }
+        Set<String> cachedIds = mSettingsManager.getStringSet(_CAMERAS, ALL_CAMERA_IDS_KEY, null);
+        Set<String> lensJson = mSettingsManager.getStringSet(_CAMERAS, ALL_CAMERA_LENS_KEY, null);
+        if (cachedIds == null || cachedIds.isEmpty() || lensJson == null
+                || lensJson.size() != cachedIds.size()) return false;
 
-    private void loadFromSave(CameraManager cameraManager,String ids[]){
-        mAllCameraIDsSet = mSettingsManager.getStringSet(_CAMERAS, ALL_CAMERA_IDS_KEY, null);
-        //Retrieve the saved Set of CameraLensData JSON strings from SharedPreferences
-        mCameraLensDataJSONSet = mSettingsManager.getStringSet(_CAMERAS, ALL_CAMERA_LENS_KEY, null);
-        //Deserialize JSON and store CameraLensData objects into mCameraLensDataMap
-        mCameraLensDataJSONSet.forEach(jsonString -> {
+        mAllCameraIDsSet.addAll(cachedIds);
+        lensJson.forEach(jsonString -> {
             CameraLensData cameraLensData = GSON.fromJson(jsonString, CameraLensData.class);
             mCameraLensDataMap.put(cameraLensData.getCameraId(), cameraLensData);
         });
-        if(ids != null && mCameraLensDataJSONSet.size() < ids.length){
-            initExt(cameraManager,ids);
+        if (ids != null && lensJson.size() < ids.length) {
+            initExt(cameraManager, ids);
             save();
         }
+        return true;
+    }
+
+    private static boolean usesCompositeIds() {
+        return "samsung".equalsIgnoreCase(Build.BRAND) || "google".equalsIgnoreCase(Build.BRAND);
+    }
+
+    private boolean resolveFrontCameras(CameraManager manager) {
+        if (!FrontCameraResolver.needsResolution(mCameraLensDataMap)) {
+            // SharedPreferences sets are unordered. Keep the rear camera first for addIds().
+            for (CameraLensData lens : mCameraLensDataMap.values()) {
+                if (lens.getFacing() == CameraCharacteristics.LENS_FACING_FRONT) {
+                    mAllCameraIDsSet.remove(lens.getCameraId());
+                    mAllCameraIDsSet.add(lens.getCameraId());
+                }
+            }
+            return false;
+        }
+
+        // Unlike the numeric scan, this list contains independently openable devices.
+        // A logical front camera is valid here even when it has physical members.
+        List<CameraLensData> publicLenses = new ArrayList<>();
+        try {
+            for (String id : manager.getCameraIdList()) {
+                try {
+                    CameraCharacteristics chars = manager.getCameraCharacteristics(id);
+                    if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT) {
+                        publicLenses.add(createNewCameraLensData(id, chars));
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Cannot inspect camera " + id, e);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot enumerate public cameras", e);
+            return false;
+        }
+        if (publicLenses.isEmpty()) return false;
+
+        String selected = mSettingsManager.getString(_CAMERAS, CAMERA_ID, null);
+        String replacement = FrontCameraResolver.replaceFrontRoutes(mCameraLensDataMap, publicLenses, selected);
+        mAllCameraIDsSet.retainAll(mCameraLensDataMap.keySet());
+        mAllCameraIDsSet.addAll(mCameraLensDataMap.keySet());
+        if (replacement != null) mSettingsManager.set(_CAMERAS, CAMERA_ID, replacement);
+        log("Public front cameras: " + publicLenses);
+        return true;
     }
 
     private void scanAllCameras(CameraManager cameraManager) {
-        boolean isSamsung = Build.BRAND.equalsIgnoreCase("samsung") || Build.BRAND.equalsIgnoreCase("google");
+        boolean composite = usesCompositeIds();
             CameraLensData mainLensData = null;
             try {
                 mainLensData = createNewCameraLensData("0", cameraManager.getCameraCharacteristics("0"));
                 for (int num = 0; num < 121; num++) {
                     try {
                         String formatID = String.valueOf(num);
-                        if(isSamsung){
+                        if (composite) {
                             formatID = "0-" + formatID;
                         }
                         CameraCharacteristics cameraCharacteristics = cameraManager.getCameraCharacteristics(String.valueOf(num));
@@ -166,7 +210,7 @@ public final class CameraManager2 {
             for (int num = 0; num < 121; num++) {
                 try {
                     String formatID = String.valueOf(num);
-                    if(isSamsung){
+                    if (composite) {
                         formatID = "0-" + formatID;
                     }
                     CameraCharacteristics cameraCharacteristics = cameraManager.getCameraCharacteristics(String.valueOf(num));
@@ -191,7 +235,7 @@ public final class CameraManager2 {
                 for(int i = 0; i<2;i++){
                     try {
                         String formatID = String.valueOf(i);
-                        if(isSamsung){
+                        if (composite) {
                             formatID = "0-" + formatID;
                         }
                         CameraCharacteristics cameraCharacteristics = cameraManager.getCameraCharacteristics(String.valueOf(i));
@@ -247,13 +291,16 @@ public final class CameraManager2 {
     }
 
     private void save() {
+        if (mAllCameraIDsSet.isEmpty()) return;
         mSettingsManager.set(_CAMERAS, CAMERA_COUNT_KEY, mAllCameraIDsSet.size());
         mSettingsManager.set(_CAMERAS, ALL_CAMERA_IDS_KEY, mAllCameraIDsSet);
 
-        //Serialise CameraLensData objects to JSON and store them to mCameraLensDataJSONSet
-        mCameraLensDataMap.forEach((id, lensData) -> mCameraLensDataJSONSet.add(GSON.toJson(lensData)));
-        //Save mCameraLensDataJSONSet to SharedPreferences
-        mSettingsManager.set(_CAMERAS, ALL_CAMERA_LENS_KEY, mCameraLensDataJSONSet);
+        // Rebuild rather than appending to the cached set: replaced routes must stay gone.
+        Set<String> lensJson = new LinkedHashSet<>();
+        mCameraLensDataMap.forEach((id, lensData) -> lensJson.add(GSON.toJson(lensData)));
+        mSettingsManager.set(_CAMERAS, ALL_CAMERA_LENS_KEY, lensJson);
+        // Publish the version last so an interrupted upgrade is retried.
+        mSettingsManager.set(_CAMERAS, CAMERA_CACHE_VERSION_KEY, CAMERA_CACHE_VERSION);
     }
 
     //Getters===========================================================================================================
