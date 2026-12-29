@@ -3,6 +3,7 @@ package com.particlesdevs.photoncamera.processing;
 import android.media.Image;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -15,31 +16,29 @@ public class JPEGSaver extends DefaultSaver {
         super(processingEventsListener);
     }
 
-    public void addImage(Image image) {
-        ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+    @Override
+    public void addImage(Frame frame) {
         try {
-            IMAGE_BUFFER.add(getFrame(image));
-            byte[] bytes = new byte[buffer.remaining()];
-            if (IMAGE_BUFFER.size() == PhotonCamera.getCaptureController().mMeasuredFrameCnt && PhotonCamera.getSettings().getActiveFrameCount() != 1) {
-                Path jpgPath = ImagePath.newImageFilePath();
-                buffer.duplicate().get(bytes);
-                Files.write(jpgPath, bytes);
-
-//                hdrxProcessor.start(dngFile, jpgFile, IMAGE_BUFFER, mImage.getFormat(),
-//                        CaptureController.mCameraCharacteristics, CaptureController.mCaptureResult,
-//                        () -> clearImageReader(mReader));
-
-                IMAGE_BUFFER.clear();
-            }
-            if (PhotonCamera.getSettings().getActiveFrameCount() == 1) {
-                Path jpgPath = ImagePath.newImageFilePath();
+            Path jpgPath;
+            try (frame) {
+                Image image = frame.image();
+                ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+                IMAGE_BUFFER.add(getFrame(image));
+                byte[] bytes = new byte[buffer.remaining()];
+                if (IMAGE_BUFFER.size() == PhotonCamera.getCaptureController().mMeasuredFrameCnt && PhotonCamera.getSettings().getActiveFrameCount() != 1) {
+                    jpgPath = ImagePath.newImageFilePath();
+                    buffer.duplicate().get(bytes);
+                    Files.write(jpgPath, bytes);
+                    IMAGE_BUFFER.clear();
+                }
+                if (PhotonCamera.getSettings().getActiveFrameCount() != 1) return;
+                jpgPath = ImagePath.newImageFilePath();
                 IMAGE_BUFFER.clear();
                 buffer.get(bytes);
                 Files.write(jpgPath, bytes);
-                image.close();
-                processingEventsListener.onProcessingFinished("JPEG: Single Frame, Not Processed!");
-                processingEventsListener.notifyImageSavedStatus(true, jpgPath);
             }
+            processingEventsListener.onProcessingFinished("JPEG: Single Frame, Not Processed!");
+            processingEventsListener.notifyImageSavedStatus(true, jpgPath);
         } catch (IOException | NullPointerException e) {
             e.printStackTrace();
         }

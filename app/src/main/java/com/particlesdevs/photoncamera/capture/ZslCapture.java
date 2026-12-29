@@ -11,6 +11,7 @@ import android.os.Handler;
 import androidx.annotation.NonNull;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 import com.particlesdevs.photoncamera.util.Log;
 
 import java.util.ArrayDeque;
@@ -22,17 +23,25 @@ final class ZslCapture {
     private static final String TAG = "ZslCapture";
 
     interface Listener {
-        void onCaptured(List<Image> images, CaptureResult result, CaptureRequest request, boolean fromPreview);
+        void onCaptured(List<Frame> images, CaptureResult result, CaptureRequest request, boolean fromPreview);
     }
 
+    /** Borrow only until return: ZSL retains exclusive ownership of the image. */
+    interface PreviewTap {
+        void onPreviewImage(ImageReader reader, Image image);
+    }
+
+    private final PreviewTap tap;
     private final Listener listener;
     private final Runnable onAbort;
     private final Runnable onRefill;
-    private final ArrayDeque<Image> images = new ArrayDeque<>();
+    private final ArrayDeque<Frame> images = new ArrayDeque<>();
     private volatile boolean awaitingRefill;
-    private volatile OnDemandBurst active;
+    private OnDemandBurst active;
+    private long generation;
 
-    ZslCapture(Listener listener, Runnable onAbort, Runnable onRefill) {
+    ZslCapture(Listener listener, Runnable onAbort, Runnable onRefill, PreviewTap tap) {
+        this.tap = tap;
         this.listener = listener;
         this.onAbort = onAbort;
         this.onRefill = onRefill;
@@ -42,80 +51,88 @@ final class ZslCapture {
         return awaitingRefill;
     }
 
-    void clear() {
-        synchronized (images) {
-            while (!images.isEmpty()) images.removeFirst().close();
+    synchronized void clear() {
+        generation++;
+        awaitingRefill = false;
+        while (!images.isEmpty()) images.removeFirst().close();
+    }
+
+    private List<Frame> drain() {
+        List<Frame> frames = new ArrayList<>(images);
+        images.clear();
+        return frames;
+    }
+
+    synchronized void capturePreview(CaptureResult result, CaptureRequest request) {
+        awaitingRefill = true;
+        listener.onCaptured(drain(), result, request, true);
+    }
+
+    void onImageAvailable(CameraImageReader source, boolean onDemand) {
+        long token;
+        synchronized (this) {
+            token = generation;
         }
-    }
-
-    private List<Image> drain(boolean fromPreview) {
-        synchronized (images) {
-            List<Image> frames = new ArrayList<>(images);
-            images.clear();
-            if (fromPreview) awaitingRefill = true;
-            return frames;
-        }
-    }
-
-    void capturePreview(CaptureResult result, CaptureRequest request) {
-        listener.onCaptured(drain(true), result, request, true);
-    }
-
-    void onImageAvailable(ImageReader reader, boolean onDemand) {
-        Image image;
+        Frame frame = source.acquire();
+        if (frame == null) return;
+        boolean transferred = false;
         try {
-            image = reader.acquireNextImage();
-        } catch (IllegalStateException unavailable) {
-            // A large burst can still be copying when the preview refills. Retry next callback.
-            return;
+            // Don't hold the ring lock during preview analysis. Retirement may run here.
+            if (!onDemand) tap.onPreviewImage(source.reader(), frame.image());
+            synchronized (this) {
+                if (token != generation || source.isRetired() || (onDemand && active == null)) return;
+                images.addLast(frame);
+                transferred = true;
+                if (onDemand) {
+                    active.maybeFinish();
+                    return;
+                }
+                if (awaitingRefill) {
+                    awaitingRefill = false;
+                    onRefill.run();
+                }
+                int maxFrames = Math.min(PhotonCamera.getSettings().getActiveFrameCount(), 37);
+                while (images.size() > maxFrames) images.removeFirst().close();
+            }
+        } finally {
+            if (!transferred) frame.close();
         }
-        if (image == null) return;
-        if (onDemand) {
-            OnDemandBurst burst = active;
-            if (burst == null) {
-                image.close();
+    }
+
+    void captureOnDemand(CameraImageReader source, CameraCaptureSession session,
+                         List<CaptureRequest> requests, Handler handler) {
+        OnDemandBurst burst = new OnDemandBurst(requests.size(), handler);
+        synchronized (this) {
+            if (source == null || source.isRetired()) {
+                onAbort.run();
                 return;
             }
-            synchronized (images) {
-                images.addLast(image);
-            }
-            burst.maybeFinish();
-            return;
+            active = burst;
         }
-        // Keep refilling during encoding so the next tap doesn't wait for a whole window.
-        synchronized (images) {
-            images.addLast(image);
-            if (awaitingRefill) {
-                awaitingRefill = false;
-                onRefill.run();
-            }
-            int maxFrames = Math.min(PhotonCamera.getSettings().getActiveFrameCount(), 37);
-            while (images.size() > maxFrames) images.removeFirst().close();
-        }
-    }
-
-    void captureOnDemand(CameraCaptureSession session, List<CaptureRequest> requests, Handler handler) {
-        OnDemandBurst burst = new OnDemandBurst(requests.size(), handler);
-        active = burst;
         try {
             session.captureBurst(requests, burst, handler);
         } catch (Exception e) {
             Log.e(TAG, "on-demand ZSL burst failed", e);
-            active = null;
-            onAbort.run();
+            synchronized (this) {
+                if (active != burst) return;
+                active = null;
+                clear();
+                onAbort.run();
+            }
             return;
         }
         // Watchdog for devices that never send a sequence callback.
         if (handler != null) handler.postDelayed(burst::finish, 2000L + requests.size() * 200L);
     }
 
-    void finishOnClose(Handler handler) {
-        OnDemandBurst burst = active;
-        if (handler != null && burst != null) handler.post(burst::finish);
+    // Atomically hand off any partial capture before the handler stops or a new ring opens.
+    synchronized void finishOnClose() {
+        if (active != null) active.finish();
+        clear();
     }
 
     // Identity guards late results and timers from an earlier burst. Camera callbacks and
-    // finish run on the background handler; either images or results can arrive first.
+    // teardown can race; both publish results and drain frames under the ring lock.
     private final class OnDemandBurst extends CameraCaptureSession.CaptureCallback {
         private final int target;
         private final Handler handler;
@@ -130,12 +147,14 @@ final class ZslCapture {
 
         @Override public void onCaptureCompleted(@NonNull CameraCaptureSession session,
                 @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
-            if (active != this) return;
-            PhotonCamera.getGyro().recordCaptureResult(result, CaptureController.mCameraCharacteristics);
-            lastResult = result;
-            lastRequest = request;
-            results++;
-            maybeFinish();
+            synchronized (ZslCapture.this) {
+                if (active != this) return;
+                PhotonCamera.getGyro().recordCaptureResult(result, CaptureController.mCameraCharacteristics);
+                lastResult = result;
+                lastRequest = request;
+                results++;
+                maybeFinish();
+            }
         }
 
         @Override public void onCaptureSequenceCompleted(@NonNull CameraCaptureSession session,
@@ -144,25 +163,24 @@ final class ZslCapture {
         }
 
         void maybeFinish() {
-            if (results < target) return;
-            synchronized (images) {
-                if (images.size() < target) return;
-            }
-            finish();
+            if (results >= target && images.size() >= target) finish();
         }
 
         void finish() {
-            if (active != this) return;
-            active = null;
-            if (results == 0) {
-                Log.w(TAG, "on-demand ZSL: no capture results, aborting");
-                onAbort.run();
-                return;
+            synchronized (ZslCapture.this) {
+                if (active != this) return;
+                active = null;
+                if (results == 0) {
+                    Log.w(TAG, "on-demand ZSL: no capture results, aborting");
+                    clear();
+                    onAbort.run();
+                    return;
+                }
+                List<Frame> frames = drain();
+                Log.d(TAG, "on-demand ZSL burst finished: " + frames.size() + "/" + target
+                        + " frames, " + results + " results");
+                listener.onCaptured(frames, lastResult, lastRequest, false);
             }
-            List<Image> frames = drain(false);
-            Log.d(TAG, "on-demand ZSL burst finished: " + frames.size() + "/" + target
-                    + " frames, " + results + " results");
-            listener.onCaptured(frames, lastResult, lastRequest, false);
         }
     }
 }

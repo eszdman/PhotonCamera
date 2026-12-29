@@ -8,6 +8,7 @@ import android.media.Image;
 import com.particlesdevs.photoncamera.api.CameraMode;
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 import com.particlesdevs.photoncamera.capture.ZoomController;
 import com.particlesdevs.photoncamera.control.GyroBurst;
 import com.particlesdevs.photoncamera.processing.processor.HdrxProcessor;
@@ -55,28 +56,31 @@ public final class RawBurst implements AutoCloseable {
     }
 
     /** Copy the newest requested images in parallel, retaining their original order. */
-    public void copyImages(List<Image> images, int limit, ZoomController zoom) {
+    public void copyImages(List<Frame> images, int limit, ZoomController zoom) {
         int skip = limit > 0 ? Math.max(0, images.size() - limit) : 0;
         for (int i = 0; i < skip; i++) images.get(i).close();
         int count = images.size() - skip;
         if (count == 0) return;
-        Image first = images.get(skip);
+        Image first = images.get(skip).image();
         ZoomController.CropRegion crop = zoom.isZoomed()
                 ? zoom.computeCropRegion(first.getWidth(), first.getHeight()) : null;
         boolean binning = PhotonCamera.getSettings().binning;
         List<Future<ImageFrame>> copies = new ArrayList<>(count);
-        for (int i = skip; i < images.size(); i++) {
-            Image image = images.get(i);
-            copies.add(COPY_POOL.submit(() -> {
-                try {
-                    int white = count > 1 ? ImageFrame.burstWhiteLevel(image.getFormat()) : 0;
-                    return RawFrameCopier.copy(image, crop, binning, true, white);
-                } finally {
-                    image.close();
-                }
-            }));
+        try {
+            for (int i = skip; i < images.size(); i++) {
+                Frame frame = images.get(i);
+                copies.add(COPY_POOL.submit(() -> {
+                    try (frame) {
+                        Image image = frame.image();
+                        int white = count > 1 ? ImageFrame.burstWhiteLevel(image.getFormat()) : 0;
+                        return RawFrameCopier.copy(image, crop, binning, true, white);
+                    }
+                }));
+            }
+        } finally {
+            // Even a partial submission must join before queue cleanup closes all handles.
+            collectCopies(copies);
         }
-        collectCopies(copies);
     }
 
     // Wait for every reader even on failure so the caller can safely release all sources.

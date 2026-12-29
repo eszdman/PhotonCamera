@@ -1,7 +1,6 @@
 package com.particlesdevs.photoncamera.capture;
 
-import android.media.Image;
-
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 import com.particlesdevs.photoncamera.processing.RawBurst;
 import com.particlesdevs.photoncamera.processing.ZslShot;
 import com.particlesdevs.photoncamera.util.Log;
@@ -62,7 +61,7 @@ final class ZslShotQueue {
     }
 
     /** Transfer a reserved capture to the copy worker, releasing camera images before encoding. */
-    void submit(Executor executor, ZslShot shot, List<Image> images, Consumer<RawBurst> prepare) {
+    void submit(Executor executor, ZslShot shot, List<Frame> images, Consumer<RawBurst> prepare) {
         try {
             executor.execute(() -> {
                 long bytes;
@@ -76,7 +75,7 @@ final class ZslShotQueue {
                     return;
                 } finally {
                     // Also covers images skipped before submission or on camera teardown.
-                    for (Image image : images) image.close();
+                    for (Frame frame : images) frame.close();
                 }
                 if (shot.burst.frames.isEmpty()) {
                     Log.w("ZslShotQueue", "ZSL: no usable frames");
@@ -86,7 +85,7 @@ final class ZslShotQueue {
                 enqueue(bytes, shot);
             });
         } catch (RejectedExecutionException e) {
-            for (Image image : images) image.close();
+            for (Frame frame : images) frame.close();
             cancelCapture();
         }
     }

@@ -29,6 +29,7 @@ import java.nio.ByteOrder;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.Arrays;
 
@@ -100,24 +101,30 @@ public class SpotWhiteBalanceHelper {
         }
         final int finalGravityRotation = initialGravityRotation;
 
-        captureController.captureSingleRawForMetering((image, captureResult) -> {
-            sExecutor.execute(() -> {
-                if (sequenceId != sMeasurementSequence.get()) {
-                    image.close();
-                    return;
-                }
-                try {
-                    processRawBayerImage(image, captureResult, captureController, clampedX, clampedY, viewW, viewH, finalGravityRotation, sequenceId, callback);
-                } catch (Exception e) {
-                    Log.e(TAG, "processRawBayerImage exception: " + e.getMessage());
-                    sMainHandler.post(() -> {
+        captureController.captureSingleRawForMetering((frame, captureResult) -> {
+            try {
+                sExecutor.execute(() -> {
+                    try (frame) {
                         if (sequenceId != sMeasurementSequence.get()) return;
-                        if (callback != null) callback.onSpotWbFailed();
-                    });
-                } finally {
-                    image.close();
-                }
-            });
+                        processRawBayerImage(frame.image(), captureResult, captureController,
+                                clampedX, clampedY, viewW, viewH, finalGravityRotation, sequenceId, callback);
+                    } catch (Exception e) {
+                        Log.e(TAG, "processRawBayerImage exception: " + e.getMessage());
+                        postMeasurementFailure(sequenceId, callback);
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                frame.close();
+                Log.e(TAG, "RAW spot WB worker rejected measurement", e);
+                postMeasurementFailure(sequenceId, callback);
+            }
+        });
+    }
+
+    private static void postMeasurementFailure(long sequenceId, SpotWbCallback callback) {
+        sMainHandler.post(() -> {
+            if (sequenceId != sMeasurementSequence.get()) return;
+            if (callback != null) callback.onSpotWbFailed();
         });
     }
 
@@ -348,10 +355,7 @@ public class SpotWhiteBalanceHelper {
 
         if (countQuads < 16) {
             Log.w(TAG, "RAW Spot WB rejected: Insufficient valid Bayer quads in ROI (valid=" + countQuads + ")");
-            sMainHandler.post(() -> {
-                if (sequenceId != sMeasurementSequence.get()) return;
-                if (callback != null) callback.onSpotWbFailed();
-            });
+            postMeasurementFailure(sequenceId, callback);
             return;
         }
 

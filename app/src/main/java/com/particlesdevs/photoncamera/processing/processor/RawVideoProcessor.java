@@ -12,6 +12,7 @@ import android.os.StatFs;
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.R;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 import com.particlesdevs.photoncamera.processing.DngCreator;
 import com.particlesdevs.photoncamera.processing.ImageSaver;
 import com.particlesdevs.photoncamera.processing.ProcessingEventsListener;
@@ -31,6 +32,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -312,17 +315,23 @@ public class RawVideoProcessor extends ProcessorBase {
         code[3] = bcd(seconds / 3600 % 24);
         return code;
     }
-    @SuppressLint("DefaultLocale")
-    public synchronized void videoCycle(Image image) {
-        // Mode changes can route queued camera images here before a recording starts.
-        if (!isRecording) {
-            image.close();
-            return;
-        }
-        if (isCrawMode()) {
-            videoCycleCraw(image);
-        } else {
-            videoCycleDng(image);
+    /** Takes ownership even for idle, dropped and failed frames. */
+    public synchronized void videoCycle(Frame frame) {
+        boolean handedOff = false;
+        try {
+            // Mode changes can route queued camera images here before a recording starts.
+            if (!isRecording) return;
+            if (isCrawMode()) {
+                Integer slot = acquireCrawSlot(frame.image());
+                if (slot != null) {
+                    handedOff = true;
+                    submitCrawFrame(frame, slot);
+                }
+            } else {
+                videoCycleDng(frame.image());
+            }
+        } finally {
+            if (!handedOff) frame.close();
         }
         videoCounter++;
         processingEventsListener.onProcessingChanged(buildStats());
@@ -396,14 +405,11 @@ public class RawVideoProcessor extends ProcessorBase {
                 rawBuffers[i] = ByteBuffer.allocateDirect(rawBufferCapacity);
             }
             Log.d(TAG, "DNG buffer allocated, size: " + dngBuffers[0].capacity());
-            image.close();
         } else {
             if (writeExecutor == null || dngBuffers[0] == null || rawBuffers == null) {
-                image.close();
                 return;
             }
             if (pendingWrites.get() >= writeBufferSize) {
-                image.close();
                 Log.d(TAG, "Dropped frame");
                 return;
             }
@@ -419,7 +425,6 @@ public class RawVideoProcessor extends ProcessorBase {
             rawSlot.clear();
             rawSlot.put(planeBuffer);
             rawSlot.flip();
-            image.close();
             pendingWrites.incrementAndGet();
             final String selectedPath = path;
             writeExecutor.execute(() -> {
@@ -446,16 +451,14 @@ public class RawVideoProcessor extends ProcessorBase {
      * The writer opens the container on its first successful encode, after
      * capture geometry is known, and never reopens it after a failure.
      */
-    private void videoCycleCraw(Image image) {
+    private Integer acquireCrawSlot(Image image) {
         if (writeExecutor == null || crawEncodeExecutor == null) {
-            image.close();
-            return;
+            return null;
         }
         int state = crawState.get();
         if (state == CRAW_INITIALIZING) {
             // Keep the ImageReader circulating until the writer validates the CFA.
-            image.close();
-            return;
+            return null;
         }
         if (state == CRAW_WAITING_FOR_GEOMETRY && crawState.compareAndSet(CRAW_WAITING_FOR_GEOMETRY, CRAW_READY)) {
             // Resolve geometry and anchor the camera, IMU, and audio timelines
@@ -478,73 +481,84 @@ public class RawVideoProcessor extends ProcessorBase {
                 crawState.set(CRAW_FAILED);
                 processingEventsListener.onProcessingError(PhotonCamera.getAppContext().getString(
                         R.string.craw_geometry_failed, t.getLocalizedMessage()));
-                image.close();
-                return;
+                return null;
             }
             state = CRAW_READY;
         }
         if (state != CRAW_READY) {
             // FAILED/ENDED: late callbacks after stop; never re-open the file.
-            image.close();
-            return;
+            return null;
         }
         // Steady-state admission: bounded by held Images (reader capacity - 2)
         // and by free encoded slots (write backlog).
         if (crawHeldImages.get() >= crawMaxInFlight || crawFreeSlots.isEmpty()) {
-            image.close();
             Log.d(TAG, "craw dropped frame");
-            return;
+            return null;
         }
         final Integer slot = crawFreeSlots.poll();
         if (slot == null) {
-            image.close();
-            return;
+            return null;
         }
         if (crawHeldImages.incrementAndGet() > crawMaxInFlight) {
             crawHeldImages.decrementAndGet();
             crawFreeSlots.add(slot);
-            image.close();
-            return;
+            return null;
         }
-        submitCrawFrame(image, slot);
+        return slot;
     }
 
-    private void submitCrawFrame(Image image, int slot) {
-        pendingWrites.incrementAndGet();
-        final long frameTs = image.getTimestamp();
-        // The first worker samples its already cropped/binned pixels. Future.get()
-        // publishes the encoded preview to the writer without retaining the Image.
-        record EncodedFrame(int length, long durationNs, CrawWriter.Preview preview) {}
-        final java.util.concurrent.Future<EncodedFrame> encoded = crawEncodeExecutor.submit(() -> {
+    private record EncodedFrame(int length, long durationNs, CrawWriter.Preview preview) {}
+
+    private EncodedFrame encodeCrawFrame(Frame frame, int slot, long frameTs) {
+        try (frame) {
             long encodeStart = System.nanoTime();
-            try {
-                CrawWriter.Preview preview = null;
-                if (frameTs == crawFirstFrameCameraTs) {
-                    // Don't hold the Image waiting for a late result or consume the writer's metadata.
-                    CaptureResult first;
-                    synchronized (crawResults) { first = crawResults.getOrDefault(frameTs, captureResult); }
-                    preview = CrawMetadata.videoPreview(characteristics, first, crawRaw10, cameraRotation);
-                }
-                ByteBuffer buffer = crawSlots[slot];
-                if (buffer == null) {
-                    buffer = ByteBuffer.allocateDirect(crawSlotCapacity);
-                    crawSlots[slot] = buffer;
-                }
-                ByteBuffer plane = image.getPlanes()[0].getBuffer();
-                int length = CrawWriter.encode(plane, crawWidth, crawHeight, crawStride,
-                        crawRaw10, crawCropTop, crawCropHeight, crawBin, crawCfa, crawCodec(), buffer, preview);
-                return new EncodedFrame(length, System.nanoTime() - encodeStart, preview);
-            } finally {
-                // Release the camera buffer right after encoding; disk IO
-                // proceeds independently on the writer thread.
-                image.close();
-                crawHeldImages.decrementAndGet();
+            CrawWriter.Preview preview = null;
+            if (frameTs == crawFirstFrameCameraTs) {
+                // Don't hold the Image waiting for a late result or consume the writer's metadata.
+                CaptureResult first;
+                synchronized (crawResults) { first = crawResults.getOrDefault(frameTs, captureResult); }
+                preview = crawMetadata.videoPreview(characteristics, first, captureResult, crawRaw10, cameraRotation);
             }
-        });
+            ByteBuffer buffer = crawSlots[slot];
+            if (buffer == null) {
+                buffer = ByteBuffer.allocateDirect(crawSlotCapacity);
+                crawSlots[slot] = buffer;
+            }
+            ByteBuffer plane = frame.image().getPlanes()[0].getBuffer();
+            int length = CrawWriter.encode(plane, crawWidth, crawHeight, crawStride,
+                    crawRaw10, crawCropTop, crawCropHeight, crawBin, crawCfa, crawCodec(), buffer, preview);
+            return new EncodedFrame(length, System.nanoTime() - encodeStart, preview);
+        } catch (IOException e) {
+            throw new CompletionException(e);
+        } finally {
+            crawHeldImages.decrementAndGet();
+        }
+    }
+
+    private void releaseCrawSlot(int slot) {
+        crawFreeSlots.add(slot);
+        pendingWrites.decrementAndGet();
+    }
+
+    private void submitCrawFrame(Frame frame, int slot) {
+        pendingWrites.incrementAndGet();
+        final long frameTs;
+        final CompletableFuture<EncodedFrame> encoded;
+        try {
+            frameTs = frame.image().getTimestamp();
+            encoded = CompletableFuture.supplyAsync(() -> encodeCrawFrame(frame, slot, frameTs), crawEncodeExecutor);
+        } catch (RuntimeException | Error e) {
+            crawHeldImages.decrementAndGet();
+            releaseCrawSlot(slot);
+            frame.close();
+            throw e;
+        }
+        // Once submitted, only the encoder can release the camera frame.
+        boolean writerAccepted = false;
         try {
             writeExecutor.execute(() -> {
                 try {
-                    final EncodedFrame result = encoded.get();
+                    final EncodedFrame result = encoded.join();
                     final int length = result.length();
                     // All container timestamps are relative to the first
                     // frame: long-uptime devices produce sensor timestamps
@@ -574,9 +588,9 @@ public class RawVideoProcessor extends ProcessorBase {
                         if (result.preview() != null) crawWriter.writePreview(result.preview(), ts);
                     }
                     CaptureResult matched = takeExactResult(frameTs);
-                    var frame = crawMetadata.frameObject(matched, frameTs, crawFirstFrameCameraTs, cameraRotation, crawWriter);
-                    crawDefects.writeFrame(frame, matched);
-                    String frameMetadata = frame.toString();
+                    var frameInfo = crawMetadata.frameObject(matched, frameTs, crawFirstFrameCameraTs, cameraRotation, crawWriter);
+                    crawDefects.writeFrame(frameInfo, matched);
+                    String frameMetadata = frameInfo.toString();
                     drainCrawImu();
                     drainCrawAudio();
                     long writeStart = System.nanoTime();
@@ -601,14 +615,14 @@ public class RawVideoProcessor extends ProcessorBase {
                     processingEventsListener.onProcessingError(PhotonCamera.getAppContext().getString(
                             R.string.craw_recording_failed, t.getLocalizedMessage()));
                 } finally {
-                    crawFreeSlots.add(slot);
-                    pendingWrites.decrementAndGet();
+                    releaseCrawSlot(slot);
                 }
             });
-        } catch (java.util.concurrent.RejectedExecutionException e) {
-            pendingWrites.decrementAndGet();
-            crawFreeSlots.add(slot);
-            // The encode task still runs and closes the Image.
+            writerAccepted = true;
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // The encoder may still be writing to the slot.
+        } finally {
+            if (!writerAccepted) encoded.whenComplete((result, error) -> releaseCrawSlot(slot));
         }
     }
 
@@ -789,6 +803,16 @@ public class RawVideoProcessor extends ProcessorBase {
 
     }
 
+    private static void awaitTermination(ExecutorService executor) {
+        if (executor == null) return;
+        boolean interrupted = false;
+        for (;;) {
+            try { if (executor.awaitTermination(1, TimeUnit.SECONDS)) break; }
+            catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
     public synchronized void videoEnd() {
         isRecording = false;
 
@@ -830,14 +854,11 @@ public class RawVideoProcessor extends ProcessorBase {
             }
             // Drain pending frames before finalizing the archive/container.
             executor.shutdown();
-            // Never release slots or close the native writer while queued work still uses them.
-            boolean interrupted = false;
-            for (;;) {
-                try { if (executor.awaitTermination(1, TimeUnit.SECONDS)) break; }
-                catch (InterruptedException e) { interrupted = true; }
-            }
-            if (interrupted) Thread.currentThread().interrupt();
         }
+        // A rejected write has no writer task waiting for its encoder. Drain both
+        // pools before releasing slots or allowing the next recording to start.
+        awaitTermination(encodeExecutor);
+        awaitTermination(executor);
         if (dngCreator != null) {
             dngCreator.close();
             dngCreator = null;

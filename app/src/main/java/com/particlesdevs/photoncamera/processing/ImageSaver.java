@@ -5,8 +5,6 @@ import android.graphics.Point;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
-import android.media.Image;
-import android.media.ImageReader;
 import android.os.SystemClock;
 import com.particlesdevs.photoncamera.util.Log;
 
@@ -14,6 +12,8 @@ import androidx.exifinterface.media.ExifInterface;
 
 import com.particlesdevs.photoncamera.api.ParseExif;
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.capture.CameraImageReader;
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 import com.particlesdevs.photoncamera.control.GyroBurst;
 import com.particlesdevs.photoncamera.processing.render.Parameters;
 import com.particlesdevs.photoncamera.util.Allocator;
@@ -74,35 +74,30 @@ public class ImageSaver {
         TunableInjector.inject(SETTINGS);
     }
 
-    public void initProcess(ImageReader mReader) {
+    public void initProcess(CameraImageReader source) {
         Log.v(TAG, "initProcess()");
-        if((frameCounter < desiredFrameCount) || desiredFrameCount == -1) {
-            Log.v(TAG, "initProcess() : called from \"" + Thread.currentThread().getName() + "\" Thread");
-            Image mImage;
-            try {
-                mImage = mReader.acquireNextImage();
-            } catch (Exception ignored) {
-                return;
+        Frame frame;
+        try {
+            frame = source.acquire();
+        } catch (Exception ignored) {
+            return;
+        }
+        if (frame == null) return;
+        boolean handedOff = false;
+        try {
+            if (frameCounter < desiredFrameCount || desiredFrameCount == -1) {
+                int format = frame.image().getFormat();
+                imageFormat = source.getImageFormat();
+                SaverImplementation saver = getImageSaver(format, implementation);
+                implementation = saver;
+                Log.d(TAG, "Implementation:" + saver);
+                saver.frameCount = desiredFrameCount;
+                saver.newBurst = newBurst;
+                handedOff = true;
+                saver.addImage(frame);
             }
-            if (mImage == null)
-                return;
-            int format = mImage.getFormat();
-            imageFormat = mReader.getImageFormat();
-            implementation = getImageSaver(format, implementation);
-            Log.d(TAG,"Implementation:" + implementation);
-            implementation.frameCount = desiredFrameCount;
-            implementation.newBurst = newBurst;
-            implementation.addImage(mImage);
-        } else {
-            Image mImage;
-            try {
-                mImage = mReader.acquireNextImage();
-            } catch (Exception ignored) {
-                return;
-            }
-            if (mImage == null)
-                return;
-            mImage.close();
+        } finally {
+            if (!handedOff) frame.close();
         }
         frameCounter++;
     }

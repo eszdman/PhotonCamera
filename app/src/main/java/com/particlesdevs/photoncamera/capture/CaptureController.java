@@ -126,7 +126,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import android.media.Image;
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
@@ -408,16 +408,23 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     public CameraDevice mCameraDevice;
     /*A {@link Handler} for running tasks in the background.*/
     public Handler mBackgroundHandler;
-    /*An {@link ImageReader} that handles still image capture.*/
-    public ImageReader mImageReaderPreview;
-    public ImageReader mImageReaderRaw;
+    // Output setup starts before the device-open semaphore is acquired.
+    private final Object readerLock = new Object();
+    private volatile CameraImageReader mImageReaderPreview;
+    private volatile CameraImageReader mImageReaderRaw;
+
+    @Nullable public Size getPreviewReaderSize() {
+        CameraImageReader preview = mImageReaderPreview;
+        return preview == null ? null : new Size(preview.reader().getWidth(), preview.reader().getHeight());
+    }
 
     /**
      * Capacity (maxImages) of the raw ImageReader. Raw video recording uses
      * this to bound the number of Images it may hold open simultaneously.
      */
     public int getRawImageReaderMaxImages() {
-        return mImageReaderRaw != null ? mImageReaderRaw.getMaxImages() : 3;
+        CameraImageReader raw = mImageReaderRaw;
+        return raw != null ? raw.reader().getMaxImages() : 3;
     }
 
     /*{@link CaptureRequest.Builder} for the camera preview*/
@@ -457,58 +464,52 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                                   int rotationDegrees, boolean mirror);
     }
 
+    private final RawPreviewAnalyzer rawPreview = new RawPreviewAnalyzer(zoomController);
+
+    /** The scope borrows linear counts only; the optional worker develops the viewfinder. */
+    public void setRawPreviewListeners(@Nullable RawHistogramListener correction,
+                                       @Nullable java.util.function.Consumer<int[]> histogram) {
+        rawPreview.setListeners(correction, histogram);
+    }
+
     private final ZslShotQueue zslQueue = new ZslShotQueue(this::notifyZslQueueChanged, this::reportZslError);
     private final ZslCapture zslCapture = new ZslCapture(this::processBufferedBurst, this::cancelZslCapture,
             () -> {
                 if (zslQueue.hasWork() && !zslQueue.isBlocked()) notifyZslQueueChanged();
-            });
+            }, rawPreview);
     private long zslCaptureTimeMs;
 
     public interface RawFrameCallback {
-        void onRawFrameAvailable(@NonNull Image image, CaptureResult result);
+        /** Takes ownership of the frame, including when metering is cancelled. */
+        void onRawFrameAvailable(@NonNull Frame frame, CaptureResult result);
     }
-    private volatile RawFrameCallback mPendingRawMeteringCallback = null;
+    private RawFrameCallback mPendingRawMeteringCallback; // guarded by readerLock
 
-    private final ImageReader.OnImageAvailableListener mOnYuvImageAvailableListener
-            = new ImageReader.OnImageAvailableListener() {
-        @Override
-        public void onImageAvailable(ImageReader reader) {
-            //mImageSaver.mImage = reader.acquireNextImage();
-            //mImageSaver.initProcess(reader);
-//            Message msg = new Message();
-//            msg.obj = reader;
-//            mImageSaver.processingHandler.sendMessage(msg);
-            //processExecutor.execute(() -> mImageSaver.initProcess(reader));
-            mImageSaver.initProcess(reader);
+    private void onRawImageAvailable(CameraImageReader source) {
+        RawFrameCallback cb;
+        synchronized (readerLock) {
+            if (source != mImageReaderRaw) return;
+            cb = mPendingRawMeteringCallback;
+            if (cb != null) mPendingRawMeteringCallback = null;
         }
-    };
-    private final ImageReader.OnImageAvailableListener mOnRawImageAvailableListener
-            = new ImageReader.OnImageAvailableListener() {
-
-        @Override
-        public void onImageAvailable(ImageReader reader) {
-            RawFrameCallback cb = mPendingRawMeteringCallback;
-            if (cb != null) {
-                mPendingRawMeteringCallback = null;
-                Image img = reader.acquireNextImage();
-                if (img != null) {
-                    cb.onRawFrameAvailable(img, mPreviewCaptureResult);
-                }
-                return;
-            }
-            if (isZslMode()) {
-                zslCapture.onImageAvailable(reader, isZslOnDemand());
-                return;
-            }
-            if (onUnlimited && !unlimitedStarted) return;
-            if (PhotonCamera.getSettings().getActiveFrameCount() == 1) {
-                mBackgroundHandler.post(() -> mImageSaver.initProcess(reader));
-            } else {
-                mImageSaver.initProcess(reader);
-            }
+        if (cb != null) {
+            Frame frame = source.acquire();
+            if (frame != null) cb.onRawFrameAvailable(frame, mPreviewCaptureResult);
+            return;
         }
-
-    };
+        if (isZslMode()) {
+            zslCapture.onImageAvailable(source, isZslOnDemand());
+            return;
+        }
+        if (onUnlimited && !unlimitedStarted) return;
+        ImageSaver saver = mImageSaver;
+        if (PhotonCamera.getSettings().getActiveFrameCount() == 1) {
+            Handler handler = mBackgroundHandler;
+            if (handler != null) handler.post(() -> saver.initProcess(source));
+        } else {
+            saver.initProcess(source);
+        }
+    }
     private Range<Integer> FpsRangeAuto;
     private int[] mCameraAfModes;
     private int mPreviewWidth;
@@ -690,6 +691,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             Integer state = result.get(CaptureResult.FLASH_STATE);
             mFlashed = state != null && state == CaptureResult.FLASH_STATE_PARTIAL || state == CaptureResult.FLASH_STATE_FIRED;
             mPreviewCaptureResult = result;
+            if (session == mCaptureSession) rawPreview.onPreviewResult(result);
             if (isZslMode()) PhotonCamera.getGyro().recordCaptureResult(result, mCameraCharacteristics);
             mPreviewCaptureRequest = request;
 
@@ -918,7 +920,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
 
     /**
      * Fills in {@link CaptureController#mCameraCharacteristicsMap} that is used in
-     * {@link CaptureController#UpdateCameraCharacteristics}.
+     * {@link #updateCameraCharacteristics}.
      */
     private void fillInCameraCharacteristics() {
         try {
@@ -1133,14 +1135,14 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      * @param width  The width of available size for camera preview
      * @param height The height of available size for camera preview
      */
-    private void setUpCameraOutputs(int width, int height) {
+    private void setUpCameraOutputs(int width, int height, int token) {
         try {
             mPreviewWidth = width;
             mPreviewHeight = height;
             String curID = PhotonCamera.getSettings().mCameraID;
             parseCameraIds(curID);
 
-            UpdateCameraCharacteristics(physicalID);
+            updateCameraCharacteristics(physicalID, token);
             //Thread thr = new Thread(mImageSaver);
             //thr.start();
         } catch (Exception e) {
@@ -1162,7 +1164,6 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     public void closeCamera(boolean openingGallery) {
         mCameraOpening.set(false);
         isCameraResumed = false;
-        zslCapture.finishOnClose(mBackgroundHandler);
         cancelLogicalZoom();
         mLogicalRenderRatio = 0f;
         // Cancel any queued/delayed lens switch and invalidate in-flight
@@ -1192,20 +1193,16 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             CameraDevice device = mCameraDevice;
             MediaRecorder recorder = mMediaRecorder;
             Surface previewSurface = surface;
-            ImageReader preview = isProcessing ? null : mImageReaderPreview;
-            ImageReader raw = isProcessing ? null : mImageReaderRaw;
+            Runnable releaseReaders = detachImageReaders();
             mCaptureSession = null;
             mCameraDevice = null;
             mMediaRecorder = null;
             surface = null;
-            if (preview != null) mImageReaderPreview = null;
-            if (raw != null) mImageReaderRaw = null;
             mState = STATE_CLOSED;
             Runnable release = () -> {
                 closeResource(session);
                 closeResource(device);
-                closeResource(preview);
-                closeResource(raw);
+                releaseReaders.run();
                 if (recorder != null) closeResource(recorder::release);
                 if (previewSurface != null) closeResource(previewSurface::release);
             };
@@ -1223,6 +1220,25 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             }
         } finally {
             if (!handedOff) mCameraOpenCloseLock.release();
+        }
+    }
+
+    /** Stop callbacks now; release the camera's ownership after closing the device. */
+    private Runnable detachImageReaders() {
+        synchronized (readerLock) {
+            CameraImageReader preview = mImageReaderPreview;
+            CameraImageReader raw = mImageReaderRaw;
+            if (preview != null) preview.retire();
+            if (raw != null) raw.retire();
+            mImageReaderPreview = null;
+            mImageReaderRaw = null;
+            mPendingRawMeteringCallback = null;
+            rawPreview.detach();
+            zslCapture.finishOnClose();
+            return () -> {
+                closeResource(preview);
+                closeResource(raw);
+            };
         }
     }
 
@@ -1950,26 +1966,12 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         if (mIsRecordingVideo) {
             finishVideoRecording(true);
         }
-        if (mCaptureSession != null) {
-            mCaptureSession.close();
-            mCaptureSession = null;
-        }
-        if (null != mCameraDevice) {
-            mCameraDevice.close();
-            mCameraDevice = null;
-        }
-        if (null != mImageReaderPreview) {
-            if (!isProcessing) {
-                mImageReaderPreview.close();
-                mImageReaderPreview = null;
-            }
-        }
-        if (null != mImageReaderRaw) {
-            if (!isProcessing) {
-                mImageReaderRaw.close();
-                mImageReaderRaw = null;
-            }
-        }
+        Runnable releaseReaders = detachImageReaders();
+        closeResource(mCaptureSession);
+        mCaptureSession = null;
+        closeResource(mCameraDevice);
+        mCameraDevice = null;
+        releaseReaders.run();
         if (null != mMediaRecorder) {
             mMediaRecorder.release();
             mMediaRecorder = null;
@@ -2026,7 +2028,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         // the preview session from them, so doing this after openCamera()
         // races the callback and can hand it null readers, which used to abort
         // session creation and strand the whole switch pipeline.
-        setUpOutputsAfterOpen();
+        setUpOutputsAfterOpen(token);
         boolean acquired = false;
         boolean issued = false;
         try {
@@ -2034,6 +2036,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 Log.e(TAG, "openCameraDevice(): lock timeout");
             } else {
                 acquired = true;
+                if (token != openToken.get() || !isCameraResumed) return;
                 mCameraOpening.set(true);
                 this.mCameraManager.openCamera(logicalID, makeStateCallback(token), mBackgroundHandler);
                 issued = true;
@@ -2198,7 +2201,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     }
 
     /** Post-open characteristic/output setup (mirrors the old restart tail). */
-    private void setUpOutputsAfterOpen() {
+    private void setUpOutputsAfterOpen(int token) {
         try {
             if (mCameraCharacteristics == null) {
                 if (mCameraCharacteristicsMap == null || mCameraCharacteristicsMap.isEmpty()) {
@@ -2207,7 +2210,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 mCameraCharacteristics = mCameraCharacteristicsMap.get(physicalID);
             }
             Size optimal = getPreviewOutputSize(getSafeDisplay(), mCameraCharacteristics, CameraFragment.mSelectedMode);
-            setUpCameraOutputs(optimal.getWidth(), optimal.getHeight());
+            setUpCameraOutputs(optimal.getWidth(), optimal.getHeight(), token);
             updatePreviewTransform();
         } catch (Exception e) {
             Log.e(TAG, Log.getStackTraceString(e));
@@ -2560,7 +2563,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 mMediaRecorder = new MediaRecorder();
             });
             cameraEventsListener.onOpenCamera(this.mCameraManager);
-            setUpCameraOutputs(width, height);
+            setUpCameraOutputs(width, height, token);
             updatePreviewTransform();
             if (!isCameraResumed) {
                 // The app was backgrounded while outputs were being set up.
@@ -2578,6 +2581,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     return;
                 }
                 acquired = true;
+                if (token != openToken.get() || !isCameraResumed) return;
                 // Split x-y, x - logical, y - physical
                 parseCameraIds(PhotonCamera.getSettings().mCameraID);
                 this.mCameraManager.openCamera(logicalID, makeStateCallback(token), mBackgroundHandler);
@@ -2632,20 +2636,23 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
     }
 
     private static ImageReader newTargetReader(Size size, int format, int maxImages) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && (PhotonCamera.getSettings().QuadBayer
+        // Keep Pixel buffers CPU-readable even when Quad Bayer is enabled.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && !Build.BRAND.equalsIgnoreCase("google")
+                && (PhotonCamera.getSettings().QuadBayer
                 || !(Build.BRAND.equalsIgnoreCase("oppo")
                 || Build.BRAND.equalsIgnoreCase("vivo")
                 || Build.BRAND.equalsIgnoreCase("oneplus")
                 || Build.BRAND.equalsIgnoreCase("realme")
                 || Build.BRAND.equalsIgnoreCase("iqoo")
-                || Build.BRAND.equalsIgnoreCase("nothing")
-                || Build.BRAND.equalsIgnoreCase("google")))) {
+                || Build.BRAND.equalsIgnoreCase("nothing")))) {
             return ImageReader.newInstance(size.getWidth(), size.getHeight(), format, maxImages, 0x00100000);
         }
         return ImageReader.newInstance(size.getWidth(), size.getHeight(), format, maxImages);
     }
 
-    public void UpdateCameraCharacteristics(String cameraId) {
+    private void updateCameraCharacteristics(String cameraId, int token) {
+        if (token != openToken.get() || !isCameraResumed) return;
         if (isVideoLogicalActive() && mLogicalMemberPhysical != null
                 && !mLogicalMemberPhysical.isEmpty()) {
             // Sensor specifics follow the active member stream; the logical
@@ -2700,18 +2707,28 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         else {
             preview = new Size(preview.getHeight()*aspect.getWidth()/aspect.getHeight(),preview.getHeight());
         }
-        if(mImageReaderPreview != null)
-            mImageReaderPreview.close();
-
-        mImageReaderPreview = ImageReader.newInstance(preview.getWidth(), preview.getHeight(), mPreviewTargetFormat, maxjpg);
-        mImageReaderPreview.setOnImageAvailableListener(mOnYuvImageAvailableListener, mBackgroundHandler);
-            mBufferSize = getPreviewOutputSize(getSafeDisplay(),characteristics,PhotonCamera.getSettings().selectedMode);
-
-        if(mImageReaderRaw != null)
-            mImageReaderRaw.close();
         CameraMode mode = PhotonCamera.getSettings().selectedMode;
-        mImageReaderRaw = createTargetReader(characteristics, map, vendor, target, maxjpg, mTargetFormat, mode);
-        mImageReaderRaw.setOnImageAvailableListener(mOnRawImageAvailableListener, mBackgroundHandler);
+        mBufferSize = getPreviewOutputSize(getSafeDisplay(), characteristics, mode);
+        synchronized (readerLock) {
+            if (token != openToken.get() || !isCameraResumed) return;
+            detachImageReaders().run();
+            // Each listener captures its own generation, including already queued notifications.
+            CameraImageReader yuv = new CameraImageReader(ImageReader.newInstance(
+                    preview.getWidth(), preview.getHeight(), mPreviewTargetFormat, maxjpg));
+            try {
+                mImageReaderPreview = yuv;
+                yuv.reader().setOnImageAvailableListener(ignored -> {
+                    if (!yuv.isRetired()) mImageSaver.initProcess(yuv);
+                }, mBackgroundHandler);
+                CameraImageReader raw = new CameraImageReader(
+                        createTargetReader(characteristics, map, vendor, target, maxjpg, mTargetFormat, mode));
+                mImageReaderRaw = raw;
+                raw.reader().setOnImageAvailableListener(ignored -> onRawImageAvailable(raw), mBackgroundHandler);
+            } catch (RuntimeException | Error e) {
+                detachImageReaders().run();
+                throw e;
+            }
+        }
         if (mTargetFormat == RAW_FORMAT && PhotonCamera.getSettings().frameCount != 1
                 && (mode == CameraMode.PHOTO || mode == CameraMode.NIGHT || mode == CameraMode.MOTION)) {
             int cfa = PhotonCamera.getSettings().cfaPattern;
@@ -3676,14 +3693,19 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         zslCapture.clear();
         // Drain any frames still queued in the RAW ImageReader to prevent them leaking
         // into the next non-ZSL capture's IMAGE_BUFFER
-        if (mImageReaderRaw != null) {
-            Image stale;
-            try {
-                while ((stale = mImageReaderRaw.acquireNextImage()) != null) stale.close();
-            } catch (Exception ignored) {}
+        CameraImageReader raw = mImageReaderRaw;
+        if (raw != null) {
+            Frame stale;
+            while ((stale = raw.acquire()) != null) stale.close();
         }
-        if (isZslStreamingEnabled()) {
-            mPreviewRequestBuilder.addTarget(mImageReaderRaw.getSurface());
+        synchronized (readerLock) {
+            if (raw != mImageReaderRaw) throw new IllegalStateException("RAW reader replaced during setup");
+            if (raw != null && isZslStreamingEnabled()) {
+                mPreviewRequestBuilder.addTarget(raw.getSurface());
+                rawPreview.setSource(raw.reader(), mCameraCharacteristics, physicalID);
+            } else {
+                rawPreview.detach();
+            }
         }
         mInitialMeteringAF = mPreviewRequestBuilder.get(CONTROL_AF_REGIONS);
         mPreviewMeteringAF = mInitialMeteringAF;
@@ -3887,7 +3909,10 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                     mMeasuredFrameCnt = finalFrameCount;
                     burst = false;
                     //Surface texture related
-                    activity.runOnUiThread(() -> UpdateCameraCharacteristics(physicalID));
+                    int token = openToken.get();
+                    activity.runOnUiThread(() -> {
+                        if (session == mCaptureSession) updateCameraCharacteristics(physicalID, token);
+                    });
                     if (!isDualSession)
                         unlockFocus();
                     else
@@ -4010,7 +4035,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         }
         burst = true;
         Log.d(TAG, "on-demand ZSL burst: " + frameCount + " frames at " + fpsRange);
-        zslCapture.captureOnDemand(mCaptureSession, requests, mBackgroundHandler);
+        zslCapture.captureOnDemand(mImageReaderRaw, mCaptureSession, requests, mBackgroundHandler);
     }
 
     /**
@@ -4043,7 +4068,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         return builder.build();
     }
 
-    private void processBufferedBurst(List<Image> images, CaptureResult result, CaptureRequest request,
+    private void processBufferedBurst(List<Frame> images, CaptureResult result, CaptureRequest request,
                                       boolean fromPreview) {
         burst = false;
         CaptureResult captureResult = result != null ? result : mPreviewCaptureResult;
@@ -4263,7 +4288,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
             mImageSaver.setFrameCount(frameCount);
 //            final int[] burstcount = {0, 0, frameCount};
             /*if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                mImageReaderRaw.discardFreeBuffers();
+                mImageReaderRaw.reader().discardFreeBuffers();
             }*/
             Log.d(TAG, "CaptureStarted!");
 
@@ -5490,7 +5515,9 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
      * Guarded against buffer contention and fully non-blocking in continuous ZSL mode.
      */
     public void captureSingleRawForMetering(RawFrameCallback callback) {
-        if (mCameraDevice == null || mCaptureSession == null || mImageReaderRaw == null) {
+        CameraImageReader source = mImageReaderRaw;
+        CameraCaptureSession session = mCaptureSession;
+        if (mCameraDevice == null || session == null || source == null) {
             return;
         }
         // 1. Safety guard: reject measurement if camera is busy capturing or processing HDR bursts
@@ -5503,7 +5530,9 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
         // the next streaming frame with 0ms freeze. On-demand ZSL has no
         // continuous stream, so it falls through to the single-shot path.
         if (isZslStreamingEnabled()) {
-            mPendingRawMeteringCallback = callback;
+            synchronized (readerLock) {
+                if (source == mImageReaderRaw) mPendingRawMeteringCallback = callback;
+            }
             return;
         }
 
@@ -5532,7 +5561,7 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 builder = mCameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             }
 
-            builder.addTarget(mImageReaderRaw.getSurface());
+            builder.addTarget(source.getSurface());
 
             if (mPreviewExposureTime > 0) {
                 builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, mPreviewExposureTime);
@@ -5541,10 +5570,15 @@ public class CaptureController implements MediaRecorder.OnInfoListener {
                 builder.set(CaptureRequest.SENSOR_SENSITIVITY, mPreviewIso);
             }
 
-            mPendingRawMeteringCallback = callback;
-            mCaptureSession.capture(builder.build(), null, mBackgroundHandler);
+            synchronized (readerLock) {
+                if (source != mImageReaderRaw) return;
+                mPendingRawMeteringCallback = callback;
+            }
+            session.capture(builder.build(), null, mBackgroundHandler);
         } catch (Exception e) {
-            mPendingRawMeteringCallback = null;
+            synchronized (readerLock) {
+                if (mPendingRawMeteringCallback == callback) mPendingRawMeteringCallback = null;
+            }
             Log.e(TAG, "captureSingleRawForMetering failed: " + e.getMessage());
         }
     }

@@ -44,6 +44,7 @@ import android.util.DisplayMetrics;
 
 import com.particlesdevs.photoncamera.api.VendorTagUtils;
 import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.HorizonIndicatorView;
+import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.PreviewCorrection;
 import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.PreviewScopeAnalyzer;
 import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.ViewfinderFrameView;
 import com.particlesdevs.photoncamera.ui.camera.views.viewfinder.ViewfinderHudView;
@@ -222,6 +223,10 @@ public class CameraFragment extends Fragment {
     public float displayAspectRatio;
     private HorizonIndicatorView mHorizonIndicatorView;
     private ViewfinderHudView mViewfinderHudView;
+    private int hudMode;
+    private CaptureController hudController;
+    private PreviewCorrection previewCorrection;
+    private volatile int scopeGeneration;
     /**
      * True while running over the keyguard. Gallery shows no pre-lock content and
      * settings entry points are disabled until {@link #onSecureSessionChanged(boolean)}
@@ -689,6 +694,7 @@ public class CameraFragment extends Fragment {
             mHorizonIndicatorView.setVisible(PreferenceKeys.isHorizonOn());
         }
         captureController.startBackgroundThread();
+        setViewfinderHudMode(PreferenceKeys.getAfDataValue());
         textureView.onResume();
         captureController.resumeCamera();
         initTouchFocus();
@@ -736,9 +742,9 @@ public class CameraFragment extends Fragment {
         PhotonCamera.getGravity().unregister();
         PhotonCamera.getGyro().unregister();
         PhotonCamera.getSettings().saveID();
+        setViewfinderHudMode(0, null);
         textureView.onPause();
         surfaceView.clear();
-        if (mViewfinderHudView != null) mViewfinderHudView.clear();
         // A mode switch paused mid-crossfade must not leave the snapshot up.
         aspectSwitchPending = false;
         textureView.removeCallbacks(aspectSwitchTimeout);
@@ -1238,6 +1244,8 @@ public class CameraFragment extends Fragment {
 
     @Override
     public void onDestroyView() {
+        setViewfinderHudMode(0, null);
+        mViewfinderHudView = null;
         cameraFragmentViewModel.getCameraFragmentModel().removeOnPropertyChangedCallback(cameraModelObserver);
         settingsBarEntryProvider.removeObserver(mCameraUIEventsListener);
         if (manualModeConsole != null && manualPanelObserver != null) {
@@ -1318,12 +1326,12 @@ public class CameraFragment extends Fragment {
                 mTouchFocus.setState(result.get(CaptureResult.CONTROL_AF_STATE));
             }
             int afDataMode = PreferenceKeys.getAfDataValue();
-            if (mViewfinderHudView != null) {
-                mViewfinderHudView.setHudMode(afDataMode);
-            }
+            setViewfinderHudMode(afDataMode);
             if (afDataMode == 1 || afDataMode == 2 || afDataMode == 4) {
-                // Mode 1: HUD, Mode 2: HUD + Histogram, Mode 4: HUD + Waveform
                 updateViewfinderHud(result, afDataMode);
+            } else if (afDataMode == ViewfinderHudView.MODE_RAW_HISTOGRAM) {
+                // The linear plot updates directly from the RAW tap, without the text HUD.
+                if (surfaceView.isCanvasDrawn) surfaceView.clear();
             } else if (afDataMode == 3) {
                 // Mode 3: Full Raw Debug Mode
                 boolean isZsl = (captureController != null && captureController.isZslMode());
@@ -1445,6 +1453,43 @@ public class CameraFragment extends Fragment {
                 ManualAutoValues.formatExposure(expNs),
                 ManualAutoValues.formatIso(iso),
                 ManualAutoValues.formatWb(kelvin));
+    }
+
+    // Main thread. A generation also invalidates queued GL results if the user
+    // switches away and back to the same scope before a readback completes.
+    private void setViewfinderHudMode(int mode) {
+        // Mode 0 hides the HUD, not the live Motion ZSL color correction.
+        setViewfinderHudMode(mode, captureController);
+    }
+
+    private void setViewfinderHudMode(int mode, CaptureController controller) {
+        boolean wysiwyg = controller != null && textureView != null && PreferenceKeys.isWysiwygPreviewEnabled();
+        boolean newController = controller != hudController;
+        boolean rebind = newController || wysiwyg != (previewCorrection != null);
+        if (mode == hudMode && !rebind) return;
+        int generation = ++scopeGeneration;
+        if (newController && hudController != null) hudController.setRawPreviewListeners(null, null);
+        if (rebind) {
+            previewCorrection = wysiwyg ? new PreviewCorrection() : null;
+            if (textureView != null) textureView.setPreviewCorrection(previewCorrection);
+        }
+        ViewfinderHudView hud = mViewfinderHudView;
+        if (hud != null) {
+            if (mode == hudMode) hud.clear();
+            hud.setHudMode(mode);
+        }
+        hudMode = mode;
+        hudController = controller;
+        lastHudUpdateTime = lastHistTime = 0;
+        if (controller == null) return;
+        RawHistogramDisplay scope = null;
+        if (mode == ViewfinderHudView.MODE_RAW_HISTOGRAM && hud != null) {
+            scope = new RawHistogramDisplay(hud::post, raw -> {
+                if (generation != scopeGeneration) return;
+                hud.setHistogramData(raw, PreviewScopeAnalyzer.applySqrtScale(raw), PreviewScopeAnalyzer.HISTOGRAM_BINS);
+            });
+        }
+        controller.setRawPreviewListeners(previewCorrection, scope);
     }
 
     private long lastHudUpdateTime = 0;
@@ -1650,7 +1695,9 @@ public class CameraFragment extends Fragment {
     private int mWavePixelBufferIndex = 0;
 
     private void requestLiveScope(int afDataMode) {
-        if (textureView == null || surfaceView == null) return;
+        ViewfinderHudView hud = mViewfinderHudView;
+        if (textureView == null || surfaceView == null || hud == null) return;
+        int generation = scopeGeneration;
         long now = android.os.SystemClock.uptimeMillis();
         if (now - lastHistTime < HIST_INTERVAL_MS) {
             return;
@@ -1667,35 +1714,29 @@ public class CameraFragment extends Fragment {
         }
         final int columns = waveColumns;
         final int bins = waveBins;
-        textureView.requestAnalysisFrame((rgba, width, height) ->
-                processExecutorService.execute(() ->
-                        processScopeData(rgba, width, height, afDataMode, columns, bins)));
+        textureView.requestAnalysisFrame((rgba, width, height) -> {
+            if (generation != scopeGeneration) return;
+            processExecutorService.execute(() -> {
+                if (afDataMode == 4) {
+                    int[] pixels = processWaveformData(rgba, width, height, columns, bins);
+                    hud.post(() -> {
+                        if (generation == scopeGeneration) hud.setWaveformPixels(pixels, columns, bins);
+                    });
+                } else {
+                    int size = PreviewScopeAnalyzer.HISTOGRAM_BINS;
+                    int[][] counts = new int[3][size];
+                    PreviewScopeAnalyzer.fillHistogram(rgba, width, height, counts, size);
+                    int maxY = PreviewScopeAnalyzer.applySqrtScale(counts);
+                    hud.post(() -> {
+                        if (generation == scopeGeneration) hud.setHistogramData(counts, maxY, size);
+                    });
+                }
+            });
+        });
     }
 
-    private void processScopeData(byte[] rgba, int width, int height,
-                                  int afDataMode, int waveColumns, int waveBins) {
-        if (afDataMode == 4) {
-            processWaveformData(rgba, width, height, waveColumns, waveBins);
-        } else {
-            processHistogramData(rgba, width, height);
-        }
-    }
-
-    private void processHistogramData(byte[] rgba, int width, int height) {
-        int size = PreviewScopeAnalyzer.HISTOGRAM_BINS;
-        int[][] bins = new int[3][size];
-        PreviewScopeAnalyzer.fillHistogram(rgba, width, height, bins, size);
-        int maxY = PreviewScopeAnalyzer.applySqrtScale(bins);
-
-        final int calculatedMaxY = maxY;
-        if (mViewfinderHudView != null) {
-            mViewfinderHudView.post(() ->
-                    mViewfinderHudView.setHistogramData(bins, calculatedMaxY, size));
-        }
-    }
-
-    private void processWaveformData(byte[] rgba, int width, int height,
-                                     int columns, int bins) {
+    private int[] processWaveformData(byte[] rgba, int width, int height,
+                                      int columns, int bins) {
         int[] pixels;
         synchronized (mWaveLock) {
             if (mWaveCounts == null || mWaveCounts[0].length != columns * bins) {
@@ -1710,18 +1751,14 @@ public class CameraFragment extends Fragment {
             mWavePixelBufferIndex ^= 1;
             PreviewScopeAnalyzer.renderWaveformBitmap(mWaveCounts, normalizer, pixels, columns, bins);
         }
-        if (mViewfinderHudView != null) {
-            mViewfinderHudView.post(() ->
-                    mViewfinderHudView.setWaveformPixels(pixels, columns, bins));
-        }
+        return pixels;
     }
 
     private RectF getScreenRectFromMeteringRect(MeteringRectangle meteringRectangle) {
-        if (captureController.mImageReaderPreview == null) return new RectF();
+        Size preview = captureController.getPreviewReaderSize();
+        if (preview == null) return new RectF();
         Size size = CaptureController.mCameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
-        if (size == null) {
-            size = new Size(captureController.mImageReaderPreview.getWidth(), captureController.mImageReaderPreview.getHeight());
-        }
+        if (size == null) size = preview;
         // The viewfinder frame is the visible preview rect regardless of whether
         // the preview surface is frame-sized or full-bleed.
         View frame = cameraFragmentBinding.layoutViewfinder.viewfinderFrame;

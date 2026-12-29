@@ -4,9 +4,9 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.media.Image;
-import android.media.ImageReader;
 
 import com.particlesdevs.photoncamera.app.PhotonCamera;
+import com.particlesdevs.photoncamera.capture.CameraImageReader.Frame;
 import com.particlesdevs.photoncamera.capture.CaptureController;
 import com.particlesdevs.photoncamera.capture.ZoomController;
 import com.particlesdevs.photoncamera.control.GyroBurst;
@@ -97,7 +97,6 @@ public class SaverImplementation {
 
         @Override
         public void onFinished() {
-            //clearImageReader(imageReader);
             CaptureController.isProcessing = false;
         }
     };
@@ -105,22 +104,9 @@ public class SaverImplementation {
         this.processingEventsListener = processingEventsListener;
     }
 
-    public void addImage(Image image) {
-        //image.close();
-    }
-
-    void addRAW10(Image image){
-        //image.close();
-    }
-    protected void clearImageReader(ImageReader reader) {
-        while (true) {
-            try {
-                reader.acquireNextImage().close();
-            } catch (Exception ignored){
-                break;
-            }
-        }
-        //reader.close();
+    /** Takes ownership on entry, including when processing fails or the frame is dropped. */
+    public void addImage(Frame frame) {
+        frame.close();
     }
 
     public void runRaw(int imageFormat, CameraCharacteristics characteristics, CaptureResult captureResult, CaptureRequest captureRequest, ArrayList<GyroBurst> burstShakiness, int cameraRotation, HashMap<Long, Double> exposures) {
