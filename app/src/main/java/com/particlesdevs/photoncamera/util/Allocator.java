@@ -24,9 +24,12 @@ public class Allocator{
      * @param cropHeight     number of rows to copy
      * @param origin         source buffer (full frame)
      * @param row_stride     source row stride in bytes
+     * @param bits           packed camera depth, or zero for uint16
+     * @param samples        optional 16 source + 16 copy values; never owns the camera plane
      * @param offset         byte offset to the crop's top-left corner
      */
-    public native static ByteBuffer allocateAndCopyCrop(int cropWidthBytes, int cropHeight, ByteBuffer origin, int row_stride, int offset);
+    public native static ByteBuffer allocateAndCopyCrop(int cropWidthBytes, int cropHeight, ByteBuffer origin,
+                                                       int row_stride, int offset, int bits, short[] samples);
     /** CFA-aware binning; cfa: 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR (unknown keeps legacy green). */
     public native static ByteBuffer allocateAndCopyCropBinning(int cropWidth, int cropHeight, ByteBuffer origin, int row_stride, int offset, int cfa);
     /** Decode padded Android RAW10/12/14 for single frames and optional CFA-aware binning. */

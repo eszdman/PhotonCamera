@@ -6,6 +6,9 @@
 #include "esd4d/HotPixelMap.hpp"
 #include "noise/NoiseNetwork.hpp"
 #include "KernelSupportOwner.hpp"
+#ifdef PHOTON_RAW_TELEMETRY
+#include "RawProbe.hpp"
+#endif
 #include "esd4d/Tunables.hpp"
 #include "framework/kompute/ComputeContext.hpp"
 #include <cstring>
@@ -23,6 +26,10 @@ namespace {
 struct Capture {
     BurstOptions options;
     std::vector<BurstFrame> frames;
+#ifdef PHOTON_RAW_TELEMETRY
+    photon::rawprobe::Burst probe;
+    int probeBits = 0;
+#endif
 };
 Capture& capture(jlong handle) {
     if (!handle)
@@ -131,7 +138,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_particlesdevs_photoncamera_settings_
 
 extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing_processor_KomputeBurst_add(
     JNIEnv* env, jclass, jlong handle, jobject raw, jint bits, jboolean fp16, jfloat exposure, jint iso,
-    jlong exposureNs, jint x, jint y, jboolean binned, jfloatArray matrix) {
+    jlong exposureNs, jint x, jint y, jboolean binned, jfloatArray matrix, jshortArray samples) {
     try {
         auto& shot = capture(handle);
         auto& sensor = shot.options.sensor;
@@ -155,6 +162,16 @@ extern "C" JNIEXPORT void JNICALL Java_com_particlesdevs_photoncamera_processing
             frame.packedBits = bits;
             frame.packedSpan = static_cast<const uint8_t*>(buffer(env, raw, bytes));
             frame.packedSpanBytes = bytes;
+#ifdef PHOTON_RAW_TELEMETRY
+            if (samples && photon::rawprobe::supported(bits, sensor.width, sensor.height) &&
+                env->GetArrayLength(samples) == 2 * photon::rawprobe::sites) {
+                photon::rawprobe::Snapshots snapshots;
+                env->GetShortArrayRegion(samples, 0, snapshots.size(), snapshots.data());
+                checkJava(env);
+                if (shot.frames.empty()) shot.probeBits = bits;
+                shot.probe.add(snapshots, frame.packedSpan, sensor.width, sensor.height, bits);
+            }
+#endif
         } else {
             auto* data = buffer(env, raw, count * 2);
             frame.pixels.resize(count);
@@ -266,6 +283,16 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_particlesdevs_photoncamera_process
             std::memcpy(bayerAddress, result.normalizedBayer.data(), bytes);
             if (result.denoiseSupport) photon::attachKernelSupport(bayerAddress, std::move(result.denoiseSupport));
             timing.mark("copyBayerOutput");
+#ifdef PHOTON_RAW_TELEMETRY
+            if (shot.probeBits && result.normalizedBayer.size() == size_t(w) * h) {
+                const auto summary = shot.probe.summary(result.normalizedBayer.data(), w, h, shot.probeBits);
+                auto log = method("logRawProbe", "(Ljava/lang/String;)V");
+                auto message = env->NewStringUTF(summary.c_str());
+                checkJava(env);
+                env->CallVoidMethod(self, log, message);
+                checkJava(env);
+            }
+#endif
             if (!result.kernelMap.empty()) {
                 if (result.kernelMap.size() != size_t(geometry.kernelWidth) * geometry.kernelHeight * 2)
                     throw std::runtime_error("Invalid burst kernel map size");

@@ -321,6 +321,11 @@ add_library(esd4d_jni OBJECT android/tunableMetadata.cpp android/esd4dStartup.cp
         android/NativeFrame.cpp android/esd4dCapture.cpp android/UnlimitedRaw.cpp android/DngInput.cpp
         android/ArchiveInput.cpp)
 set_property(SOURCE android/UnlimitedRaw.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+option(PHOTON_RAW_TELEMETRY "Sample 16 sites across packed camera burst stages" ON)
+if(PHOTON_RAW_TELEMETRY)
+    target_compile_definitions(allocator PRIVATE PHOTON_RAW_TELEMETRY)
+    target_compile_definitions(esd4d_jni PRIVATE PHOTON_RAW_TELEMETRY)
+endif()
 if(TARGET burstreplay)
     target_compile_definitions(esd4d_jni PRIVATE PHOTON_BURST_REPLAY)
     target_include_directories(esd4d_jni PRIVATE ../../androidTest/cpp)

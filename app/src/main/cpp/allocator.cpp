@@ -7,6 +7,9 @@
 #include <string.h>
 #include "android/log.h"
 #include "packedRaw.hpp"
+#ifdef PHOTON_RAW_TELEMETRY
+#include "android/RawProbe.hpp"
+#endif
 #include "android/KernelSupportOwner.hpp"
 #include <mutex>
 #include <unordered_map>
@@ -69,7 +72,8 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyCrop(JNIEnv *e
                                                                       jint cropHeight,
                                                                       jobject originBuffer,
                                                                       jint row_stride,
-                                                                      jint offset) {
+                                                                      jint offset, jint bits,
+                                                                      jshortArray samples) {
     if (!originBuffer || cropWidthBytes <= 0 || cropHeight <= 0 || row_stride < cropWidthBytes ||
         offset < 0 || offset % row_stride > row_stride - cropWidthBytes ||
         int64_t(cropWidthBytes) * cropHeight > INT32_MAX) return nullptr;
@@ -86,12 +90,26 @@ Java_com_particlesdevs_photoncamera_util_Allocator_allocateAndCopyCrop(JNIEnv *e
     }
     uint8_t* src = static_cast<uint8_t*>(ptr) + offset;
     uint8_t* dst = static_cast<uint8_t*>(allocation);
+#ifdef PHOTON_RAW_TELEMETRY
+    photon::rawprobe::Snapshots snapshots;
+    const int width = bits == 10 || bits == 12 || bits == 14 ? cropWidthBytes / (bits / 2) * 4 : 0;
+    const bool probe = samples && env->GetArrayLength(samples) == snapshots.size() &&
+                       photon::rawprobe::supported(bits, width, cropHeight);
+    if (probe) photon::rawprobe::sample(src, width, cropHeight, row_stride, bits, snapshots.data());
+#endif
     if (cropWidthBytes == row_stride) {
         memcpy(dst, src, output_size);
     } else {
         for (int row = 0; row < cropHeight; ++row)
             memcpy(dst + size_t(row) * cropWidthBytes, src + size_t(row) * row_stride, cropWidthBytes);
     }
+#ifdef PHOTON_RAW_TELEMETRY
+    if (probe) {
+        photon::rawprobe::sample(dst, width, cropHeight, cropWidthBytes, bits,
+                                 snapshots.data() + photon::rawprobe::sites);
+        env->SetShortArrayRegion(samples, 0, snapshots.size(), snapshots.data());
+    }
+#endif
     memoryCount += output_size;
     LOGD("allocateAndCopyCrop: %dx%d, memory %ld MB",
          cropWidthBytes, cropHeight, (memoryCount / 1024) / 1024);

@@ -7,6 +7,8 @@ def localPropertiesFile = rootProject.file('local.properties')
 if (localPropertiesFile.isFile()) {
     localPropertiesFile.withInputStream { localSigning.load(it) }
 }
+// Local capture diagnostics. Disable with -PphotonRawTelemetry=false.
+def rawTelemetry = providers.gradleProperty("photonRawTelemetry").getOrElse("true").toBoolean()
 def optimizePostSpirv = providers.gradleProperty("photonOptimizePostSpirv").getOrElse("false").toBoolean()
 android {
     dependenciesInfo {
@@ -56,8 +58,10 @@ android {
     }
 
     defaultConfig {
+        buildConfigField 'boolean', 'RAW_TELEMETRY', rawTelemetry.toString()
         externalNativeBuild {
             cmake {
+                arguments "-DPHOTON_RAW_TELEMETRY=${rawTelemetry ? 'ON' : 'OFF'}"
                 arguments "-DPHOTON_OPTIMIZE_POST_SPIRV=${optimizePostSpirv ? 'ON' : 'OFF'}"
             }
         }

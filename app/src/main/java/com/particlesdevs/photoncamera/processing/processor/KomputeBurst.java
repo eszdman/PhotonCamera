@@ -88,7 +88,12 @@ final class KomputeBurst {
     private native String mergeWithTunables(int w, int h, int cfa, int white, float[] black, double s, double o,
             boolean binned, double[] tunables, String cache, AssetManager assets, Object replayDiagnostics);
     private static native void add(long burst, ByteBuffer raw, int bits, boolean fp16, float exposure,
-            int iso, long exposureNs, int x, int y, boolean binned, float[] homography);
+            int iso, long exposureNs, int x, int y, boolean binned, float[] homography, short[] rawSamples);
+
+    // Called once by the native merge, not on the ImageReader thread.
+    private void logRawProbe(String summary) {
+        Log.d("RawProbe", "anchor=" + frames.get(0).timestamp + " " + summary);
+    }
 
     private String hotPixelDirectory() {
         ImageFrame ref = frames.get(0);
@@ -104,7 +109,7 @@ final class KomputeBurst {
             float[] h = useGyro && frame != ref ? GyroAlignment.between(ref, frame, params) : null;
             add(burst, frame.buffer, frame.packedBits, frame.fp16, frame.pair.layerMpy,
                     frame.pair.iso, frame.pair.exposure, frame.cropOriginX, frame.cropOriginY, frame.binned,
-                    h == null ? null : GyroAlignment.columnMajor(h));
+                    h == null ? null : GyroAlignment.columnMajor(h), frame.rawSamples);
         }
     }
 

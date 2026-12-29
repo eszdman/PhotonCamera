@@ -1,6 +1,7 @@
 package com.particlesdevs.photoncamera.processing;
 
 import android.graphics.ImageFormat;
+import com.particlesdevs.photoncamera.BuildConfig;
 import com.particlesdevs.photoncamera.util.RawFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
@@ -18,6 +19,7 @@ import java.nio.ByteBuffer;
 
 public class ImageFrame {
     public ByteBuffer buffer;
+    public short[] rawSamples; // Only for a live packed burst; no reference to the camera plane.
     /** True once {@code buffer} was swapped for the white/black-level
      * normalized fp16 copy created by Allocator.createF16 (ESD4D does this
      * on demand); the buffer is same-size half floats either way. */
@@ -76,7 +78,9 @@ public class ImageFrame {
         if (!binned && burstWhiteLevel > 0 && (width & 3) == 0) {
             // Keep only active bytes, not the ImageReader buffer or its row padding.
             if (cameraBits != 0) {
-                buffer = Allocator.allocateAndCopyCrop(width / 4 * (cameraBits / 2), height, in, rowStride, shift);
+                if (BuildConfig.RAW_TELEMETRY) rawSamples = new short[32];
+                buffer = Allocator.allocateAndCopyCrop(width / 4 * (cameraBits / 2), height, in, rowStride,
+                        shift, cameraBits, rawSamples);
                 if (buffer == null) throw new IllegalStateException("Cannot copy RAW" + cameraBits + " burst plane");
                 packedBits = cameraBits;
                 return;
@@ -96,7 +100,7 @@ public class ImageFrame {
             buffer = Allocator.decodeCameraRows(in, width, height, rowStride, shift, cameraBits, binned, cfa);
         } else if (format == ImageFormat.RAW_SENSOR && (!binned || rowStride != width * Short.BYTES || shift != 0)) {
             buffer = binned ? Allocator.allocateAndCopyCropBinning(width, height, in, rowStride, shift, cfa)
-                    : Allocator.allocateAndCopyCrop(width * Short.BYTES, height, in, rowStride, shift);
+                    : Allocator.allocateAndCopyCrop(width * Short.BYTES, height, in, rowStride, shift, 0, null);
         } else {
             buffer = binned ? Allocator.allocateAndCopyBinning(capacity, in, width, height, rowStride, cfa)
                     : Allocator.allocateAndCopy(capacity, in, shift);
