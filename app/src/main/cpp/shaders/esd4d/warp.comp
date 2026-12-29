@@ -34,6 +34,16 @@ vec4 readRunning(ivec2 p) { return texelFetch(Accumulator,p,0); }
 #include "warp_sampling.glsl"
 #endif
 #include "motion.glsl"
+#include "warp_validity.glsl"
+
+// A shared temporal weight requires all real sites of this quad. Ignore
+// padding at either edge, but test the centers before rounding or clamping.
+bool insideSensor(ivec2 xy, vec2 displacement) {
+    ivec2 first = 2*xy-cfaShift;
+    vec2 lo = -.5*vec2(max(first,ivec2(0)));
+    vec2 hi =  .5*vec2(max(2*rawHalf-2-first,ivec2(0)));
+    return all(greaterThanEqual(displacement,lo)) && all(lessThanEqual(displacement,hi));
+}
 
 void main() {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
@@ -46,9 +56,11 @@ void main() {
 #if CFA_COVERAGE
     vec4 bayerAlter = gatherCfa(xy, flowOut);
 #else
-    ivec2 align = ivec2(flowOut);
-    ivec2 aligned = clamp(xy + align, ivec2(0), outSize - ivec2(1));
-    vec4 bayerAlter = texelFetch(Source, aligned, 0);
+    if (!insideSensor(xy,flowOut)) {
+        imageStore(Destination,xy,missingWarp);
+        return;
+    }
+    vec4 bayerAlter = texelFetch(Source, xy + ivec2(flowOut), 0);
 #endif
     imageStore(Destination, xy, clamp(bayerAlter*vec4(exposure), vec4(0.0), vec4(1.0)));
 #else
@@ -60,6 +72,12 @@ void main() {
     vec4 alignedSum = vec4(0.0);
 #if !GYRO_WARP && HALIDE_SAMPLING > 0 && (HALIDE_MOTION_FIELD || CFA_RESIDUAL_FUSION)
     vec2 displacement = tileMotion(xy);
+#if !CFA_COVERAGE
+    if (!insideSensor(xy,displacement)) {
+        imageStore(Destination,xy,missingWarp);
+        return;
+    }
+#endif
 #if CFA_RESIDUAL_FUSION
     // The residual uses the estimated warp; the following combine pass
     // performs shared-quad robust rejection.
@@ -78,32 +96,57 @@ void main() {
 #if !GYRO_WARP && HALIDE_SAMPLING >= 3
     vec4 previousAlignment = vec4(0.0), previousSample = vec4(0.0);
 #endif
+    vec4 kept = vec4(0.);
+    bool partial = false;
     for (int i = 0; i < 4; i++) {
         // The first motion vector is at the patch center, one tile from the origin.
         ivec2 xyT = clamp((TILE*xy)/tileSize + ivec2(i % 2, i / 2) - ivec2(1), ivec2(0), alignmentSize - 1);
         vec4 alignLoad = texelFetch(Motion, xyT + shift, 0);
+        vec2 motion = vec4ToAlignment(alignLoad);
 #if GYRO_WARP
-        vec2 residual = vec4ToAlignment(alignLoad);
-        vec4 bayerAlter = warpedBayer(vec2(xy)+residual);
-#elif HALIDE_SAMPLING >= 3
+        vec4 bayerAlter = warpedBayer(xy,motion);
+        if (any(lessThan(bayerAlter,vec4(0)))) {
+            partial = true;
+            continue;
+        }
+#else
+        if (!insideSensor(xy,motion)) {
+            partial = true;
+            continue;
+        }
+#if HALIDE_SAMPLING >= 3
         // Median-filtered Halide fields often repeat neighboring vectors.
         // Exact equality permits reuse without smoothing or rounding motion.
         vec4 bayerAlter;
-        if (i > 0 && all(equal(alignLoad, previousAlignment))) {
+        if (i > 0 && !partial && all(equal(alignLoad, previousAlignment))) {
             bayerAlter = previousSample;
         } else {
-            bayerAlter = sampleCfa(vec2(xy) + vec4ToAlignment(alignLoad));
+            bayerAlter = sampleCfa(vec2(xy) + motion);
         }
         previousAlignment = alignLoad;
         previousSample = bayerAlter;
 #elif HALIDE_SAMPLING > 0
-        vec4 bayerAlter = sampleCfa(vec2(xy) + vec4ToAlignment(alignLoad));
+        vec4 bayerAlter = sampleCfa(vec2(xy) + motion);
 #else
-        ivec2 align = ivec2(floor(vec4ToAlignment(alignLoad)));
-        ivec2 aligned = clamp(xy + align, ivec2(0), outSize - ivec2(1));
-        vec4 bayerAlter = texelFetch(Source, aligned, 0);
+        ivec2 align = ivec2(floor(motion));
+        if (!insideSensor(xy,vec2(align))) {
+            partial = true;
+            continue;
+        }
+        vec4 bayerAlter = texelFetch(Source, xy + align, 0);
 #endif
+#endif
+        kept += w[i];
         alignedSum += bayerAlter * w[i];
+    }
+    // Overlapping tiles may disagree at a border. Keep the original math
+    // in the interior, and never darken a quad by counting an absent tile.
+    if (partial) {
+        if (any(lessThanEqual(kept,vec4(0)))) {
+            imageStore(Destination,xy,missingWarp);
+            return;
+        }
+        alignedSum /= kept;
     }
 #endif
 

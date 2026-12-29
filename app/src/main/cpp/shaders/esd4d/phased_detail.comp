@@ -13,8 +13,9 @@ layout(ESD_ACCUMULATOR_FORMAT,binding=0) uniform readonly image2D Stable;
 layout(r32f,binding=1) uniform readonly image2D StableMass;
 layout(r32f,binding=2) uniform readonly image2D StableSquares;
 layout(binding=3) uniform sampler2D Mass;
-layout(binding=4) uniform sampler2D Squares;
-layout(rgba32f,binding=5) uniform writeonly image2D Detail;
+// Each invocation consumes only its own squared mass. Overwrite that texel
+// with statistics, keeping the Rapid stencil alive for motion cleanup.
+layout(rgba32f,binding=4) uniform image2D Squares;
 
 // Variance-stabilized quad luminance. Reflect without repeating edge sites.
 float luminance(ivec2 p) {
@@ -33,6 +34,6 @@ void main() {
     float m = imageLoad(StableMass,p).x;
     float stableVar = imageLoad(StableSquares,p).x/(m*m);
     vec4 mass = texelFetch(Mass,p,0), valid = validSites(p);
-    float directVar = dot(valid,texelFetch(Squares,p,0)/(mass*mass))/dot(valid,vec4(1));
-    imageStore(Detail,p,vec4(min(lap*lap,100.),stableVar,directVar,0.));
+    float directVar = dot(valid,imageLoad(Squares,p)/(mass*mass))/dot(valid,vec4(1));
+    imageStore(Squares,p,vec4(min(lap*lap,100.),stableVar,directVar,0.));
 }

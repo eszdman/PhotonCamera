@@ -1,0 +1,156 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "workgroup.glsl"
+layout(push_constant) uniform Parameters {
+    ivec2 rawHalf;
+    ivec2 cfaShift;
+    int stride;
+    float noiseS;
+    float noiseO;
+};
+#include "rapid_stencil.glsl"
+layout(binding=0) uniform sampler2D InputPlane;
+layout(binding=1) uniform sampler2D Effective;
+layout(binding=2) uniform sampler2D Stencil;
+layout(rgba32f,binding=3) uniform writeonly image2D Output;
+
+// Strong gradients in two directions can be a defocused corner, not a
+// weave. Measure only what a smooth quadratic cannot explain in each lane.
+vec4 textureEstimate(ivec2 p, vec4 center, vec4 estimate, float textureWeight) {
+    if (any(lessThan(p-2,cfaShift)) || any(greaterThanEqual(p+2,rawHalf))) return estimate;
+    vec4 dc = vec4(0.), dx = vec4(0.), dy = vec4(0.), energy = vec4(0.);
+    vec4 xx = vec4(0.), yy = vec4(0.), xy = vec4(0.);
+    for (int y=-2; y<=2; ++y) for (int x=-2; x<=2; ++x) {
+        vec4 d = texelFetch(InputPlane,p+ivec2(x,y),0)-center;
+        dc += d;
+        dx += float(x)*d;
+        dy += float(y)*d;
+        xx += float(x*x-2)*d;
+        yy += float(y*y-2)*d;
+        xy += float(x*y)*d;
+        energy += d*d;
+    }
+    // On [-2,2]², 1, x, y, x²-2, y²-2 and xy are orthogonal with
+    // squared norms 25, 50, 50, 70, 70 and 100. Project without a matrix.
+    vec4 shape = (dx*dx+dy*dy)/50.+(xx*xx+yy*yy)/70.+xy*xy/100.;
+    float n = max(1.,texelFetch(Effective,p,0).x);
+    vec4 scale = n/max((center+dc/25.)*noiseS+noiseO,vec4(1.e-10));
+    // Only override the guide when a strong smooth shape is present.
+    // Normalize its residual by 4*(25-6) degrees of freedom; a weak weave
+    // near the noise floor alone is not evidence of a smooth surface.
+    float strength = dot(shape,scale)/100.;
+    float residual = dot(energy-dc*dc/25.-shape,scale)/76.;
+    float smoothShape = smoothstep(.45,1.5,strength)*(1.-smoothstep(1.3,2.,residual-.025*strength));
+    // Evaluate at x=y=0. Correct only the base, never the grain gain.
+    vec4 fitted = center+dc/25.-(xx+yy)/35.;
+    return mix(estimate,clamp(fitted,0.,1.),smoothShape*textureWeight);
+}
+
+vec4 rapid(ivec2 p, vec4 center) {
+    ivec4 stencil = ivec4(texelFetch(Stencil,p,0));
+    vec2 axis = decodeAxis(stencil.x);
+    vec4 sum = center;
+    float mass = 1.;
+    for (int k=0; k<pairCount; ++k) {
+        ivec2 d = offsetAt(axis,k);
+        int code = pairCode(stencil,k);
+        for (int side=0; side<2; ++side) {
+            float w = tapWeight(code,side);
+            if (w==0.) continue;
+            sum += w*texelFetch(InputPlane,p+(side==0 ? d : -d),0);
+            mass += w;
+        }
+    }
+    // Preserve fine texture identified by the cached structure tensor. A
+    // coherent edge already has directional support from the Rapid ray.
+    vec2 guide = decodeConfidence(stencil.x);
+    float textureWeight = smoothstep(.55,.9,guide.y);
+    if (textureWeight<=0.) return sum/mass;
+    float detail = textureWeight*(1.-smoothstep(.45,.92,guide.x));
+    return textureEstimate(p,center,mix(sum/mass,center,detail),textureWeight);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
+    vec4 value = texelFetch(InputPlane,p,0);
+    if (stride==1) {
+        imageStore(Output,p,rapid(p,value));
+        return;
+    }
+    // Widen the Rapid base on smooth surfaces. A single compact stencil
+    // has fewer samples than a burst and leaves visible low-frequency noise.
+    // Tighten the range with scale as uncertainty of this base decreases.
+    vec4 sum = 4.*value;
+    float mass = 4.;
+    vec4 scale = validSites(p)/max(value*noiseS+noiseO,vec4(1.e-10));
+    float n = max(1.,texelFetch(Effective,p,0).x);
+    // A smooth gradient also has a strong tangent. On the two fine scales,
+    // reuse the outer ring and fit a plane per CFA site to distinguish it
+    // from a step. Do not fit a truncated stencil at the sensor boundary.
+    vec4 dx = vec4(0.), dy = vec4(0.), deltaSum = vec4(0.), energy = vec4(0.);
+    vec4 diag = vec4(0.), diff = vec4(0.), crossTerm = vec4(0.);
+    bool fit = stride<=4 && all(greaterThanEqual(p-stride,cfaShift)) && all(lessThan(p+stride,rawHalf));
+    for (int j=-1; j<=1; ++j) for (int i=-1; i<=1; ++i) {
+        if (i==0 && j==0) continue;
+        ivec2 q = p+stride*ivec2(i,j);
+        if (any(lessThan(q,cfaShift)) || any(greaterThanEqual(q,rawHalf))) continue;
+        vec4 tap = texelFetch(InputPlane,q,0);
+        vec4 d = tap-value;
+        if (fit) {
+            dx += float(i)*d;
+            dy += float(j)*d;
+            deltaSum += d;
+            energy += d*d;
+            diag += float(abs(i*j))*d;
+            diff += float(i*i-j*j)*d;
+            crossTerm += float(i*j)*d;
+        }
+        float z = dot(d*d,scale)*min(n,max(1.,texelFetch(Effective,q,0).x));
+        float w = float(3-i*i-j*j)*exp2(-.055*float(stride*stride)*z);
+        sum += w*tap;
+        mass += w;
+    }
+    vec4 base = sum/mass;
+    if (fit) {
+        ivec2 h = ivec2(stride/2,0);
+        vec4 l = texelFetch(InputPlane,p-h,0)-value;
+        vec4 r = texelFetch(InputPlane,p+h,0)-value;
+        vec4 u = texelFetch(InputPlane,p-h.yx,0)-value;
+        vec4 b = texelFetch(InputPlane,p+h.yx,0)-value;
+        vec4 ix = r-l, iy = b-u;
+        vec4 gx = 2.*dx+ix, gy = 2.*dy+iy;
+        // In half-stride units the outer ring and inner cross have
+        // sum(x²) = sum(y²) = 6*4 + 2. The center delta is zero.
+        vec4 plane = (gx*gx+gy*gy)/26.;
+        // Mean fitted energy over 13 sites and four phases. A sharp step
+        // concentrates more of its slope on the inner cross (focus > 1).
+        float slope = dot(plane,scale)*n/52.;
+        float focus = .5*dot(ix*gx+iy*gy,scale)/max(dot(plane,scale),1.e-10);
+        deltaSum += l+r+u+b;
+        energy += l*l+r*r+u*u+b*b;
+        // 4*(13-3) residual degrees of freedom. Allow mild curvature but
+        // tighten the noise tolerance after the first widening pass.
+        float residual = dot(energy-plane-deltaSum*deltaSum/13.,scale)*n/40.;
+        float tolerance = stride==2 ? 1. : .55;
+        float ramp = smoothstep(.015,.13,slope)
+                   * (1.-smoothstep(.18*tolerance,.45*tolerance,residual-.05*slope));
+        ramp *= 1.-smoothstep(1.16,1.48,focus);
+        // The symmetric mean is the fitted intercept, not a ray average.
+        base = mix(base,value+deltaSum/13.,ramp);
+        // Defocused corners can bend enough to fail the plane test. Fit the
+        // remaining orthogonal terms r²-4, x²-y² and xy on the same samples.
+        // Their squared norms are 116, 136 and 64 (crossTerm uses xy/4).
+        vec4 radial = 4.*diag-3.*(l+r+u+b);
+        vec4 axial = 4.*diff+l+r-u-b;
+        vec4 quad = radial*radial/116.+axial*axial/136.+crossTerm*crossTerm/4.;
+        float scatter = (40.*residual-dot(quad,scale)*n)/28.;
+        float curved = smoothstep(.35,1.8,slope)
+                     * (1.-smoothstep(1.1*tolerance,2.*tolerance,scatter-.032*slope));
+        // Reject steps on either ring: the inner slope must agree with the fit.
+        curved *= smoothstep(.3,.7,focus)*(1.-smoothstep(1.18,1.48,focus));
+        vec4 intercept = value+deltaSum/13.-radial/29.;
+        base = mix(base,clamp(intercept,0.,1.),curved*(1.-ramp));
+    }
+    imageStore(Output,p,base);
+}

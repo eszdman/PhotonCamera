@@ -21,6 +21,11 @@ void main() {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = outputSize();
     if (any(greaterThanEqual(xy,size))) return;
+    // Scheduled mode has no local support image.
+    if (unavailable(readAligned(xy))) {
+        writeMerged(xy,readBase(xy));
+        return;
+    }
     vec4 kernelParams = sampleKernel(vec2(xy) / vec2(2.0 * vec2(kernelSize))).rgba;
     float s1 = max(kernelParams.x, EPS);
     float s2 = max(kernelParams.y, EPS);
@@ -40,6 +45,7 @@ void main() {
     vec4 localEnergy = vec4(0.0);
     vec4 localDiff2 = vec4(0.001 * diff);
 
+    float samples = 0.;
     vec4 exposure2 = vec4(0.0);
     // Accumulate the unweighted noise-model mean from the same base taps as
     // the robustness statistics. This removes a second 11x11 image scan while
@@ -51,6 +57,8 @@ void main() {
             // Local-translation assumption: the block selected at the center
             // applies to the whole combine window.
             vec4 neighborDiff = readAligned(xy + offset + flow);
+            if (unavailable(neighborDiff)) continue;
+            samples += 1.;
             vec4 neighborBayer = readBase(xy + offset);
             exposure2 += neighborBayer;
 
@@ -83,7 +91,7 @@ void main() {
             Z2 += vec4(w*w, w*w + wg*wg, w*w + wb*wb, w*w);
         }
     }
-    vec4 meanMain = exposure2 / 121.0;
+    vec4 meanMain = exposure2 / samples;
     // Kernel-weighted statistics, normalized by the per-channel weight sum.
     // invEff = sqrt(Z2)/Z ~ 1/sqrt(effective tap count) is each statistic's
     // noise-reduction factor, so the standardized t-values below keep the

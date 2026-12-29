@@ -284,8 +284,8 @@ PackedStaging MergeQueue::readAccumulator(CaptureTimings* timings) {
     if (timings) timings->mark("finalQueueWait");
     auto sequence = gpu.sequence();
     auto image = accumulator[frames % accumulator.size()];
-    // Phased selection already emits packed half, except for a one-frame burst
-    // (no selection). Never expose FP32 bit patterns through the packed ABI.
+    // Selection and cleanup already emit packed half into aligned. Never
+    // expose FP32 bit patterns through the packed ABI.
     if (extendedPrecision && image != aligned) {
         betweenDispatches(*sequence, {image, aligned});
         convertAccumulator(gpu, *sequence, assets::pack_accumulator, image, aligned);
@@ -315,47 +315,100 @@ std::array<PackedStaging, 3> MergeQueue::inspect(const Recording& frame) {
     return staging;
 }
 
-// Terminal pass. Reuse the now-dead stencil, lane support and warp storage;
-// no full-resolution readbacks or additional images are needed for selection.
-void MergeQueue::finishPhased(float sensorS, float sensorO, CaptureTimings* wall, CaptureTimings* device) {
+MergeImage MergeQueue::recordRapidCounts(kp::Sequence& sequence, TensorPass& pass) {
+    using Reduce = shaders::rapid_support;
+    const auto w = support->getX(), h = support->getY();
+    auto counts = gpu.postImage(w, h, 1, Type::eFloat);
+    betweenDispatches(sequence, {support, squaredSupport});
+    sequence.record<kp::OpMemoryBarrier>(Objects{counts}, Access{}, shaderAccess,
+                                         Stage::eTopOfPipe, Stage::eComputeShader);
+    auto reduce = pass.useProgram(gpu, sequence, assets::rapid_support, w, h);
+    reduce.setVar(Reduce::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
+    reduce.setVar(Reduce::cfaShift, {geometry.shiftX, geometry.shiftY});
+    reduce.bindInputs(Reduce::Mass(support), Reduce::Squares(squaredSupport)).writeTo(Reduce::Effective(counts));
+    return counts;
+}
+
+// Run selection and optional cleanup in the same submission. Phased reuses
+// the dead reference and support planes, with no new full-frame allocations.
+void MergeQueue::finishFusion(float sensorS, float sensorO, bool cleanup, CaptureTimings* wall, CaptureTimings* device) {
     wait();
     if (wall) wall->mark("mergeTailWait");
-    if (!guardSupport || !frames) throw std::logic_error("Missing Phased estimates");
+    if (!frames || !rapid.reference || !trackSupport || (!guardSupport && !cleanup))
+        throw std::logic_error("Missing fusion estimates");
     const auto i = frames % accumulator.size();
     const auto w = support->getX(), h = support->getY();
     auto sequence = gpu.sequence();
     GpuTimings stamps(gpu, *sequence, device);
-    stamps.begin("phasedDetail");
-    betweenDispatches(*sequence, {guarded[i], accumulator[i], guardSupport, guardSquares,
-                                  support, squaredSupport, rapid.stencil, aligned});
-    TensorPass detailPass, horizontalPass, selectPass;
-    recordPrecision(extendedPrecision, assets::phased_detail, assets::phased_detail_fp32, [&](auto shader, auto asset) {
-        using Detail = decltype(shader);
-        auto detail = detailPass.useProgram(gpu, *sequence, asset, w, h);
-        detail.setVar(Detail::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
-        detail.setVar(Detail::cfaShift, {geometry.shiftX, geometry.shiftY});
-        detail.setVar(Detail::noiseS, sensorS);
-        detail.setVar(Detail::noiseO, sensorO);
-        detail.bindInputs(Detail::Stable(guarded[i]), Detail::StableMass(guardSupport),
-                          Detail::StableSquares(guardSquares), Detail::Mass(support), Detail::Squares(squaredSupport))
-              .writeTo(Detail::Detail(rapid.stencil));
-    });
-    betweenDispatches(*sequence, {rapid.stencil, support, guardSupport});
-    stamps.begin("phasedHorizontal");
-    using Horizontal = shaders::phased_horizontal;
-    auto horizontal = horizontalPass.useProgram(gpu, *sequence, assets::phased_horizontal, w, h);
-    horizontal.setVar(Horizontal::extent, {int(w), int(h)});
-    horizontal.bindInputs(Horizontal::InputStats(rapid.stencil)).writeTo(Horizontal::Output(support));
-    betweenDispatches(*sequence, {support});
-    stamps.begin("phasedSelect");
-    recordPrecision(extendedPrecision, assets::phased_select, assets::phased_select_fp32, [&](auto shader, auto asset) {
-        using Select = decltype(shader);
-        auto select = selectPass.useProgram(gpu, *sequence, asset, w, h);
-        select.setVar(Select::extent, {int(w), int(h)});
-        select.bindInputs(Select::InputStats(support), Select::LocalStats(rapid.stencil),
-                          Select::Stable(guarded[i]), Select::Direct(accumulator[i]), Select::Effective(guardSupport))
-              .writeTo(Select::Output(aligned));
-    });
+    TensorPass detailPass, horizontalPass, selectPass, reducePass, cleanupPass;
+    std::array<TensorPass, 6> denoisePasses;
+    if (guardSupport) {
+        stamps.begin("phasedDetail");
+        betweenDispatches(*sequence, {guarded[i], accumulator[i], guardSupport, guardSquares,
+                                      support, squaredSupport, rapid.reference, aligned});
+        recordPrecision(extendedPrecision, assets::phased_detail, assets::phased_detail_fp32, [&](auto shader, auto asset) {
+            using Detail = decltype(shader);
+            auto detail = detailPass.useProgram(gpu, *sequence, asset, w, h);
+            detail.setVar(Detail::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
+            detail.setVar(Detail::cfaShift, {geometry.shiftX, geometry.shiftY});
+            detail.setVar(Detail::noiseS, sensorS);
+            detail.setVar(Detail::noiseO, sensorO);
+            detail.bindInputs(Detail::Stable(guarded[i]), Detail::StableMass(guardSupport),
+                              Detail::StableSquares(guardSquares), Detail::Mass(support))
+                  .writeTo(Detail::Squares(squaredSupport));
+        });
+        betweenDispatches(*sequence, {squaredSupport, support, guardSupport});
+        stamps.begin("phasedHorizontal");
+        using Horizontal = shaders::phased_horizontal;
+        auto horizontal = horizontalPass.useProgram(gpu, *sequence, assets::phased_horizontal, w, h);
+        horizontal.setVar(Horizontal::extent, {int(w), int(h)});
+        horizontal.bindInputs(Horizontal::InputStats(squaredSupport)).writeTo(Horizontal::Output(support));
+        betweenDispatches(*sequence, {support});
+        stamps.begin("phasedSelect");
+        recordPrecision(extendedPrecision, assets::phased_select, assets::phased_select_fp32, [&](auto shader, auto asset) {
+            using Select = decltype(shader);
+            auto select = selectPass.useProgram(gpu, *sequence, asset, w, h);
+            select.setVar(Select::extent, {int(w), int(h)});
+            select.bindInputs(Select::InputStats(support), Select::LocalStats(squaredSupport),
+                              Select::Stable(guarded[i]), Select::Direct(accumulator[i]), Select::Effective(guardSupport))
+                  .writeTo(Select::Output(cleanup ? rapid.reference : aligned));
+        });
+        finalCounts = guardSupport;
+    } else {
+        stamps.begin("rapidCounts");
+        finalCounts = recordRapidCounts(*sequence, reducePass);
+    }
+    if (cleanup) {
+        stamps.begin("motionCleanup");
+        auto input = guardSupport ? rapid.reference : accumulator[i];
+        // Count reduction and Phased selection have released both RGBA32F
+        // support planes. Ping-pong the denoiser without touching the merge.
+        betweenDispatches(*sequence, {input, finalCounts, rapid.stencil, aligned, support, squaredSupport});
+        using Denoise = shaders::rapid_denoise;
+        auto base = input;
+        int stride = 1;
+        for (auto& stage : denoisePasses) {
+            auto dest = base == support ? squaredSupport : support;
+            auto denoise = stage.useProgram(gpu, *sequence, assets::rapid_denoise, w, h);
+            denoise.setVar(Denoise::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
+            denoise.setVar(Denoise::cfaShift, {geometry.shiftX, geometry.shiftY});
+            denoise.setVar(Denoise::stride, stride);
+            denoise.setVar(Denoise::noiseS, sensorS);
+            denoise.setVar(Denoise::noiseO, sensorO);
+            denoise.bindInputs(Denoise::InputPlane(base), Denoise::Effective(finalCounts),
+                               Denoise::Stencil(rapid.stencil)).writeTo(Denoise::Output(dest));
+            betweenDispatches(*sequence, {base, dest});
+            base = dest;
+            stride *= 2;
+        }
+        using Clean = shaders::motion_cleanup;
+        auto pass = cleanupPass.useProgram(gpu, *sequence, assets::motion_cleanup, w, h);
+        pass.setVar(Clean::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
+        pass.setVar(Clean::cfaShift, {geometry.shiftX, geometry.shiftY});
+        pass.setVar(Clean::frameCount, float(frames + 1));
+        pass.bindInputs(Clean::Merged(input), Clean::Effective(finalCounts), Clean::Denoised(base))
+            .writeTo(Clean::Output(aligned));
+    }
     stamps.endBatch();
     sequence->eval();
     stamps.collect();
@@ -366,23 +419,9 @@ std::vector<float> MergeQueue::effectiveCounts() {
     wait();
     if (!frames || !trackSupport) throw std::logic_error("Missing robust support planes");
     auto sequence = gpu.sequence();
-    if (guardSupport) {
-        auto result = stageRead<float>(gpu, *sequence, guardSupport);
-        sequence->eval();
-        return std::vector<float>(result->data(), result->data() + result->size());
-    }
     if (rapid.reference) {
-        using Reduce = shaders::rapid_support;
-        const auto w = support->getX(), h = support->getY();
-        auto counts = gpu.postImage(w, h, 1, Type::eFloat);
-        betweenDispatches(*sequence, {support, squaredSupport});
-        sequence->record<kp::OpMemoryBarrier>(Objects{counts}, Access{}, shaderAccess,
-                                               Stage::eTopOfPipe, Stage::eComputeShader);
         TensorPass pass;
-        auto reduce = pass.useProgram(gpu, *sequence, assets::rapid_support, w, h);
-        reduce.setVar(Reduce::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
-        reduce.setVar(Reduce::cfaShift, {geometry.shiftX, geometry.shiftY});
-        reduce.bindInputs(Reduce::Mass(support), Reduce::Squares(squaredSupport)).writeTo(Reduce::Effective(counts));
+        auto counts = finalCounts ? finalCounts : recordRapidCounts(*sequence, pass);
         auto result = stageRead<float>(gpu, *sequence, counts);
         sequence->eval();
         return std::vector<float>(result->data(), result->data() + result->size());

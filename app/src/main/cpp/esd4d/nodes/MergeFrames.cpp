@@ -56,9 +56,14 @@ struct MergeFramesSettings {
             "residual fusion strength. Off restores the original robustness for comparison")
     bool cfaResidualRobustness = true;
 
+    TUNABLE_OPTION("Merge", "Spatial noise normalization",
+            "Normalizes noise in the output RAW so grain stays consistent even where fewer frames contribute. "
+            "Works with Phased and Rapid, including mixed exposures")
+    bool motionNoiseCleanup = true;
+
     TUNABLE_OPTION("Merge", "Export denoiser support",
             "Pass local frame counts from equal-exposure bursts to Tangent Detail and other supported denoisers. "
-            "This lets them adjust noise reduction where fewer frames contributed to the merge")
+            "Skipped when spatial noise normalization is applied")
     bool exportDenoiseSupport = true;
 
     TUNABLE_OPTION("Merge", "Mapped Vulkan Bayer input (legacy)",
@@ -264,12 +269,16 @@ void MergeFrames::run(BurstState& state) {
     std::exchange(state.reference.guide, {});
 
     auto& alignment = state.alignment.value();
-    const bool track = supportsCounts(mode) && settings.exportDenoiseSupport && state.frames.size() > 1 &&
+    const bool multi = state.frames.size() > 1;
+    const bool cleanup = useRapid && settings.motionNoiseCleanup && multi;
+    // Only the exported denoiser support assumes uniform exposure. Cleanup
+    // uses the merge's local weights directly on the GPU for any burst.
+    const bool exportCounts = !cleanup && multi && supportsCounts(mode) && settings.exportDenoiseSupport &&
         std::all_of(state.frames.begin(), state.frames.end(), [&](const BurstFrame& f) {
             return f.layerMultiplier == state.frames.front().layerMultiplier;
         });
     MergeQueue queue(state.context, geometry, std::exchange(state.reference.quads, {}),
-                     state.result.kernelMap, mode, track, float(noise.s), float(noise.o),
+                     state.result.kernelMap, mode, exportCounts || cleanup, float(noise.s), float(noise.o),
                      options.timings, options.mergeGpuTimings, settings.extendedPrecision);
     state.mark(useRapid ? "submitAndWaitRapidCache" : "referenceUpload");
     alignment.releaseReferenceForMerge();
@@ -320,13 +329,13 @@ void MergeFrames::run(BurstState& state) {
     }
     auto output = alignment.takeOutputPlane();
     state.mark("alignmentWait");
-    if (phased && state.frames.size() > 1) {
-        queue.finishPhased(float(noise.s), float(noise.o), options.timings, options.mergeGpuTimings);
-        state.mark("phasedSelect");
+    if ((phased && state.frames.size() > 1) || cleanup) {
+        queue.finishFusion(float(noise.s), float(noise.o), cleanup, options.timings, options.mergeGpuTimings);
+        state.mark(cleanup ? "finishFusion" : "phasedSelect");
     }
     state.result.normalizedBayer = queue.normalizedBayer(options.timings, std::move(output));
     state.mark("unpackOutput");
-    if (track) {
+    if (exportCounts) {
         auto info = std::make_shared<DenoiseSupport>();
         info->width = geometry.rawHalfWidth + geometry.shiftX;
         info->height = geometry.rawHalfHeight + geometry.shiftY;

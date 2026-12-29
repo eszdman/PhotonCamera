@@ -349,10 +349,19 @@ vec4 residualCandidate(ivec2 xy, vec2 displacement, vec4 base) {
 
 // Match the GPU Bayer-plane prewarp, but sample the original only once.
 // Residuals are in the prewarped raw/2 grid: source = H(2*(p+d)+site).
-float warpedChannel(vec2 p, ivec2 site, int channel) {
-    vec2 raw = 2.0*p - vec2(cfaShift) + vec2(site);
+float warpedChannel(ivec2 xy, vec2 motion, ivec2 site, int channel) {
+    ivec2 target = 2*xy-cfaShift+site;
+    vec2 raw = 2.*(vec2(xy)+motion) + vec2(site-cfaShift);
     vec3 projected = gyroHomography * vec3(raw, 1.0);
-    vec2 packedCoord = (projected.xy/projected.z + vec2(cfaShift-site))*0.5;
+    vec2 source = projected.xy/projected.z;
+    if (!(abs(projected.z)>=1.e-8 && all(greaterThanEqual(source,vec2(0))) &&
+          all(lessThanEqual(source,vec2(2*rawHalf-1))))) {
+        // Padded destination lanes do not participate in the quad decision.
+        if (any(lessThan(target,ivec2(0))) || any(greaterThanEqual(target,2*rawHalf)))
+            return texelFetch(Accumulator,xy,0)[channel];
+        return -1.;
+    }
+    vec2 packedCoord = (source + vec2(cfaShift-site))*0.5;
     ivec2 low = (cfaShift-site+ivec2(1))/2;
     ivec2 high = (rawHalf*2-ivec2(1)+cfaShift-site)/2;
     packedCoord = clamp(packedCoord, vec2(low), vec2(high));
@@ -366,9 +375,9 @@ float warpedChannel(vec2 p, ivec2 site, int channel) {
     return mix(upper,lower,f.y);
 }
 
-vec4 warpedBayer(vec2 p) {
-    return vec4(warpedChannel(p,ivec2(0,0),0), warpedChannel(p,ivec2(1,0),1),
-                warpedChannel(p,ivec2(0,1),2), warpedChannel(p,ivec2(1,1),3));
+vec4 warpedBayer(ivec2 xy, vec2 motion) {
+    return vec4(warpedChannel(xy,motion,ivec2(0,0),0), warpedChannel(xy,motion,ivec2(1,0),1),
+                warpedChannel(xy,motion,ivec2(0,1),2), warpedChannel(xy,motion,ivec2(1,1),3));
 }
 #endif
 

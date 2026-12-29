@@ -10,6 +10,7 @@ layout(push_constant) uniform Parameters {
     uint frameIndex;
 };
 #include "rapid_stencil.glsl"
+#include "warp_validity.glsl"
 layout(binding=0) uniform sampler2D Base;
 layout(binding=1) uniform sampler2D Aligned;
 layout(binding=2) uniform sampler2D Stencil;
@@ -22,6 +23,15 @@ void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
     vec4 base = texelFetch(Base,p,0), frame = texelFetch(Aligned,p,0);
+    if (unavailable(frame)) {
+        // Carry the accumulator through ping-pong without adding a vote.
+        if (frameIndex == 1u) {
+            imageStore(Support,p,vec4(1));
+            imageStore(SquaredSupport,p,vec4(1));
+        }
+        imageStore(Output,p,base);
+        return;
+    }
     vec4 residual = frame-base, signedSum = residual, baseSum = base;
     vec4 magnitude = abs(residual), energy = residual*residual;
     ivec4 stencil = ivec4(texelFetch(Stencil,p,0));
@@ -36,7 +46,9 @@ void main() {
             float w = tapWeight(code,side);
             if (w==0.) continue;
             ivec2 q = p + (side==0 ? d : -d);
-            vec4 tap = texelFetch(Base,q,0), r = texelFetch(Aligned,q,0)-tap;
+            vec4 alt = texelFetch(Aligned,q,0);
+            if (unavailable(alt)) continue;
+            vec4 tap = texelFetch(Base,q,0), r = alt-tap;
             signedSum += w*r;
             baseSum += w*tap;
             magnitude += w*abs(r);

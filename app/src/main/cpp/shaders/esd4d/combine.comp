@@ -71,6 +71,7 @@ void combine(bool masked) {
             // Local-translation assumption: the block selected at the center
             // applies to the whole combine window.
             vec4 neighborDiff = readAligned(xy + offset + flow);
+            if (unavailable(neighborDiff)) continue;
             vec4 neighborBayer = readBase(xy + offset);
             exposure2 += neighborBayer*valid;
             exposureZ += valid;
@@ -163,6 +164,7 @@ void main() {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = outputSize();
     if (any(greaterThanEqual(xy,size))) return;
+    if (skipMissingWarp(xy)) return;
     bool fullWindow = all(greaterThanEqual(xy-ivec2(5),cfaShift))
                    && all(lessThan(xy+ivec2(5),rawHalf));
     // Select once for the whole window. Both paths keep the same tap order,

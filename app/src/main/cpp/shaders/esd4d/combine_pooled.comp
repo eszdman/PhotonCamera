@@ -108,6 +108,7 @@ void combine(bool masked) {
                 valid = validCfaSites(at);
             }
             vec4 neighborDiff = readAligned(xy + offset + flow);
+            if (unavailable(neighborDiff)) continue;
             vec4 neighborBayer = readBase(xy + offset);
             exposure2 += neighborBayer * valid;
             exposureZ += valid;
@@ -162,7 +163,12 @@ void loadTile() {
     for (uint k = gl_LocalInvocationIndex; k < tileCount; k += gl_WorkGroupSize.x * gl_WorkGroupSize.y) {
         ivec2 at = origin + ivec2(k % tileWidth, k / tileWidth);
         vec4 baseValue = readBase(at);
-        vec4 residual = readAligned(at) - baseValue;
+        vec4 frame = readAligned(at);
+        if (unavailable(frame)) {
+            guideTile[k] = missingWarp;
+            continue;
+        }
+        vec4 residual = frame - baseValue;
         guideTile[k] = vec4(dot(baseValue, vec4(0.25)), dot(residual, vec4(0.25)),
                             dot(abs(residual), vec4(0.25)), dot(residual, residual) * 0.25);
     }
@@ -175,25 +181,32 @@ void combineInterior() {
     ivec2 local = ivec2(gl_LocalInvocationID.xy) + ivec2(5);
     int center = local.y * int(tileWidth) + local.x;
     vec4 sums = guideTile[center];
-    float z = 1.0, z2 = 1.0;
+    float samples = 1.0, z = 1.0, z2 = 1.0;
     // Even a tilted ellipse has w(i,j) == w(-i,-j). Visit all 121 taps
     // with 60 exponentials plus the unit center, retaining the signed cross term.
     for (int dy = 0; dy <= 5; ++dy) {
         for (int dx = (dy == 0 ? 1 : -5); dx <= 5; ++dx) {
             int offset = dy * int(tileWidth) + dx;
-            vec4 pairSum = guideTile[center + offset] + guideTile[center - offset];
+            vec4 a = guideTile[center + offset], b = guideTile[center - offset];
+            float count = 2.;
+#if !CFA_COVERAGE
+            if (unavailable(a)) { a = vec4(0); count -= 1.; }
+            if (unavailable(b)) { b = vec4(0); count -= 1.; }
+#endif
+            vec4 pairSum = a + b;
+            samples += count;
             float w = tapWeight(p, float(dx), float(dy));
             sums.x += pairSum.x; // Unweighted brightness for the noise model.
             sums.yzw += pairSum.yzw * w;
-            z += 2.0 * w;
-            z2 += 2.0 * w * w;
+            z += count * w;
+            z2 += count * w * w;
         }
     }
     float exposureSum = sums.x, signedSum = sums.y, absSum = sums.z, energySum = sums.w;
     float accepted = supportInitialized ? max(supportTexture(xy).r, 1.0) : 1.0;
     float normalization = z + 0.001;
     float invEff = sqrt(z2 + 0.001) / normalization;
-    float variance = max(exposureSum / 121.0 * noiseS + noiseO, NOISE_EPS) * (1.0 + 1.0 / accepted);
+    float variance = max(exposureSum / samples * noiseS + noiseO, NOISE_EPS) * (1.0 + 1.0 / accepted);
     // Pool four raw sites per quad. Keep the unsigned and squared residuals for color edges.
     float sigma = sqrt(variance);
     float tAbs = (absSum / normalization - E_ABS * sigma) / (0.5 * SIG_ABS * sigma * invEff);
@@ -222,6 +235,7 @@ void main() {
     ivec2 size = outputSize();
     if (any(greaterThanEqual(xy, size)))
         return;
+    if (skipMissingWarp(xy)) return;
     bool fullWindow =
         all(greaterThanEqual(xy - ivec2(5), cfaShift)) && all(lessThan(xy + ivec2(5), rawHalf));
     if (fullWindow)

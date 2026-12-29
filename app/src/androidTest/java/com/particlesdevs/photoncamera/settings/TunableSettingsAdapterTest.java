@@ -24,6 +24,7 @@ public class TunableSettingsAdapterTest {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         try {
             prefs.edit().clear().putInt("pref_tunable_esd4d_gyroonly", 1)
+                    .putInt("pref_tunable_esd4d_motionnoisecleanup", 0)
                     .putString("pref_tunable_esd4d_alignerselect", "off")
                     .putFloat("pref_tunable_kerneldenoisev3_wienerstrength", 0.75f)
                     .putString("pref_tunable_initial_postlut", "custom.png")
@@ -31,6 +32,7 @@ public class TunableSettingsAdapterTest {
             double[] custom = TunableSettingsAdapter.mergePacket(prefs.getAll());
             Map<String, Object> backup = TunableSettingsManager.exportTunableSettings(context);
             assertEquals(1f, backup.get("ESD4D.gyroOnly"));
+            assertEquals(0f, backup.get("ESD4D.motionNoiseCleanup"));
             assertEquals("off", backup.get("ESD4D.alignerSelect"));
             assertEquals(0.75f, backup.get("KernelDenoiseV3.wienerStrength"));
             assertEquals("custom.png", backup.get("Initial.postlut"));
@@ -42,10 +44,11 @@ public class TunableSettingsAdapterTest {
             assertEquals(defaults[0], custom[0], 0);
             int changed = 0;
             for (int i = 1; i < custom.length; i++) if (defaults[i] != custom[i]) changed++;
-            assertEquals(2, changed);
+            assertEquals(3, changed);
 
             TunableSettingsManager.importTunableSettings(context, backup);
             assertEquals(1, prefs.getInt("pref_tunable_esd4d_gyroonly", 0));
+            assertEquals(0, prefs.getInt("pref_tunable_esd4d_motionnoisecleanup", 1));
             assertEquals(0.75f, prefs.getFloat("pref_tunable_kerneldenoisev3_wienerstrength", 0), 0);
             assertEquals(backup, TunableSettingsManager.exportTunableSettings(context));
             assertArrayEquals(custom, TunableSettingsAdapter.mergePacket(prefs.getAll()), 0);

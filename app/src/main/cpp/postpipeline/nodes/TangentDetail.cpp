@@ -1,5 +1,6 @@
 #include "postpipeline/PostGraph.hpp"
 #include "tangent_impulse.hpp"
+#include "tangent_impulse_scalar.hpp"
 #include "tangent_gradient.hpp"
 #include "tangent_tensor.hpp"
 #include "tangent_guide.hpp"
@@ -23,15 +24,21 @@ void TangentDetail::run(PostState& s) {
     // each noise estimate divides the single-frame variance by its local count.
     const auto* support = s.validDenoiseSupport();
     const auto noise = s.settings.denoiseVariance(support);
-    const auto counts = support ? s.uploadR32f(support->effective, {support->width, support->height})
-                                : s.uploadR32f({1.f}, {1, 1});
-
     const auto clean = s.nextRgb();
-    auto impulse = s.passes.useProgram<tangent_impulse>();
-    impulse.setVar(tangent_impulse::NoiseModel, noise);
-    impulse.setVar(tangent_impulse::SensorGain, s.settings.sensorGains());
-    impulse.setVar(tangent_impulse::Shift, s.kernelOrigin);
-    impulse.bindInputs(tangent_impulse::Source(s.rgb), tangent_impulse::Counts(counts)).writeTo(clean);
+    if (support) {
+        const auto counts = s.uploadR32f(support->effective, {support->width, support->height});
+        auto impulse = s.passes.useProgram<tangent_impulse>();
+        impulse.setVar(tangent_impulse::NoiseModel, noise);
+        impulse.setVar(tangent_impulse::SensorGain, s.settings.sensorGains());
+        impulse.setVar(tangent_impulse::Shift, s.kernelOrigin);
+        impulse.bindInputs(tangent_impulse::Source(s.rgb), tangent_impulse::Counts(counts)).writeTo(clean);
+    } else {
+        // Merged noise already accounts for the stack. No count sampler or dummy upload.
+        auto impulse = s.passes.useProgram<tangent_impulse_scalar>();
+        impulse.setVar(tangent_impulse_scalar::NoiseModel, noise);
+        impulse.setVar(tangent_impulse_scalar::SensorGain, s.settings.sensorGains());
+        impulse.bindInputs(tangent_impulse_scalar::Source(s.rgb)).writeTo(clean);
+    }
     s.rgb = clean;
 
     // Keep clean for the final two-band reconstruction. Reuse the other RGB

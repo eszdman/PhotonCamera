@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "workgroup.glsl"
+layout(push_constant) uniform Parameters {
+    ivec2 rawHalf;
+    ivec2 cfaShift;
+    float frameCount;
+};
+layout(binding=0) uniform sampler2D Merged;
+layout(binding=1) uniform sampler2D Effective;
+layout(binding=2) uniform sampler2D Denoised;
+layout(rgba16f,binding=3) uniform writeonly image2D Output;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
+    vec4 value = texelFetch(Merged,p,0);
+    float n = clamp(texelFetch(Effective,p,0).x,1.,frameCount);
+    if (n<frameCount) {
+        vec4 base = texelFetch(Denoised,p,0);
+        // Restore the original residual with a single support-based gain
+        // shared by all four CFA phases. No random grain or patch decisions.
+        float alpha = sqrt(n/frameCount);
+        value = base + alpha*(value-base);
+    }
+    imageStore(Output,p,vec4(unpackHalf2x16(packHalf2x16(value.xy)),
+                             unpackHalf2x16(packHalf2x16(value.zw))));
+}

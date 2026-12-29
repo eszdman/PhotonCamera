@@ -71,7 +71,7 @@ class MergeQueue {
     Recording beginFrame(const Warp*, float noiseS, float noiseO, float exposure, CaptureTimings* gpuTimings);
     void submit(Recording&);
     void wait();
-    void finishPhased(float sensorS, float sensorO, CaptureTimings* wall, CaptureTimings* device);
+    void finishFusion(float sensorS, float sensorO, bool cleanup, CaptureTimings* wall, CaptureTimings* device);
     std::vector<float> effectiveCounts();
     PackedStaging readAccumulator(CaptureTimings* timings = nullptr);
     std::array<PackedStaging, 3> inspect(const Recording&);
@@ -96,7 +96,8 @@ class MergeQueue {
     MergeImage aligned, kernelMap, support, sourceFrame, alignedCoverage, laneSupport, squaredSupport;
     RapidCache rapid;
     std::array<MergeImage, 2> guarded;
-    MergeImage guardSupport, guardSquares;
+    MergeImage guardSupport, guardSquares, finalCounts;
+    MergeImage recordRapidCounts(kp::Sequence&, TensorPass&);
     std::array<Slot, 2> slots;
     std::uint32_t frames = 0;
     // The reference already contributes one long exposure.

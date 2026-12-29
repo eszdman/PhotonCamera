@@ -40,6 +40,7 @@ void testTunables() {
             loadTunables(oldPhased).mergeType == MergeType::phased, "Legacy merge settings changed modes");
     std::istringstream file("mergeType=rapid\n"
                             "cfaResidualRobustness=false\n"
+                            "motionNoiseCleanup=false\n"
                             "halideMergeSampling=nearest\n"
                             "noiseMpy=1.25\n"
                             "MAX_REASONABLE_HOTPIXELS=1600\n");
@@ -51,7 +52,7 @@ void testTunables() {
         packed.push_back(static_cast<double>(value));
     });
     auto decoded = unpackTunables(packed.data(), packed.size());
-    require(decoded.mergeType == MergeType::rapid && !decoded.cfaResidualRobustness &&
+    require(decoded.mergeType == MergeType::rapid && !decoded.cfaResidualRobustness && !decoded.motionNoiseCleanup &&
             decoded.halideMergeSampling == HalideMergeSampling::nearest &&
             decoded.noiseMpy == 1.25f && decoded.MAX_REASONABLE_HOTPIXELS == 1600 && decoded.enableAdaptiveNoise,
             "Tunable values changed in transit");
@@ -363,6 +364,7 @@ void testMergeReplay() {
     options.inspectMerge = {};
     options.tunables.mergeType = MergeType::current;
     options.tunables.exportDenoiseSupport = true;
+    options.tunables.motionNoiseCleanup = false;
     motion = Warp{};
     for (auto& frame : frames) {
         frame.layerMultiplier = 1;
@@ -375,6 +377,11 @@ void testMergeReplay() {
             std::all_of(support->effective.begin(), support->effective.end(),
                         [&](float n) { return std::abs(n - float(frames.size())) < 1e-4f; }),
             "Equal-weight burst changed denoiser effective sample counts");
+    // The cleanup flag alone must not suppress counts for other merge types.
+    options.tunables.motionNoiseCleanup = true;
+    const auto unchanged = processBurst(options, frames, context);
+    require(unchanged.denoiseSupport && unchanged.denoiseSupport->effective == support->effective,
+            "Inactive motion cleanup suppressed robust support");
 }
 
 void testRapidReconstruction() {
@@ -387,6 +394,7 @@ void testRapidReconstruction() {
     opt.tunables.mergeType = MergeType::rapid;
     opt.tunables.alignerSelect = AlignerSelect::off;
     opt.tunables.enableAdaptiveNoise = opt.tunables.enableHotPixelCorrection = false;
+    opt.tunables.motionNoiseCleanup = false; // Inspect the merge before RAW normalization.
     opt.tunables.exportDenoiseSupport = true;
     Warp motion;
     opt.motion = [&](size_t, const BurstFrame&, const BurstFrame&) { return motion; };
@@ -483,6 +491,7 @@ void testPhased() {
     opt.tunables.mergeType = MergeType::phased;
     opt.tunables.alignerSelect = AlignerSelect::off;
     opt.tunables.enableAdaptiveNoise = opt.tunables.enableHotPixelCorrection = false;
+    opt.tunables.motionNoiseCleanup = false; // Inspect the merge before RAW normalization.
     opt.tunables.exportDenoiseSupport = true;
     BurstFrame base;
     base.format = SampleFormat::NormalizedF16;
@@ -541,6 +550,327 @@ void testPhased() {
     require(!processBurst(opt, frames, context).denoiseSupport, "Phased exported mixed-exposure counts");
 }
 
+void testUnavailableWarpSamples() {
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
+    constexpr int width = 98, height = 82;
+    BurstOptions opt;
+    opt.sensor = {width, height, 0, {}, 1023};
+    opt.sensorNoise = {0, .01}; // Keep the small level changes inside the rejection dead band.
+    auto& t = opt.tunables;
+    t.alignerSelect = AlignerSelect::off;
+    t.enableAdaptiveNoise = t.enableHotPixelCorrection = false;
+    t.cfaResidualRobustness = t.exportDenoiseSupport = true;
+    t.motionNoiseCleanup = false; // Inspect effective counts before normalization.
+    Warp shift;
+    opt.motion = [&](size_t index, const BurstFrame&, const BurstFrame&) { return index == 2 ? Warp{} : shift; };
+    BurstFrame base;
+    base.format = SampleFormat::NormalizedF16;
+    base.pixels.assign(width * height, f32ToF16(.25f));
+    auto alt = base, valid = base;
+    std::fill(alt.pixels.begin(), alt.pixels.end(), f32ToF16(.25390625f));
+    std::fill(valid.pixels.begin(), valid.pixels.end(), f32ToF16(.24609375f));
+
+    for (auto mode : {MergeType::phased, MergeType::current, MergeType::rapid}) {
+        t.mergeType = mode;
+        // Opposite diagonals cover all four borders. Each CFA puts one cut
+        // through the middle of a quad and pads the opposite sensor edge.
+        for (int cfa : {1, 2}) {
+            opt.sensor.cfa = cfa;
+            const auto g = geometryFor(opt.sensor);
+            const int dx = cfa == 1 ? 8 : -8, dy = cfa == 1 ? -6 : 6;
+            shift = Warp{};
+            shift.field = {float(dx) / width, float(dy) / height, 0, 0};
+            const auto first = processBurst(opt, {base, alt}, context);
+            // Identity must contribute even on padded quads. The next missing
+            // observation must preserve the updated mean and both weight sums.
+            const auto later = processBurst(opt, {base, alt, valid, alt}, context);
+            const int cols = g.rawHalfWidth + g.shiftX, rows = g.rawHalfHeight + g.shiftY;
+            for (const auto* result : {&first, &later}) {
+                const auto& s = result->denoiseSupport;
+                require(s && s->width == cols && s->height == rows && s->effective.size() == size_t(cols * rows),
+                        "Warped merge lost padded support geometry");
+            }
+            for (int y = 0; y < rows; ++y) for (int x = 0; x < cols; ++x) {
+                const int x0 = 2*x - g.shiftX, y0 = 2*y - g.shiftY;
+                const int left = std::max(0, x0), right = std::min(width-1, x0+1);
+                const int top = std::max(0, y0), bottom = std::min(height-1, y0+1);
+                auto inside = [&](int u, int v) {
+                    return u+dx >= 0 && u+dx < width && v+dy >= 0 && v+dy < height;
+                };
+                // Guard and robust share a quad decision. Rapid averages the
+                // inverse counts of real lanes, retaining in-bounds samples.
+                const bool full = inside(left, top) && inside(right, bottom);
+                int sites = 0, available = 0;
+                for (int v = top; v <= bottom; ++v)
+                    for (int u = left; u <= right; ++u) {
+                        const int i = v*width+u;
+                        const bool hit = full || (mode == MergeType::rapid && inside(u, v));
+                        ++sites;
+                        available += hit;
+                        require(hit ? std::abs(halfValue(first.normalizedBayer[i]) - .251953125f) < .0004f
+                                    : first.normalizedBayer[i] == base.pixels[i],
+                                "Warp clamped an unavailable site or discarded a valid sample");
+                        const float expected = hit ? .2509765625f : .248046875f;
+                        require(std::abs(halfValue(later.normalizedBayer[i]) - expected) < .0006f,
+                                "Missing warp reset the accumulator or blocked a subsequent valid sample");
+                    }
+                const float count = sites / (sites - .5f * available);
+                const int q = y*cols+x;
+                require(std::abs(first.denoiseSupport->effective[q] - count) < 1e-4f &&
+                        std::abs(later.denoiseSupport->effective[q] - 2*count) < 1e-4f,
+                        "Unavailable warp changed local support or lost a valid observation");
+            }
+        }
+
+        // A center half a RAW pixel past the sensor is unavailable even
+        // though its interpolation footprint still overlaps the last column.
+        opt.sensor.cfa = 0;
+        shift = Warp{};
+        shift.sampling = HalideMergeSampling::bilinear;
+        shift.field[2] = .25f;
+        const auto edge = processBurst(opt, {base, alt}, context);
+        const int i = 40*width + width-1;
+        require(edge.denoiseSupport && edge.normalizedBayer[i] == base.pixels[i],
+                "Fractional warp extrapolated an off-sensor center");
+        const float count = edge.denoiseSupport->effective[20*(width/2) + width/2-1];
+        if (mode == MergeType::rapid)
+            require(count > 1.1f && count <= 4.f/3.f + 1e-4f && edge.normalizedBayer[i-1] > base.pixels[i-1],
+                    "Rapid lost the valid half of a fractional border quad");
+        else
+            require(std::abs(count - 1.f) < 1e-4f && edge.normalizedBayer[i-1] == base.pixels[i-1],
+                    "Shared rejection admitted a partially unavailable fractional quad");
+    }
+
+    // A fractional FlowNet vector must be tested before integer truncation;
+    // gyro must be tested after composing the sensor-space homography.
+    t.mergeType = MergeType::phased;
+    for (auto model : {MotionModel::flowNet, MotionModel::gyro}) {
+        shift = Warp{};
+        shift.motionModel = model;
+        if (model == MotionModel::gyro) shift.homography[6] = -.5f;
+        else shift.field[0] = -.25f;
+        const auto left = processBurst(opt, {base, alt}, context);
+        require(left.denoiseSupport && left.normalizedBayer[0] == base.pixels[0] &&
+                std::abs(left.denoiseSupport->effective[0] - 1.f) < 1e-4f &&
+                left.normalizedBayer[8] > base.pixels[8], "Flow or gyro clamped an unavailable projection");
+    }
+    // In the overlap, only the identity tile has data. Its surviving window
+    // must be renormalized; the clipped tile must not supply a border value.
+    shift = Warp{};
+    shift.fieldWidth = 2;
+    shift.field = {-32.f / width, 0, 0, 0, 0, 0, 0, 0};
+    auto striped = alt;
+    striped.pixels[0] = f32ToF16(.28125f);
+    const auto overlap = processBurst(opt, {base, striped}, context);
+    require(overlap.normalizedBayer[4] == base.pixels[4] &&
+            std::abs(halfValue(overlap.normalizedBayer[24]) - .251953125f) < .0004f,
+            "Missing tile darkened the overlapping valid observation");
+
+    // A flat, plausible alternate could pass the statistical gate if clamped.
+    // Missing sites must instead stay at one frame until cleanup scales their grain.
+    opt.sensorNoise.o = .0001;
+    shift = Warp{};
+    shift.field[0] = 48.f / width;
+    opt.motion = [&](size_t, const BurstFrame&, const BurstFrame&) { return shift; };
+    std::vector<BurstFrame> frames(8, base);
+    std::mt19937 rng(501);
+    std::normal_distribution<float> noise(0, .01f);
+    for (auto& sample : frames.front().pixels) sample = f32ToF16(.25f + noise(rng));
+    const auto raw = processBurst(opt, frames, context);
+    t.motionNoiseCleanup = true;
+    const auto clean = processBurst(opt, frames, context);
+    require(raw.denoiseSupport && !clean.denoiseSupport, "Unexpected cleanup support export");
+    double before = 0, after = 0;
+    for (int y = 0; y < height; ++y) for (int x = 68; x < width; ++x) {
+        const int i = y*width+x;
+        require(raw.normalizedBayer[i] == frames.front().pixels[i] &&
+                std::abs(raw.denoiseSupport->effective[(y/2)*(width/2)+x/2] - 1.f) < 1e-4f,
+                "Repeated unavailable samples contributed to the reference");
+        before += std::pow(halfValue(raw.normalizedBayer[i]) - .25f, 2);
+        after += std::pow(halfValue(clean.normalizedBayer[i]) - .25f, 2);
+    }
+    require(after > .06*before && after < .25*before, "Cleanup failed to scale grain outside warp coverage");
+
+    // Match the same noisy reference exactly up to a vertical coverage cut.
+    // The last fully supported quad must keep its own count.
+    constexpr int cut = width-48;
+    for (size_t k=1; k<frames.size(); ++k)
+        for (int y=0; y<height; ++y)
+            std::copy_n(frames.front().pixels.begin()+y*width, cut, frames[k].pixels.begin()+y*width+48);
+    t.motionNoiseCleanup = false;
+    const auto matched = processBurst(opt, frames, context);
+    t.motionNoiseCleanup = true;
+    const auto corrected = processBurst(opt, frames, context);
+    for (int y=0; y<height; ++y) {
+        const int i = y*width+cut;
+        const int q = (y/2)*(width/2)+cut/2;
+        require(matched.denoiseSupport && matched.denoiseSupport->effective[q-1] > 7.99f &&
+                matched.denoiseSupport->effective[q] < 1.01f, "Expected a sharp coverage cut");
+        require(matched.normalizedBayer[i-2] == corrected.normalizedBayer[i-2] &&
+                matched.normalizedBayer[i-1] == corrected.normalizedBayer[i-1],
+                "Neighboring rejection changed a fully supported quad");
+    }
+}
+
+void testMotionNoiseCleanup() {
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
+    constexpr int width = 98, height = 82, n = 8;
+    BurstOptions opt;
+    opt.sensor = {width, height, 0, {}, 1023};
+    opt.sensorNoise = {0, .0001};
+    auto& t = opt.tunables;
+    t.alignerSelect = AlignerSelect::off;
+    t.enableAdaptiveNoise = t.enableHotPixelCorrection = false;
+    require(t.motionNoiseCleanup, "Spatial noise normalization must default to on");
+    std::mt19937 rng(419);
+    std::normal_distribution<float> noise(0, .01f);
+    // Different DC levels on each phase catch cross-CFA taps. Keep the left
+    // half identical in every frame and occlude the right after the reference.
+    auto level = [](int x, int y) { return .1f + .1f * ((x & 1) + 2 * (y & 1)); };
+    std::vector<BurstFrame> frames(n);
+    for (int k = 0; k < n; ++k) {
+        auto& f = frames[k];
+        f.format = SampleFormat::NormalizedF16;
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+                float signal = k && x >= 48 ? .85f : level(x, y);
+                f.pixels.push_back(k && x < 48 ? frames.front().pixels[y * width + x] : f32ToF16(signal + noise(rng)));
+            }
+    }
+    for (auto mode : {MergeType::phased, MergeType::rapid}) {
+        t.mergeType = mode;
+        for (int cfa = 0; cfa < 4; ++cfa) {
+            opt.sensor.cfa = cfa;
+            t.extendedPrecision = cfa >= 2;
+            t.exportDenoiseSupport = true;
+            t.motionNoiseCleanup = false;
+            const auto before = processBurst(opt, frames, context);
+            t.motionNoiseCleanup = true;
+            const auto after = processBurst(opt, frames, context);
+            double original = 0, cleaned = 0, passed = 0, horizontal = 0, vertical = 0;
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const int i = y * width + x;
+                    if (x < 28)
+                        require(before.normalizedBayer[i] == after.normalizedBayer[i], "Filtered full support");
+                    if (x < 68) continue;
+                    const float error = halfValue(after.normalizedBayer[i]) - level(x, y);
+                    require(std::abs(error) < .06f, "Motion cleanup leaked padding or a different color");
+                    const float rawGrain = halfValue(before.normalizedBayer[i]) - level(x, y);
+                    original += rawGrain * rawGrain;
+                    cleaned += error * error;
+                    passed += error * rawGrain;
+                    if (x >= 70) horizontal += error * (halfValue(after.normalizedBayer[i - 2]) - level(x, y));
+                    if (y >= 2) vertical += error * (halfValue(after.normalizedBayer[i - 2 * width]) - level(x, y));
+                }
+            }
+            require(cleaned < .25 * original && cleaned > .06 * original, "Rejected noise missed stack variance");
+            // The old spatial blend passed the variance test but introduced
+            // strong same-phase correlations. The original grain must survive.
+            require(std::max(std::abs(horizontal), std::abs(vertical)) < .13 * cleaned,
+                    "Motion cleanup left spatially correlated grain");
+            require(passed > .85 * std::sqrt(original * cleaned), "Lost original RAW grain");
+            require(before.denoiseSupport && !after.denoiseSupport,
+                    "Only uncorrected merges should export effective counts");
+            const auto& counts = before.denoiseSupport->effective;
+            // Phased converts variance to sigma and back, so full support can
+            // round to the float immediately above the integer frame count.
+            require(std::all_of(counts.begin(), counts.end(), [](float v) {
+                        return v >= 1.f - 1e-4f && v <= n + 1e-4f;
+                    }) &&
+                    std::any_of(counts.begin(), counts.end(), [](float v) { return v < 2.f; }) &&
+                    std::any_of(counts.begin(), counts.end(), [](float v) { return v > 5.f; }),
+                    "Uncorrected merge lost local frame counts");
+            t.exportDenoiseSupport = false;
+            const auto hidden = processBurst(opt, frames, context);
+            require(!hidden.denoiseSupport && hidden.normalizedBayer == after.normalizedBayer,
+                    "Motion cleanup depends on support export");
+        }
+        require(processBurst(opt, {frames.front()}, context).normalizedBayer == frames.front().pixels,
+                "Motion cleanup changed a single frame");
+        // Cover small AE drift, a wider handheld burst and a full stop of bracketing.
+        t.exportDenoiseSupport = true;
+        for (float multiplier : {1.0317757f, 1.2f, 2.f}) {
+            frames.back().layerMultiplier = multiplier;
+            t.motionNoiseCleanup = false;
+            const auto untreated = processBurst(opt, frames, context);
+            t.motionNoiseCleanup = true;
+            const auto cleaned = processBurst(opt, frames, context);
+            require(!untreated.denoiseSupport && !cleaned.denoiseSupport,
+                    "Mixed burst exported equal-exposure counts");
+            require(cleaned.normalizedBayer != untreated.normalizedBayer,
+                    "Mixed exposures bypassed motion cleanup");
+        }
+        frames.back().layerMultiplier = 1;
+    }
+}
+
+void testMotionCleanupRamp() {
+    // A coherent ramp must not turn rejected-frame grain into tangent lines.
+    // Follow it with a step, smooth two-directional bends and a faint weave.
+    constexpr int width = 512, height = 128, count = 9;
+    constexpr float sigma = .002f;
+    BurstOptions opt;
+    opt.sensor = {width, height, 0, {}, 1023};
+    opt.sensorNoise = {0, sigma*sigma};
+    auto& t = opt.tunables;
+    t.alignerSelect = AlignerSelect::off;
+    t.enableAdaptiveNoise = t.enableHotPixelCorrection = false;
+    t.motionNoiseCleanup = true;
+    auto level = [](int x, int y) {
+        constexpr float tau = 6.28318530718f;
+        if (x >= 384) return .3f + .75f*sigma*(std::sin(tau*(x+y)/8) + std::cos(tau*(x-y)/8));
+        if (x >= 256) return .3f + 5.f*sigma*(std::cos(tau*x/32) + std::cos(tau*y/32));
+        return .3f + sigma * (x < 192 ? .5f*(y-64) : (y < 64 ? -4.f : 4.f));
+    };
+    std::mt19937 rng(424);
+    std::normal_distribution<float> noise(0, sigma);
+    std::vector<BurstFrame> frames(count);
+    for (int k=0; k<count; ++k) {
+        auto& f = frames[k];
+        f.format = SampleFormat::NormalizedF16;
+        for (int y=0; y<height; ++y)
+            for (int x=0; x<width; ++x)
+                f.pixels.push_back(f32ToF16((k ? .9f : level(x,y)) + noise(rng)));
+    }
+    auto context = std::make_shared<photon::gpu::ComputeContext>();
+    for (auto mode : {MergeType::phased, MergeType::rapid}) {
+        t.mergeType = mode;
+        const auto result = processBurst(opt, frames, context);
+        auto sample = [&](int x, int y) { return halfValue(result.normalizedBayer[y*width+x]); };
+        auto error = [&](int x, int y) { return sample(x,y) - level(x,y); };
+        double power = 0, along = 0, across = 0, step = 0;
+        for (int y=16; y<112; ++y) for (int x=16; x<176; ++x) {
+            const double v = error(x,y);
+            power += v*v;
+            along += v*error(x-2,y);
+            across += v*error(x,y-2);
+        }
+        const double target = 96*160*sigma*sigma/count;
+        require(power > .8*target && power < 1.25*target, "Wrong grain variance on a smooth ramp");
+        require(std::abs(along-across) < .10*power, "Directional streaks on a smooth ramp");
+        for (int x=208; x<240; ++x) step += sample(x,64)-sample(x,62);
+        require(step > .90*32*8*sigma, "Ramp detection softened a sharp step");
+
+        // Reject speckles without rewarding blur: measure high-frequency error
+        // on the bends, and signed contrast against the clean weave separately.
+        double speckles = 0, contrast = 0, reference = 0;
+        for (int y=16; y<112; ++y) for (int x=272; x<368; ++x) {
+            const double high = 6*error(x,y) - 4*(error(x,y-2)+error(x,y+2))
+                              + error(x,y-4) + error(x,y+4);
+            speckles += high*high;
+            const double pattern = level(x+128,y) - .3f;
+            contrast += pattern*(sample(x+128,y) - .3f);
+            reference += pattern*pattern;
+        }
+        // Squared norm of the same-phase fourth difference is 70.
+        const double expected = 96*96*70*sigma*sigma/count;
+        require(speckles > .75*expected && speckles < 1.7*expected,
+                "Curved gradients have the wrong grain power");
+        require(contrast > .76*reference, "Smooth gradient detection erased a faint weave");
+    }
+}
+
 void testRapidRejection() {
     auto context = std::make_shared<photon::gpu::ComputeContext>();
     BurstOptions opt;
@@ -549,6 +879,7 @@ void testRapidRejection() {
     opt.tunables.mergeType = MergeType::rapid;
     opt.tunables.alignerSelect = AlignerSelect::off;
     opt.tunables.enableAdaptiveNoise = opt.tunables.enableHotPixelCorrection = false;
+    opt.tunables.motionNoiseCleanup = false; // Inspect the merge before RAW normalization.
     opt.tunables.exportDenoiseSupport = true;
     BurstFrame base;
     base.format = SampleFormat::NormalizedF16;
@@ -1466,6 +1797,9 @@ int main() try {
     testRapidReconstruction();
     testRapidRejection();
     testPhased();
+    testUnavailableWarpSamples();
+    testMotionNoiseCleanup();
+    testMotionCleanupRamp();
     testHalfPacking();
     testStagingAndLuma();
     testPackedRaw();

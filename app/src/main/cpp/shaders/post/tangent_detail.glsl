@@ -1,6 +1,7 @@
 // 3 impulse cleanup, 0 gradients, 1 tensor, 7 guide, 2 line integration,
 // 4/5 color, 6 reconstruction.
 #define STAGE 0
+#define LOCAL_COUNTS 1
 uniform sampler2D Source;
 uniform sampler2D Guide;
 uniform sampler2D Original;
@@ -29,7 +30,11 @@ vec4 sampleAt(vec2 offset) { return texture(Source,uv+offset*px); }
 #if STAGE == 3
 float noiseVariance(vec3 signal, ivec2 p) {
     vec3 variance = (NoiseModel.x*max(signal,vec3(0.))+NoiseModel.y*SensorGain)*SensorGain;
+#if LOCAL_COUNTS
     return dot(variance,Y)/max(1.,texelFetch(Counts,(p+Shift)/2,0).x);
+#else
+    return dot(variance,Y);
+#endif
 }
 float peak(vec3 c) { return max(c.r,max(c.g,c.b)); }
 const ivec2 axisTap[4] = ivec2[4](ivec2(1,0),ivec2(-1,0),ivec2(0,1),ivec2(0,-1));
