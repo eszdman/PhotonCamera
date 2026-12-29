@@ -98,12 +98,19 @@ public final class CrawMetadata {
     }
 
     public static CrawWriter.Preview stillPreview(CameraCharacteristics c, Parameters p) {
+        CrawWriter.Preview preview = stillColor(c, p);
+        // Parameters already remapped these gains for software crop and binning.
+        if (p.mapSize != null) preview.withShading(p.gainMap, p.mapSize.x, p.mapSize.y);
+        return preview;
+    }
+
+    private static CrawWriter.Preview stillColor(CameraCharacteristics c, Parameters p) {
         if (p.CCT != null) {
-            // Match NativePost: the sensor transform already includes white balance.
+            // The transform already includes WB. Retain the neutral for metering only.
             float[] matrix = new float[9];
             Converter.multiply(p.CCT.matrixFor(p.whitePoint), p.sensorToProPhoto, matrix);
-            if (validMatrix(matrix)) return CrawWriter.Preview.linearSrgb(p.cameraRotation,
-                    p.whiteLevel, p.blackLevel, new float[]{1, 1, 1}, matrix);
+            if (validMatrix(matrix)) return CrawWriter.Preview.whiteBalancedSrgb(p.cameraRotation,
+                    p.whiteLevel, p.blackLevel, p.whitePoint, matrix);
         }
         return sensorPreview(c, p.cameraRotation, p.whiteLevel, p.blackLevel, p.whitePoint);
     }
@@ -113,8 +120,32 @@ public final class CrawMetadata {
         return Converter.invert(matrix, new float[9]);
     }
 
-    public static CrawWriter.Preview videoPreview(CameraCharacteristics c, CaptureResult result,
-                                                   boolean raw10, int rotation) {
+    public CrawWriter.Preview videoPreview(CameraCharacteristics c, CaptureResult result,
+                                           CaptureResult fallback, boolean raw10, int rotation) {
+        CrawWriter.Preview preview = videoColor(c, result, raw10, rotation);
+        try {
+            LensShadingMap map = result == null ? null : result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP);
+            if (map == null && fallback != null && fallback != result)
+                map = fallback.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP);
+            if (map != null) attachVideoShading(preview, map);
+        } catch (RuntimeException e) {
+            android.util.Log.w("CrawMetadata", "Ignoring unavailable preview lens shading", e);
+        }
+        return preview;
+    }
+
+    // Use the same crop transform as the recording's output LSHD without changing
+    // the ordered writer's map IDs or cache. Binning retains the field of view.
+    void attachVideoShading(CrawWriter.Preview preview, LensShadingMap map) {
+        int columns = map.getColumnCount(), rows = map.getRowCount();
+        if (columns < 1 || columns > 64 || rows < 1 || rows > 64) return;
+        float[] source = new float[columns * rows * 4];
+        map.copyGainFactors(source, 0);
+        preview.withShading(outputShading(source, columns, rows), columns, rows);
+    }
+
+    private static CrawWriter.Preview videoColor(CameraCharacteristics c, CaptureResult result,
+                                                 boolean raw10, int rotation) {
         Integer white = result == null ? null : result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
         if (white == null || white <= 0) white = c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
         int level = white == null || white <= 0 ? (raw10 ? 1023 : 65535) : white;

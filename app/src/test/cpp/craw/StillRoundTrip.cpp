@@ -1,5 +1,6 @@
 #include "StillReader.hpp"
 #include "CrawPreview.hpp"
+#include "CrawRawInput.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -236,11 +237,21 @@ void videoTest(const char* path) {
 void previewColorTest() {
     craw::FrameDesc d;
     d.width=64; d.height=32; d.bitDepth=12;
-    // 18% gray, a mixed color and a shadow in the linear toe of the sRGB curve.
+    // Compare the complete thumbnail (including LLF and exposure) against direct
+    // microPipeline development of the same known, white-balanced color patches.
     const uint16_t sites[][4]={{360,720,720,180},{400,400,400,40},{4,8,8,2}};
-    const int expected[][3]={{118,118,118},{130,89,25},{7,7,7}};
+    photon::microPipeline::MicroPipeline pipeline;
+    const photon::microPipeline::Frame tone{{2.5,-.25,0, 0,1,0, 0,-.5,6}, {2,1,4}, 1,.05f,.1f};
+    std::vector<uint16_t> linear(320*240*4);
+    std::vector<uint8_t> expected(linear.size());
+    for (int i=0;i<320*240;++i) {
+        const auto& v=sites[(i%320/10)%3];
+        for (int c=0;c<3;++c) linear[i*4+c]=f32ToF16(v[c==2?3:c]/4000.f);
+        linear[i*4+3]=f32ToF16(1);
+    }
+    if (pipeline.develop(linear.data(),tone,expected.data())) throw std::runtime_error("Reference development failed");
     // The still matrix includes WB; the video matrix follows separate R=2, B=4 gains.
-    const photon::PreviewCalibration still{0,4064,64,64,64,64,1,1,1, 2.5,-.25,0, 0,1,0, 0,-.5,6, 1};
+    const photon::PreviewCalibration still{0,4064,64,64,64,64,.5,1,.25, 2.5,-.25,0, 0,1,0, 0,-.5,6, 2};
     const photon::PreviewCalibration video{0,4064,64,64,64,64,.5,1,.25, 1.25,-.25,0, 0,1,0, 0,-.5,1.5, 1};
     std::vector<uint16_t> raw(d.width*d.height);
     for (unsigned phase=0;phase<4;++phase) {
@@ -248,19 +259,124 @@ void previewColorTest() {
         for (unsigned y=0;y<d.height;++y) for (unsigned x=0;x<d.width;++x)
             raw[y*d.width+x]=64+sites[(x/2)%3][((y%2)*2+x%2)^phase];
         for (const auto& cal : {still,video}) {
-            auto bytes=photon::encodePreview(raw.data(),d,cal);
+            auto bytes=photon::encodePreview(raw.data(),d,cal,pipeline,{{},{},1,.05f,.1f});
             bytes.insert(bytes.begin(),8,0); // THMB timestamp
             auto image=photon::decodePreview(bytes.data(),bytes.size(),photon::crawstill::checksum(bytes.data(),bytes.size()));
-            for (int x=0;x<3;++x) for (int c=0;c<3;++c) {
-                int value=(uint32_t(image.argb.at(x))>>(16-8*c))&255;
-                if (std::abs(value-expected[x][c])>1) throw std::runtime_error("Incorrect preview WB, matrix or sRGB transfer");
+            if (image.width!=32 || image.height!=16) throw std::runtime_error("Unexpected preview size");
+            for (int y=0;y<16;++y) for (int x=0;x<32;++x) for (int c=0;c<3;++c) {
+                int value=(uint32_t(image.argb.at(y*32+x))>>(16-8*c))&255;
+                int i=((y*15+7)*320+x*10+4)*4+c;
+                int reference=(expected[i]+expected[i+4]+1)/2;
+                if (std::abs(value-reference)>1) throw std::runtime_error("Preview WB, metering or development mismatch");
             }
         }
     }
 }
 
+void previewIgnoresCreativeLookTest() {
+    // Match nativeEncode: crop the padded RAW10 plane, then bin before sampling.
+    constexpr int width=1280, height=960, top=120, rows=720, stride=width/4*5+16;
+    Bytes plane(height*stride,0);
+    for (int y=top;y<top+rows;++y) for (int x=0;x<width;++x) {
+        const int site=(x&1)+2*(y&1);
+        const int v=site==(x<width/2?0:3)?923:64;
+        auto* group=plane.data()+y*stride+x/4*5;
+        group[x%4]=v>>2;
+        group[4]|=(v&3)<<(2*(x%4));
+    }
+    std::vector<uint16_t> raw;
+    const auto d=photon::prepareRaw(plane.data(),plane.size(),width,height,stride,true,
+                                    top,rows,true,0,3,raw);
+    const auto original=raw;
+    photon::microPipeline::MicroPipeline pipeline;
+    // A linear channel swap needs only 2x2 tiles of 4x4.
+    auto pixels=std::shared_ptr<uint8_t>(new uint8_t[8*8*4],std::default_delete<uint8_t[]>());
+    for (int b=0;b<4;++b) for (int g=0;g<4;++g) for (int r=0;r<4;++r) {
+        auto p=pixels.get()+4*((b/2*4+g)*8+b%2*4+r);
+        p[0]=85*b; p[1]=85*g; p[2]=85*r; p[3]=255;
+    }
+    for (int rot : {0,90,180,270}) {
+        const photon::PreviewCalibration cal{double(rot),1023,64,64,64,64,1,1,1, 1,0,0,0,1,0,0,0,1, 1};
+        auto render=[&] {
+            auto bytes=photon::encodePreview(raw.data(),d,cal,pipeline,{{},{},1,0,0});
+            bytes.insert(bytes.begin(),8,0);
+            return photon::decodePreview(bytes.data(),bytes.size(),photon::crawstill::checksum(bytes.data(),bytes.size()));
+        };
+        pipeline.loadTunables({});
+        const auto plain=render();
+        if (plain.width!=(rot%180?180:320) || plain.height!=(rot%180?320:180))
+            throw std::runtime_error("16:9 thumbnail aspect changed");
+        const uint32_t first=plain.argb.front();
+        if (((first>>16 & 255) > (first & 255)) != (rot<180)) throw std::runtime_error("Wrong thumbnail turn");
+        pipeline.loadTunables({{"pref_tunable_initial_postlut","swap.png"}},
+                [&]{ return photon::microPipeline::PostLut(pixels,8,8); });
+        // Even a pipeline with a working grade loaded must embed the ungraded pixels.
+        Bytes probe(4 * photon::microPipeline::PostLut::colors);
+        probe[0]=255;
+        if (!pipeline.applyPostLut(probe.data()) || probe[0]!=0 || probe[2]!=255)
+            throw std::runtime_error("Channel swap was not active");
+        if (render().argb!=plain.argb) throw std::runtime_error("Creative LUT leaked into CRAW preview");
+    }
+    if (raw!=original) throw std::runtime_error("Thumbnail changed the source RAW");
+}
+
+void previewShadingTest() {
+    // A flat field attenuated by a known, channel-dependent radial profile.
+    // The two greens have different gains, so mixing them before correction fails.
+    constexpr int w=640, h=480;
+    craw::FrameDesc d;
+    d.width=w; d.height=h; d.bitDepth=14;
+    photon::microPipeline::MicroPipeline pipeline;
+    const photon::PreviewCalibration cal{90,16064,64,64,64,64,1,1,1, 1,0,0,0,1,0,0,0,1, 1};
+    float gains[3*3*4];
+    const float strength[]={1.f,.25f,1.5f,.5f};
+    for (int y=0;y<3;++y) for (int x=0;x<3;++x) for (int c=0;c<4;++c)
+        gains[(y*3+x)*4+c]=1+.5f*(std::abs(x-1)+std::abs(y-1))*strength[c];
+    const photon::preview::ShadingMap map{gains,3,3,0,0,w-1,h-1};
+    for (int cfa=0;cfa<4;++cfa) {
+        d.cfa=static_cast<craw::Cfa>(cfa);
+        std::vector<uint16_t> raw(w*h);
+        for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
+            const int lane=((y&1)*2+(x&1))^cfa;
+            const int c=lane==0?0:lane==3?3:1+(y&1);
+            const float edge=.5f*(std::abs(2.f*x/(w-1)-1)+std::abs(2.f*y/(h-1)-1));
+            raw[y*w+x]=64+std::lround(3200.f/(1+edge*strength[c]));
+        }
+        const auto original=raw;
+        auto render=[&](photon::preview::ShadingMap shading) {
+            auto bytes=photon::encodePreview(raw.data(),d,cal,pipeline,{{},{},1,0,0},shading);
+            bytes.insert(bytes.begin(),8,0);
+            return photon::decodePreview(bytes.data(),bytes.size(),photon::crawstill::checksum(bytes.data(),bytes.size()));
+        };
+        pipeline.loadTunables({{"pref_tunable_postpipeline_tonepipeline","off"},
+                               {"pref_tunable_locallaplacian2_enabled","false"}});
+        const auto uncorrected=render({});
+        const auto flat=render(map);
+        if (flat.width!=240 || flat.height!=320 || ((uncorrected.argb.front()>>16)&255)>30)
+            throw std::runtime_error("Vignette fixture or thumbnail orientation invalid");
+        for (auto pixel:flat.argb) for (int shift:{0,8,16})
+            if (std::abs(((pixel>>shift)&255)-51)>1) throw std::runtime_error("Incorrect flat-field shading");
+        if (cfa==0) {
+            pipeline.loadTunables({});
+            auto contrast=[](const photon::PreviewBitmap& image) {
+                auto red=[&](int i){ return (image.argb[i]>>16)&255; };
+                return std::abs(red(160*240+120)-red(0));
+            };
+            int before=contrast(render({})), after=contrast(render(map));
+            std::cout << "Default CRAW corner-to-center red difference: " << before << " -> " << after << '\n';
+            if (before<=after) throw std::runtime_error("Shading did not improve the default thumbnail");
+            gains[0]=0;
+            if (render(map).argb!=render({}).argb) throw std::runtime_error("Invalid gain map not ignored");
+            gains[0]=2;
+        }
+        if (raw!=original) throw std::runtime_error("Shading changed RAW archive data");
+    }
+}
+
 void previewTest(const char* path) {
+    previewShadingTest();
     previewColorTest();
+    previewIgnoresCreativeLookTest();
     craw::FrameDesc d;
     d.width=4000; d.height=3000; d.bitDepth=12; d.cfa=craw::Cfa::RGGB;
     std::vector<uint16_t> raw(d.width*d.height);
@@ -271,7 +387,8 @@ void previewTest(const char* path) {
         raw[y*d.width+x]=(x%2 || y%2) ? 64 : 4095;
     const photon::PreviewCalibration cal{90,4095,64,64,64,64,1,1,1};
     const auto start=std::chrono::steady_clock::now();
-    const auto encoded=photon::encodePreview(raw.data(),d,cal);
+    photon::microPipeline::MicroPipeline pipeline;
+    const auto encoded=photon::encodePreview(raw.data(),d,cal,pipeline,{{},{},1,0,0});
     const auto elapsed=std::chrono::steady_clock::now()-start;
     std::cout << "12 MP to CRAW preview: " << std::chrono::duration<double,std::milli>(elapsed).count()
               << " ms, " << encoded.size() << " bytes\n";
@@ -289,7 +406,8 @@ void previewTest(const char* path) {
         throw std::runtime_error("Missing preview before FRAM");
     const auto crc=le32(bytes,payload+n);
     const auto image=photon::decodePreview(bytes.data()+payload,n,crc);
-    if (image.width!=240 || image.height!=320 || uint32_t(image.argb.at(239))!=0xffff0000u)
+    const uint32_t corner=image.argb.at(239);
+    if (image.width!=240 || image.height!=320 || (corner>>16&255)<=std::max(corner>>8&255,corner&255))
         throw std::runtime_error("Invalid preview orientation or colour");
     bytes[payload+12]^=1;
     try {

@@ -3,6 +3,8 @@
 #include "CrawRawInput.hpp"
 #include "CrawOutput.hpp"
 #include "CrawPreview.hpp"
+#include "TunablePreferences.hpp"
+#include <android/log.h>
 #include <memory>
 #include <string>
 
@@ -27,12 +29,46 @@ template<class T> void checkArray(JNIEnv* env, T array, size_t count) {
         throw std::invalid_argument("Invalid CRAW array length");
 }
 std::vector<uint8_t> previewBytes(JNIEnv* env, jdoubleArray values, const uint16_t* pixels,
-                                  const craw::FrameDesc& desc) {
+                                  const craw::FrameDesc& desc, jobjectArray pairs,
+                                  jfloatArray controls, jfloatArray shading, jint columns, jint rows) {
     photon::PreviewCalibration calibration;
     checkArray(env, values, calibration.size());
     env->GetDoubleArrayRegion(values, 0, calibration.size(), calibration.data());
     if (env->ExceptionCheck()) throw std::runtime_error("Cannot read preview calibration");
-    return photon::encodePreview(pixels, desc, calibration);
+    jfloat tone[4] = {1, 0, 0, 0};
+    if (controls) {
+        checkArray(env, controls, 4);
+        env->GetFloatArrayRegion(controls, 0, 4, tone);
+        if (env->ExceptionCheck()) throw std::runtime_error("Cannot read preview controls");
+    }
+    // Independent one-shot development: no live camera context or viewfinder fit.
+    // No LUT loader: archived RAW thumbnails are independent of creative looks.
+    try {
+        photon::microPipeline::MicroPipeline pipeline;
+        if (pairs) {
+            try {
+                pipeline.loadTunables(photon::tuning::readPreferences(env, pairs));
+            } catch (const std::exception& e) {
+                if (env->ExceptionCheck()) throw;
+                __android_log_print(ANDROID_LOG_WARN, "CrawPreview", "Using default tuning: %s", e.what());
+            }
+        }
+        std::vector<float> factors;
+        photon::preview::ShadingMap map{};
+        if (shading && columns > 0 && columns <= 64 && rows > 0 && rows <= 64 &&
+                env->GetArrayLength(shading) == columns * rows * 4) {
+            factors.resize(columns * rows * 4);
+            env->GetFloatArrayRegion(shading, 0, columns * rows * 4, factors.data());
+            if (env->ExceptionCheck()) throw std::runtime_error("Cannot read preview lens shading");
+            map = {factors.data(), columns, rows, 0, 0, float(desc.width - 1), float(desc.height - 1)};
+        }
+        return photon::encodePreview(pixels, desc, calibration, pipeline,
+                {{}, {}, tone[0], tone[1], tone[2], tone[3]}, map);
+    } catch (const std::exception& e) {
+        if (env->ExceptionCheck()) throw;
+        __android_log_print(ANDROID_LOG_WARN, "CrawPreview", "Skipping thumbnail: %s", e.what());
+        return {};
+    }
 }
 std::vector<uint8_t> pictureBytes(JNIEnv* env, jbyteArray picture) {
     if (!picture || env->GetArrayLength(picture) > (4 << 20))
@@ -64,7 +100,8 @@ JNIEXPORT jlong JNICALL JNI(nativeCreate)(JNIEnv* env, jclass, jint fd, jstring 
 }
 JNIEXPORT jint JNICALL JNI(nativeEncode)(JNIEnv* env, jclass, jobject plane,
         jint width, jint height, jint stride, jboolean raw10, jint top, jint rows,
-        jboolean bin, jint cfa, jint codec, jobject output, jdoubleArray calibration, jobjectArray preview) {
+        jboolean bin, jint cfa, jint codec, jobject output, jdoubleArray calibration, jobjectArray preview,
+        jobjectArray pairs, jfloatArray controls, jfloatArray shading, jint mapColumns, jint mapRows) {
     try {
         auto raw = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
         auto dst = static_cast<uint8_t*>(env->GetDirectBufferAddress(output));
@@ -76,18 +113,22 @@ JNIEXPORT jint JNICALL JNI(nativeEncode)(JNIEnv* env, jclass, jobject plane,
                 top, rows, bin, cfa, codec, pixels);
         if (preview) {
             checkArray(env, preview, 1);
-            auto bytes = previewBytes(env, calibration, pixels.data(), desc);
-            auto picture = env->NewByteArray(bytes.size());
-            if (!picture) return 0;
-            env->SetByteArrayRegion(picture, 0, bytes.size(), reinterpret_cast<const jbyte*>(bytes.data()));
-            env->SetObjectArrayElement(preview, 0, picture);
+            auto bytes = previewBytes(env, calibration, pixels.data(), desc, pairs, controls,
+                                      shading, mapColumns, mapRows);
+            if (!bytes.empty()) {
+                auto picture = env->NewByteArray(bytes.size());
+                if (!picture) return 0;
+                env->SetByteArrayRegion(picture, 0, bytes.size(), reinterpret_cast<const jbyte*>(bytes.data()));
+                env->SetObjectArrayElement(preview, 0, picture);
+            }
         }
         return craw::encodeFrame(pixels.data(), desc.width, desc, dst, capacity);
     } catch (const std::exception& e) { fail(env, e); return 0; }
 }
 JNIEXPORT void JNICALL JNI(nativeWriteRaw16Frame)(JNIEnv* env, jclass, jlong handle,
         jobject plane, jint width, jint height, jint cfa, jint codec, jint bitDepth,
-        jlong ts, jstring meta, jdoubleArray calibration) {
+        jlong ts, jstring meta, jdoubleArray calibration,
+        jobjectArray pairs, jfloatArray controls, jfloatArray shading, jint mapColumns, jint mapRows) {
     try {
         auto pixels = static_cast<const uint16_t*>(env->GetDirectBufferAddress(plane));
         if (!pixels || reinterpret_cast<uintptr_t>(pixels) % alignof(uint16_t) || width <= 0
@@ -103,8 +144,9 @@ JNIEXPORT void JNICALL JNI(nativeWriteRaw16Frame)(JNIEnv* env, jclass, jlong han
         desc.codec = codec;
         desc.frameCrc = false;
         if (calibration) {
-            auto bytes = previewBytes(env, calibration, pixels, desc);
-            writer(handle).addThumbnail(ts, bytes.data(), bytes.size());
+            auto bytes = previewBytes(env, calibration, pixels, desc, pairs, controls,
+                                      shading, mapColumns, mapRows);
+            if (!bytes.empty()) writer(handle).addThumbnail(ts, bytes.data(), bytes.size());
         }
         writer(handle).addFrame(pixels, width, desc, ts, string(env, meta));
     } catch (const std::exception& e) { fail(env, e); }

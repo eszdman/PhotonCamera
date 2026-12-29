@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(PhotonCrawTests LANGUAGES CXX)
 set(native_source "${CMAKE_CURRENT_SOURCE_DIR}/../../../main/cpp")
+add_subdirectory("${native_source}/microPipeline" microPipeline)
 include("${native_source}/cmake/Craw.cmake")
 add_executable(craw_integration Integration.cpp)
 target_include_directories(craw_integration PRIVATE "${native_source}/android")

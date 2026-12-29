@@ -3,7 +3,6 @@ package com.particlesdevs.photoncamera.gallery;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.PointF;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
@@ -75,6 +74,7 @@ public class CrawPreviewTest {
         ByteBuffer raw = ByteBuffer.allocateDirect(128 * 64 * 2).order(ByteOrder.nativeOrder());
         for (int y = 0; y < 64; ++y) for (int x = 0; x < 128; ++x)
             raw.putShort((short) ((x % 2 == 0 && y % 2 == 0) ? 1023 : 0));
+        int[] still = null;
         for (boolean video : new boolean[]{false, true}) {
             File file = File.createTempFile("preview", ".craw", context.getCacheDir());
             try {
@@ -97,7 +97,12 @@ public class CrawPreviewTest {
                 Bitmap bitmap = load(requests, model, false);
                 assertEquals(32, bitmap.getWidth());
                 assertEquals(64, bitmap.getHeight());
-                assertEquals(Color.RED, bitmap.getPixel(0, 0));
+                // The selected tone settings can change even a saturated red.
+                // Both writers must embed the same developed image.
+                int[] pixels = new int[32 * 64];
+                bitmap.getPixels(pixels, 0, 32, 0, 0, 32, 64);
+                if (video) assertArrayEquals(still, pixels);
+                else still = pixels;
                 assertTrue(file.delete());
                 // Glide notifies its target just before committing the disk entry.
                 long deadline = SystemClock.elapsedRealtime() + 3000;

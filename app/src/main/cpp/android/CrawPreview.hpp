@@ -1,34 +1,56 @@
 #pragma once
 
 #include "CrawChecksum.hpp"
+#include "microPipeline/MicroPipeline.hpp"
+#include "raw_preview.hpp"
 #include <Preview.h>
 #include <craw/Writer.h>
 #include <craw/Decoder.h>
 
 namespace photon {
-// Layout shared with CrawWriter.Preview: rotation, white, black[4], neutral[3], matrix[9], directSrgb.
+// Layout shared with CrawWriter.Preview: rotation, white, black[4], neutral[3], matrix[9],
+// matrix type (0 = XYZ-to-camera, 1 = balanced RGB to sRGB, 2 = sensor to sRGB including WB).
 using PreviewCalibration = std::array<double, 19>;
 
+// Both writers supply the first frame in contiguous sensor order, after any video
+// crop/bin. Keep the four-cell antialiasing used for CRAW, not a full RAW conversion.
 inline std::vector<uint8_t> encodePreview(const uint16_t* raw, const craw::FrameDesc& frame,
-                                          const PreviewCalibration& calibration) {
+                                          const PreviewCalibration& calibration,
+                                          microPipeline::MicroPipeline& pipeline,
+                                          microPipeline::Frame tone,
+                                          const preview::ShadingMap& shading = {}) {
     const unsigned phase = static_cast<unsigned>(frame.cfa);
     const unsigned cw = frame.width / 2, ch = frame.height / 2;
     if (!raw || !cw || !ch || phase > 3) throw std::invalid_argument("Invalid preview Bayer frame");
-    const double scale = std::min(1.0, 320.0 / std::max(cw, ch));
+    constexpr unsigned W = preview::width, H = preview::height;
+    const double scale = std::min(1.0, double(W) / std::max(cw, ch));
     const unsigned w = std::max(1u, unsigned(cw * scale + 0.5));
     const unsigned h = std::max(1u, unsigned(ch * scale + 0.5));
     const int turns = ((int(calibration[0]) % 360 + 405) / 90) % 4;
     const unsigned width = turns % 2 ? h : w, height = turns % 2 ? w : h;
 
-    // Sample at most four Bayer cells per output pixel, even for a full-resolution burst.
-    // Keep the site-specific black levels in sensor order before converting to RGB.
+    std::array<double, 3> neutral{calibration[6], calibration[7], calibration[8]};
+    const bool estimate = std::min({neutral[0], neutral[1], neutral[2]}) <= 0;
+    if (estimate) neutral.fill(1e-6);
     std::array<float, 4> range;
     for (int i = 0; i < 4; ++i) range[i] = 1.0 / std::max(1.0, calibration[1] - calibration[i + 2]);
-    std::vector<std::array<float, 3>> linear(w * h);
-    for (unsigned y = 0; y < h; ++y) {
-        const unsigned y0 = y * ch / h, y1 = (y + 1) * ch / h;
-        for (unsigned x = 0; x < w; ++x) {
-            const unsigned x0 = x * cw / w, x1 = (x + 1) * cw / w;
+    // Cover the full image without letterboxing: padding would bias the meter.
+    // Tiny frames repeat cells. Restore the original aspect after development.
+    // Share the live RAW grid's interpolation and CFA handling. Work entirely in
+    // sensor order, before the upright thumbnail resize and rotation.
+    std::vector<float> gains;
+    if (shading.gains) {
+        gains.resize(W * H * 4);
+        if (!preview::prepareShading(shading, phase, 0, 0, frame.width, frame.height, gains.data()))
+            gains.clear();
+    }
+    const bool linearMode = pipeline.settings().graph.tonePipeline ==
+            post::settings::PostPipeline::TonePipeline::off;
+    std::vector<uint16_t> linear(W * H * 4);
+    for (unsigned y = 0; y < H; ++y) {
+        const unsigned y0 = y * ch / H, y1 = std::max(y0 + 1, (y + 1) * ch / H);
+        for (unsigned x = 0; x < W; ++x) {
+            const unsigned x0 = x * cw / W, x1 = std::max(x0 + 1, (x + 1) * cw / W);
             unsigned sum[4]{};
             int count = 0;
             for (unsigned cy = y0; cy < y1; cy += (y1 - y0 + 1) / 2) {
@@ -41,40 +63,54 @@ inline std::vector<uint8_t> encodePreview(const uint16_t* raw, const craw::Frame
             }
             float cell[4];
             for (int i = 0; i < 4; ++i)
-                cell[i ^ phase] = (float(sum[i]) / count - calibration[2 + i]) * range[i];
-            const unsigned ox = turns == 1 ? h - 1 - y : turns == 2 ? w - 1 - x : turns == 3 ? y : x;
-            const unsigned oy = turns == 1 ? x : turns == 2 ? h - 1 - y : turns == 3 ? w - 1 - x : y;
-            linear[oy * width + ox] = {cell[0], (cell[1] + cell[2]) * .5f, cell[3]};
+                cell[i ^ phase] = std::clamp((float(sum[i]) / count - float(calibration[2 + i])) * range[i], 0.f, 1.f);
+            float lens = 1.f;
+            if (!gains.empty()) {
+                // prepareShading returns R, Gr, B, Gb; cell is R, Gr, Gb, B.
+                const auto* g = gains.data() + (y * W + x) * 4;
+                cell[0] *= g[0]; cell[1] *= g[1]; cell[2] *= g[3]; cell[3] *= g[2];
+                // Tone modes meter without the achromatic gain and restore it in
+                // the highlight rolloff. Linear output has no restoration stage.
+                if (!linearMode) lens = (g[0] + (g[1] + g[3]) * .5f + g[2]) / 3.f;
+            }
+            const float rgb[] = {cell[0], (cell[1] + cell[2]) * .5f, cell[3]};
+            if (estimate && std::max({rgb[0], rgb[1], rgb[2]}) < .95f)
+                for (int c = 0; c < 3; ++c) neutral[c] += rgb[c];
+            auto* dst = linear.data() + (y * W + x) * 4;
+            for (int c = 0; c < 3; ++c) dst[c] = f32ToF16(rgb[c]);
+            dst[3] = f32ToF16(lens);
         }
-    }
-
-    std::array<double, 3> neutral{calibration[6], calibration[7], calibration[8]};
-    if (std::min({neutral[0], neutral[1], neutral[2]}) <= 0) {
-        // Grey-world fallback only when neither gains nor an as-shot neutral were available.
-        neutral.fill(1e-6);
-        for (const auto& p : linear) if (std::max({p[0], p[1], p[2]}) < .95f)
-            for (int c = 0; c < 3; ++c) neutral[c] += std::max(0.f, p[c]);
     }
     std::array<double, 9> matrix;
     std::copy_n(calibration.begin() + 9, 9, matrix.begin());
-    if (!calibration[18]) matrix = preview::detail::cameraToSrgb(matrix);
-    // Fold WB into the columns so highlights are clipped only after color conversion.
+    if (calibration[18] == 0) matrix = ::preview::detail::cameraToSrgb(matrix);
     const double top = std::max({neutral[0], neutral[1], neutral[2]});
-    for (int i = 0; i < 9; ++i) matrix[i] *= std::min(64.0, top / neutral[i % 3]);
-    static const auto srgb = [] {
-        std::array<uint8_t, 4096> curve;
-        for (size_t i = 0; i < curve.size(); ++i) {
-            const double l = double(i) / 4095;
-            curve[i] = uint8_t(255 * (l <= .0031308 ? 12.92 * l : 1.055 * std::pow(l, 1 / 2.4) - .055) + .5);
-        }
-        return curve;
-    }();
-    std::vector<uint8_t> rgb(linear.size() * 3);
-    auto out = rgb.begin();
-    for (const auto& p : linear) {
-        for (int i = 0; i < 9; i += 3) {
-            const double l = matrix[i] * p[0] + matrix[i+1] * p[1] + matrix[i+2] * p[2];
-            *out++ = srgb[size_t(std::clamp(l, 0.0, 1.0) * 4095 + .5)];
+    for (int c = 0; c < 3; ++c) tone.gains[c] = std::min(64.0, top / neutral[c]);
+    // Meter and clip with the real gains, but never multiply the still matrix twice.
+    for (int i = 0; i < 9; ++i)
+        tone.matrix[i] = matrix[i] * (calibration[18] == 2 ? 1.f : tone.gains[i % 3]);
+    std::vector<uint8_t> rgba(W * H * 4);
+    if (pipeline.develop(linear.data(), tone, rgba.data()) != 0)
+        throw std::runtime_error("CRAW preview development failed");
+    // Embed the natural development only. Creative LUTs belong to rendered output.
+
+    std::vector<uint8_t> rgb(width * height * 3);
+    for (unsigned y = 0; y < h; ++y) {
+        const float sy = std::clamp((y + .5f) * H / h - .5f, 0.f, float(H - 1));
+        const unsigned iy = unsigned(sy), jy = std::min(iy + 1, H - 1);
+        for (unsigned x = 0; x < w; ++x) {
+            const float sx = (x + .5f) * W / w - .5f;
+            const unsigned ix = unsigned(sx), jx = std::min(ix + 1, W - 1);
+            const unsigned ox = turns == 1 ? h - 1 - y : turns == 2 ? w - 1 - x : turns == 3 ? y : x;
+            const unsigned oy = turns == 1 ? x : turns == 2 ? h - 1 - y : turns == 3 ? w - 1 - x : y;
+            for (unsigned c = 0; c < 3; ++c) {
+                auto row = [&](unsigned v) {
+                    const auto* p = rgba.data() + v * W * 4 + c;
+                    return p[4 * ix] + (p[4 * jx] - p[4 * ix]) * (sx - ix);
+                };
+                const float a = row(iy);
+                rgb[(oy * width + ox) * 3 + c] = uint8_t(a + (row(jy) - a) * (sy - iy) + .5f);
+            }
         }
     }
     return craw::encodeThumbnail(rgb.data(), width, height);

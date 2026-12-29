@@ -213,7 +213,7 @@ target_compile_options(CrawEncoder PRIVATE -O3)
 add_library(craw SHARED android/craw_jni.cpp)
 target_compile_features(craw PRIVATE cxx_std_20)
 target_compile_options(craw PRIVATE -O3)
-target_link_libraries(craw PRIVATE photon_craw_preview photon_craw_output)
+target_link_libraries(craw PRIVATE photon_craw_preview photon_craw_output log)
 
 add_library(
         camera2native SHARED ${SRC_DIR}/native-engine.cpp

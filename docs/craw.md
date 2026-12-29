@@ -31,12 +31,22 @@ files use exact existence checks; other SAF providers retain a defensive name qu
 times. `ImageSaver` reports unpack and frame encode/write times
 within the write stage; the latter includes the first frame's preview.
 
-New captures include an upright CRAW Dense `THMB` before the first frame. The
-[preview renderer](../app/src/main/cpp/android/CrawPreview.hpp) samples Bayer cells at
-up to 320 pixels on the long edge. It uses the still pipeline's combined color transform
-or video white balance and Camera2 correction matrix, then applies sRGB encoding once
-without an automatic exposure lift. Gallery caches this preview for browsing, zoom and
-histograms; missing or damaged previews don't prevent RAW replay.
+Still bursts and RAW videos embed one upright Dense `THMB` before the first `FRAM`.
+The [preview renderer](../app/src/main/cpp/android/CrawPreview.hpp) samples up to four
+Bayer cells per point on a 320 × 240 linear grid, after any video crop and binning.
+Lens shading uses the still's calibrated gain map or the video frame's Camera2 map
+remapped to the recording crop. Gains are interpolated in sensor coordinates for red,
+both greens and blue before rotation. A missing, invalid or unity map leaves the grid
+unchanged. This corrects only the thumbnail, never the archived RAW samples.
+A separate [microPipeline](../app/src/main/cpp/microPipeline/README.md) instance meters
+and develops that grid with the first frame's settings, including Classic LLF when
+configured. It meters with the white balance gains but does not multiply them into an
+already balanced still transform. Video uses the Camera2 matrix and gains when available.
+The embedded preview never loads or applies a creative LUT or a viewfinder correction.
+The thumbnail restores the frame aspect and rotation, with at most 320
+pixels on the long edge. This is a single-frame preview, not a merged capture.
+No preview processing runs on subsequent frames. Gallery caches the embedded image for
+browsing, zoom and histograms. Missing or damaged previews don't prevent RAW replay.
 
 PhotonCamera's [Gallery reader](../app/src/main/cpp/android/StillReader.cpp) streams bounded
 chunks, checks the layout of still bursts and short PhotonCamera recordings, and passes
@@ -117,7 +127,7 @@ Audio is interleaved PCM16; gyro and accelerometer retain separate sample times.
 Camera2 shading maps are deduplicated into LSHD chunks referenced by frames.
 Device capture testing is needed to establish sustained frame rates.
 
-Validation:
+Validation (host thumbnail tests require Halide 21 and CMake 3.22+):
 
 - `cmake -S app/src/test/cpp/craw -B /tmp/craw-tests -DCMAKE_BUILD_TYPE=Release`
 - `cmake --build /tmp/craw-tests -j4`
@@ -128,9 +138,9 @@ The reference check requires NumPy. It decodes 48 cases independently and checks
 chunk CRCs, shading, interleaved PCM, sensor timestamps, ordering and trailer.
 `DeviceSmoke.java` also exercises the production JNI bridge under Android
 `app_process`, without opening the camera/microphone or installing the app.
-Compile it with CrawWriter, RawContainerWriter, CrawMetadata and a test-only
-SimpleStorageHelper stub returning -1; dex it with the SDK, then run with the
-built libcraw.so and matching libc++_shared.so on the device library path.
+Compile it against the app's debug classes and dex it with the SDK. Include the
+debug APK on the class path and the matching libcraw.so, libphoton_histogram.so
+and libc++_shared.so on the device library path.
 
 Camera2 values absent on a device are omitted. Gyro and accelerometer are the
 IMU types supported by the upstream format. REALTIME cameras share the sensor

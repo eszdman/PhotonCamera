@@ -27,7 +27,7 @@ set_target_properties(photon_craw_output PROPERTIES POSITION_INDEPENDENT_CODE ON
 
 # Calibrate the subsampled Bayer data in the app, then encode a CRAW thumbnail.
 add_library(photon_craw_preview INTERFACE)
-target_link_libraries(photon_craw_preview INTERFACE CRAW::Encoder CRAW::Decoder)
+target_link_libraries(photon_craw_preview INTERFACE CRAW::Encoder CRAW::Decoder microPipeline)
 target_include_directories(photon_craw_preview INTERFACE
     "${CMAKE_CURRENT_LIST_DIR}/../android" "${craw_encoder_SOURCE_DIR}/examples/preview"
     "${craw_encoder_SOURCE_DIR}/src")
