@@ -32,6 +32,10 @@ struct HalideMatcherSettings {
 #ifndef PHOTON_DISCOVER_TUNABLES
 #ifdef ESD4D_HAS_PRECISE_ALIGNMENT
 #include "Alignment.hpp"
+#ifdef ESD4D_INTEGER_ALIGNMENT
+#include "halide/integer/matcher.hpp"
+#include <cstring>
+#endif
 #include "halfConvert.h"
 #include "HalideBuffer.h"
 #include "align_pads.h"
@@ -50,6 +54,14 @@ struct HalideMatcherSettings {
 
 namespace photon::esd4d {
 namespace {
+#ifdef ESD4D_INTEGER_ALIGNMENT
+template<class U, class T> U bits(T v) {
+    static_assert(sizeof(U) == sizeof(T));
+    U result;
+    std::memcpy(&result, &v, sizeof(result));
+    return result;
+}
+#endif
 template <class T = void> using Buffer = Halide::Runtime::Buffer<T>;
 Buffer<> rawView(int w, int h, const std::vector<std::uint16_t>& pixels) {
     if (w < 32 || h < 32 || std::uint64_t(w) * h != pixels.size())
@@ -90,16 +102,31 @@ template <class T> void allocateLevels(std::array<Buffer<T>, 5>& levels, int w, 
 struct PreciseAlignment::State {
     int w, h;
     bool precise, accurate, refine;
+#ifdef ESD4D_INTEGER_ALIGNMENT
+    bool integer = false;
+#endif
     std::array<Buffer<std::uint16_t>, 5> q3;
     std::array<Buffer<std::uint8_t>, 5> u8;
     RefineNetPtr network;
     State(int width, int height, const std::vector<std::uint16_t>& ref, bool accurateMode,
-          bool refineMode, bool noiseAware)
+          bool refineMode, bool noiseAware, bool allowInteger = false)
         : w(width), h(height), precise(accurateMode && noiseAware),
           accurate(accurateMode), refine(refineMode) {
         auto input = rawView(w, h, ref);
         int status;
         if (precise) {
+#ifdef ESD4D_INTEGER_ALIGNMENT
+            if (allowInteger && !refine && w >= 512 && h >= 512 && w <= 32768 && h <= 32768 &&
+                w % 4 == 0 && h % 4 == 0) {
+                try {
+                    q3 = intalign::make_pyramid(w, h, ref.data(), 1u << 24);
+                    integer = true;
+                    return;
+                } catch (const std::invalid_argument&) {
+                    // Out-of-range normalized samples need the original guide conversion.
+                }
+            }
+#endif
             allocateLevels(q3, w, h);
             status = alignburst_base_precise_f16(input, 1, q3[0], q3[1], q3[2], q3[3], q3[4]);
         } else {
@@ -121,13 +148,33 @@ PreciseAlignment::PreciseAlignment(int w, int h, const std::vector<std::uint16_t
                                    bool refine, bool noiseAware)
     : state_(std::make_unique<State>(w, h, base, accurate, refine, noiseAware)) {}
 PreciseAlignment::PreciseAlignment(const BurstOptions& options, const std::vector<std::uint16_t>& base, NoiseModel noise)
-    : PreciseAlignment(options.sensor.width, options.sensor.height, base, options.tunables.halideAccurateSubpixel,
-                       options.tunables.refineNet, noise.s > 0 || noise.o > 0) {}
+    : state_(std::make_unique<State>(options.sensor.width, options.sensor.height, base,
+              options.tunables.halideAccurateSubpixel, options.tunables.refineNet, noise.s > 0 || noise.o > 0,
+              !options.tunables.halideCoarseGlobal && noise.s >= 0 && noise.s < 0.5 && noise.o >= 0 && noise.o < 0.5)) {}
 
 Warp PreciseAlignment::estimate(const BurstFrame& frame, const BurstOptions& options, NoiseModel noise) const {
     const auto prewarped = frame.homography ? prewarpBayer(options.sensor, frame.pixels, *frame.homography)
                                             : std::vector<std::uint16_t>{};
-    return estimate(frame.homography ? prewarped : frame.pixels, frame.exposure(),
+    const auto& pixels = frame.homography ? prewarped : frame.pixels;
+#ifdef ESD4D_INTEGER_ALIGNMENT
+    auto& s = *state_;
+    if (s.integer && !options.tunables.halideCoarseGlobal && frame.layerMultiplier >= 1 &&
+        frame.layerMultiplier < 256 && pixels.size() == std::size_t(s.w) * s.h) {
+        try {
+            Warp warp;
+            warp.tile = 32;
+            warp.sampling = HalideMergeSampling::lanczos2;
+            warp.fieldWidth = tileCount(s.w / 4);
+            warp.fieldHeight = tileCount(s.h / 4);
+            warp.field = intalign::estimate(s.q3, s.w, s.h, pixels.data(), bits<uint32_t>(frame.layerMultiplier),
+                                            bits<uint64_t>(noise.s), bits<uint64_t>(noise.o));
+            return warp;
+        } catch (const std::invalid_argument&) {
+            // Preserve floating-point handling for non-normalized alternates and unsupported metadata.
+        }
+    }
+#endif
+    return estimate(pixels, frame.exposure(),
                     float(noise.s), float(noise.o), options.tunables.halideCoarseGlobal);
 }
 

@@ -11,6 +11,13 @@ set(align_kernels alignburst_base_precise_f16 alignburst_f16_precise alignburst_
     alignburst_f16 alignburst_f16_reference alignburst_f16_global alignburst_f16_reference_l0 alignburst_f16_l0 alignburst_f16_precise_l0)
 if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a")
     set(align_libs "${align_root}/arm64-v8a")
+    # The default precise matcher shares its Q3 layout and Halide runtime with the fallback.
+    if(TARGET ncnnMl)
+        target_sources(photon_esd4d PRIVATE halide/integer/matcher.cpp halide/integer/pyramid.cpp)
+        target_compile_definitions(photon_esd4d PRIVATE ESD4D_INTEGER_ALIGNMENT=1)
+        set_property(SOURCE halide/integer/pyramid.cpp APPEND PROPERTY COMPILE_OPTIONS -O3 "$<$<NOT:$<CONFIG:Debug>>:-g0>")
+        target_link_libraries(photon_esd4d PRIVATE "${align_libs}/integer_align.a")
+    endif()
     target_include_directories(photon_esd4d PRIVATE "${align_libs}" "${align_root}/include")
     foreach(kernel IN LISTS align_kernels)
         target_link_libraries(photon_esd4d PRIVATE "${align_libs}/${kernel}.a")
