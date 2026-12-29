@@ -31,9 +31,13 @@ public final class CrawMetadata {
         return "RawLens-Burst".equals(encoder) && "BURST".equals(recordingType);
     }
 
-    public static boolean isVideo(String generator, int fps, int codec) {
-        return GENERATOR.equals(generator) && fps > 0
+    public static boolean isVideo(int fps, int codec) {
+        return fps > 0
                 && (codec == 1 || codec == CrawWriter.CODEC_LIVE || codec == CrawWriter.CODEC_DENSE);
+    }
+
+    public static boolean supportsFrameDepth(int depth) {
+        return depth == 10 || depth == 16;
     }
 
     private static final String[] CFA = {"RGGB", "GRBG", "GBRG", "BGGR"};

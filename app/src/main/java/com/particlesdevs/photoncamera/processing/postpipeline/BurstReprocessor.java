@@ -205,11 +205,11 @@ public final class BurstReprocessor {
     private DynamicNoiseStore.ProfileKey noiseKey;
     private JSONObject sensor;
     private int cfa, rotation;
-    private boolean isVideo, rawLens, binned;
+    private boolean frameStream, rawLens, binned;
     private int stillFrames;
     private double minExposure = Double.POSITIVE_INFINITY;
 
-    // 0: stored merge order; -1: select a still reference by exposure; positive: video depth.
+    // 0: stored merge order; -1: RawLens still; positive: exposure-selected stream with LSHD.
     private int readMeta(long handle, byte[] bytes) throws IOException {
         try {
             JSONObject root = json(bytes);
@@ -225,10 +225,19 @@ public final class BurstReprocessor {
                         root.optString("UniqueCameraModel", null)), dateFromName, 0, 0);
                 return -1;
             }
-            JSONObject s = root.getJSONObject("sensor"), video = root.getJSONObject("video");
-            if (still ? root.getInt("photon_burst_version") != 1
-                    : !CrawMetadata.isVideo(root.optString("generator"), video.optInt("fps_num"), video.optInt("codec")))
-                throw new IOException("Not a supported PhotonCamera CRAW");
+            JSONObject s = root.getJSONObject("sensor");
+            // Bursts without a video block can use top-level orientation and the same
+            // FRAM calibration and LSHD chunks. Native code validates each frame's codec and depth.
+            JSONObject video = root.has("video") ? root.getJSONObject("video") : null;
+            if (still ? root.getInt("photon_burst_version") != 1 || video == null
+                    : video != null && !CrawMetadata.isVideo(video.optInt("fps_num"), video.optInt("codec")))
+                throw new IOException("Not a supported CRAW archive");
+            frameStream = !still;
+            int depth = frameStream ? s.getInt("bit_depth") : 0;
+            if (frameStream && !CrawMetadata.supportsFrameDepth(depth))
+                throw new IOException("Invalid CRAW frame depth");
+            rotation = video == null ? root.getInt("orientation") : video.getInt("rotation");
+
             JSONObject camera = root.optJSONObject("camera"), lens = root.optJSONObject("lens");
             if (camera != null && !camera.isNull("camera_id")) cameraId = camera.optString("camera_id", null);
             String date = root.optString("capture_datetime", "");
@@ -241,12 +250,7 @@ public final class BurstReprocessor {
             binned = geometry != null && geometry.optInt("binning", 1) == 2;
             noiseKey = CrawNoise.localProfile(camera, geometry, Build.MANUFACTURER, Build.MODEL);
             cfa = Arrays.asList("RGGB", "GRBG", "GBRG", "BGGR").indexOf(s.getString("cfa"));
-            rotation = video.getInt("rotation");
             CrawHotPixels.read(handle, s, true);
-            isVideo = !still;
-            if (still) return 0;
-            int depth = s.getInt("bit_depth");
-            if (depth != 10 && depth != 16) throw new IOException("Invalid CRAW video depth");
             return depth;
         } catch (JSONException e) { throw new IOException("Invalid CRAW calibration: " + e.getMessage(), e); }
     }
@@ -293,13 +297,13 @@ public final class BurstReprocessor {
         try {
             JSONObject frame = json(bytes);
             // A late result has no trustworthy exposure. Don't borrow another frame's ISO.
-            if ((isVideo || rawLens) && !frame.optBoolean(rawLens ? "metadataMatched" : "metadata_matched", true))
+            if ((frameStream || rawLens) && !frame.optBoolean(rawLens ? "metadataMatched" : "metadata_matched", true))
                 return null;
             int iso = frame.getInt("iso");
             long ns = frame.optLong(rawLens ? "exposureTime" : "exposure_ns", 0);
             double layer;
             int index;
-            if (!isVideo && !rawLens) {
+            if (!frameStream && !rawLens) {
                 layer = frame.getDouble("layer_mpy");
                 index = frame.optInt("photon_merge_index", -1);
                 // Legacy frames without explicit indices are already in merge order.

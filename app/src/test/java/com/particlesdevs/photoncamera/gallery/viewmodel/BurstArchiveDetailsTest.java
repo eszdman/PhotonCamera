@@ -91,9 +91,28 @@ public class BurstArchiveDetailsTest {
         assertEquals(50, input.available());
         assertEquals(250, result.iso);
         assertEquals("2026:04:02 13:04:05", result.date);
-        for (String invalid : new String[]{meta.replace("PhotonCamera", "Other"), meta.replace("30", "0"),
+        String external = meta.replace("PhotonCamera / CinematicRAWStudio-Encoder", "Other encoder");
+        assertEquals(250, BurstArchiveMetadata.read(new ByteArrayInputStream(
+                craw(external, "{\"iso\":250}")), name).iso);
+        for (String invalid : new String[]{external.replace("\"codec\":3", "\"codec\":99"), external.replace("30", "0"),
                 "{\"photon_burst_version\":2," + meta.substring(1)}) {
             assertThrows(IOException.class, () -> BurstArchiveMetadata.read(new ByteArrayInputStream(craw(invalid, null)), name));
+        }
+    }
+
+    @Test public void sensorBurstWithoutVideoUsesTopLevelOrientationAndFrameExposure() throws Exception {
+        String meta = "{\"orientation\":90,\"sensor\":{\"width\":4096,"
+                + "\"height\":3072,\"bit_depth\":10,\"cfa\":\"BGGR\"}}";
+        String frame = "{\"iso\":2334,\"exposure_ns\":60000000,\"focal_length\":5.59}";
+        String name = "burst.craw";
+        BurstArchiveMetadata data = BurstArchiveMetadata.read(new ByteArrayInputStream(craw(meta, frame)), name);
+        assertEquals(4096, data.width);
+        assertEquals(2334, data.iso);
+        assertEquals(.06, data.exposure, 1e-9);
+        assertEquals(5.59, data.focalLength, 1e-9);
+        for (String invalid : new String[]{meta.replace("10", "12"), meta.replace("orientation", "other"),
+                "{\"video\":{\"codec\":99,\"fps_num\":30}," + meta.substring(1)}) {
+            assertThrows(IOException.class, () -> BurstArchiveMetadata.read(new ByteArrayInputStream(craw(invalid, frame)), name));
         }
     }
 

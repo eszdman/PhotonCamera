@@ -27,7 +27,7 @@ import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Metadata-only read of a PhotonCamera still burst. Never stages an embedded RAW frame. */
+/** Metadata-only read of a burst or CRAW stream. Never stages an embedded RAW frame. */
 final class BurstArchiveMetadata {
     static final int MAX_FRAME_BYTES = 256 << 20;
     static final int MAX_TEXT_BYTES = 64 << 10;
@@ -84,8 +84,11 @@ final class BurstArchiveMetadata {
         boolean rawLens = !photonStill && CrawMetadata.isRawLensBurst(text(root, "encoder"),
                 text(object(root.get("extraData")), "recordingType"));
         boolean still = photonStill || rawLens;
+        JsonObject sensor = rawLens ? root : object(root.get("sensor"));
+        boolean sensorBurst = !root.has("video") && root.has("orientation")
+                && CrawMetadata.supportsFrameDepth(integer(sensor, "bit_depth"));
         if (photonStill && integer(root, "photon_burst_version") != 1
-                || !still && !CrawMetadata.isVideo(text(root, "generator"), integer(video, "fps_num"), integer(video, "codec")))
+                || !still && !sensorBurst && !CrawMetadata.isVideo(integer(video, "fps_num"), integer(video, "codec")))
             throw new IOException("Not a supported CRAW archive");
 
         BurstArchiveMetadata result = new BurstArchiveMetadata();
@@ -93,7 +96,6 @@ final class BurstArchiveMetadata {
         result.make = text(camera, "make");
         result.model = rawLens ? text(root, "uniqueCameraModel") : text(camera, "model");
         if (rawLens && result.model == null) result.model = text(root, "UniqueCameraModel");
-        JsonObject sensor = rawLens ? root : object(root.get("sensor"));
         result.width = integer(sensor, "width");
         result.height = integer(sensor, "height");
         result.date = text(root, "capture_datetime");
