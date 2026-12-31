@@ -14,7 +14,7 @@ struct Bayer2Float {
     bool hlInpaintOpposed = true;
 
     TUNABLE("Bayer2Float", "Highlight Clip", "Sensor clipping level before white balance for Bayer; threshold scale for Opposed", 0.1f, 4.0f, 0.1f)
-    float hlClip = 1.0f;
+    float hlClip = 0.9f;
 };
 } // namespace photon::post::settings
 #endif
