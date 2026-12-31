@@ -63,7 +63,7 @@ public class SettingsBarEntryProvider extends ViewModel {
         allEntries.add(videoHdrEntry);
         allEntries.add(gridEntry);
         allEntries.add(batterySaverEntry);
-        allEntries.add(bracketingEntry);
+        if (PreferenceKeys.BRACKETING_AVAILABLE) allEntries.add(bracketingEntry);
         allEntries.add(aeMeteringStdEntry);
     }
 
@@ -78,7 +78,7 @@ public class SettingsBarEntryProvider extends ViewModel {
         createSaveRawEntry();
         createGridEntry();
         createBatterySaverEntry();
-        createBracketingEntry();
+        if (PreferenceKeys.BRACKETING_AVAILABLE) createBracketingEntry();
         createAeMeteringStdEntry();
         updateAllEntries();
     }
@@ -101,7 +101,7 @@ public class SettingsBarEntryProvider extends ViewModel {
         }
         updateEntry(saveRawEntry, PreferenceKeys.isSaveRaw());
         updateEntry(batterySaverEntry, PreferenceKeys.isBatterySaverOn());
-        updateEntry(bracketingEntry, PreferenceKeys.getBracketingMode());
+        if (PreferenceKeys.BRACKETING_AVAILABLE) updateEntry(bracketingEntry, PreferenceKeys.getBracketingMode());
         updateEntry(aeMeteringStdEntry, PreferenceKeys.getAeMeteringStd());
     }
 

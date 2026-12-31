@@ -54,6 +54,26 @@ float similarity(ivec2 q, vec4 center, float rangeK, out vec4 value) {
     return exp2(-dot(d*d/var,vec4(.25*rangeK)));
 }
 
+void cachePair(int k, ivec2 p, vec4 center, vec2 axis, ivec2 first, float edge,
+               float rangeK, vec2 normal, inout ivec3 pairs, inout vec4 total, inout float mass) {
+    ivec2 d = offsetAt(axis,k);
+    float stepSize = float(max(1,k-2));
+    float ray = k>=4 || d==first || d==-first ? exp2(-.045*stepSize*stepSize) : 0.;
+    float crossEdge = dot(vec2(d),normal);
+    float ring = k<4 ? exp2(-.12*dot(vec2(d),vec2(d))-5.*crossEdge*crossEdge) : 0.;
+    float spatial = mix(ring,ray,edge);
+    if (spatial*15.<.5) return;
+    vec4 pos, neg;
+    float wp = similarity(p+d,center,rangeK,pos);
+    float wn = similarity(p-d,center,rangeK,neg);
+    // Couple opposite rays without resurrecting off-sensor taps.
+    vec2 w = mix(vec2(wp,wn),vec2(min(wp,wn)),.5)*spatial;
+    ivec2 code = ivec2(roundEven(15.*w));
+    pairs[k/3] |= (code.x | (code.y<<4)) << (8*(k%3));
+    total += (float(code.x)*pos+float(code.y)*neg)/15.;
+    mass += float(code.x+code.y)/15.;
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
@@ -74,24 +94,12 @@ void main() {
     vec4 total = center;
     float mass = 1.;
     ivec3 pairs = ivec3(0);
-    for (int k=0; k<pairCount; ++k) {
-        ivec2 d = offsetAt(axis,k);
-        float stepSize = float(max(1,k-2));
-        float ray = k>=4 || d==first || d==-first ? exp2(-.045*stepSize*stepSize) : 0.;
-        float crossEdge = dot(vec2(d),normal);
-        float ring = k<4 ? exp2(-.12*dot(vec2(d),vec2(d))-5.*crossEdge*crossEdge) : 0.;
-        float spatial = mix(ring,ray,edge);
-        if (spatial*15.<.5) continue;
-        vec4 pos, neg;
-        float wp = similarity(p+d,center,rangeK,pos);
-        float wn = similarity(p-d,center,rangeK,neg);
-        // Couple opposite rays without resurrecting off-sensor taps.
-        vec2 w = mix(vec2(wp,wn),vec2(min(wp,wn)),.5)*spatial;
-        ivec2 code = ivec2(roundEven(15.*w));
-        pairs[k/3] |= (code.x | (code.y<<4)) << (8*(k%3));
-        total += (float(code.x)*pos+float(code.y)*neg)/15.;
-        mass += float(code.x+code.y)/15.;
-    }
+    // Keep the quantization and addition order, specialize the offset and byte lane.
+#define BUILD_PAIR(K) cachePair(K,p,center,axis,first,edge,rangeK,normal,pairs,total,mass)
+    BUILD_PAIR(0); BUILD_PAIR(1); BUILD_PAIR(2);
+    BUILD_PAIR(3); BUILD_PAIR(4); BUILD_PAIR(5);
+    BUILD_PAIR(6); BUILD_PAIR(7); BUILD_PAIR(8);
+#undef BUILD_PAIR
     imageStore(Reference,p,total/mass);
     imageStore(Stencil,p,vec4(guide,pairs));
 }

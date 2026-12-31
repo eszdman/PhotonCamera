@@ -8,12 +8,37 @@ import org.junit.rules.TemporaryFolder;
 import org.mockito.MockedStatic;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.*;
 
 public class ImageSaverDngLogTest {
     @Rule public final TemporaryFolder folder = new TemporaryFolder();
+
+    @Test public void createsMissingRawDirectoriesAndReusesThemForNextShot() throws IOException {
+        Path dir = folder.getRoot().toPath().resolve("PhotonCamera/Raw");
+        Path first = dir.resolve("first.dng");
+        Path second = dir.resolve("second.dng");
+        try (OutputStream output = ImageSaver.Util.openDngOutput(first)) {
+            output.write(1);
+        }
+        try (OutputStream output = ImageSaver.Util.openDngOutput(second)) {
+            output.write(2);
+        }
+        assertArrayEquals(new byte[]{1}, Files.readAllBytes(first));
+        assertArrayEquals(new byte[]{2}, Files.readAllBytes(second));
+    }
+
+    @Test public void failsWithoutReplacingFileBlockingRawDirectory() throws IOException {
+        Path blocker = folder.newFile("Raw").toPath();
+        Files.write(blocker, new byte[]{42});
+        assertThrows(IOException.class, () -> ImageSaver.Util.openDngOutput(blocker.resolve("shot.dng")));
+        assertArrayEquals(new byte[]{42}, Files.readAllBytes(blocker));
+    }
 
     @Test public void reportsMissingRawDirectoryWithOriginalException() {
         Path dir = folder.getRoot().toPath().resolve("Raw");

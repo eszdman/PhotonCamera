@@ -12,9 +12,11 @@ shared float cfa[count];
 
 // A small toe keeps the slope finite in shadows. Work in approximately
 // perceptual units so that color differences scale with local brightness.
+#ifndef TCA4PYR
 const float toe = 0.0004;
 float encode(float x) { return sqrt(max(x, 0.0) + toe); }
 float decode(float x) { return max(sq(max(x, 0.0)) - toe, 0.0); }
+#endif
 float low(int i) {
     return .5 * guide[i] + .125 * (guide[i-1] + guide[i+1] + guide[i-stride] + guide[i+stride]);
 }
@@ -32,9 +34,28 @@ float cubicWeight(int offset) {
 #include <amaze/tca_phase.glsl>
 #endif
 
+#ifdef TCA4PYR
+#include <amaze/tca4pyr_field.glsl>
+#include <amaze/tca4pyr_local.glsl>
+
+void tensorTap(int j, inout vec3 tensor, inout float curvature) {
+    vec2 v=vec2(guide[j+1]-guide[j-1],guide[j+stride]-guide[j-stride]);
+    tensor+=v.xxy*v.xyy;
+    curvature+=sq(guide[j]-low(j));
+}
+void tensorRow(int j, inout vec3 tensor, inout float curvature) {
+    tensorTap(j-1,tensor,curvature);
+    tensorTap(j,tensor,curvature);
+    tensorTap(j+1,tensor,curvature);
+}
+#endif
+
 void main() {
     ivec2 origin = ivec2(gl_WorkGroupID.xy) * ivec2(LW, LH) + u_inner - halo;
 #ifdef TCA_PHASE
+#ifdef TCA4PYR
+    stageFields();
+#endif
     // LW, the tile skirt and the halo are even, so every shared row starts on a pair.
     for (int i = 2 * int(gl_LocalInvocationIndex); i < count; i += 2 * LW * LH) {
         ivec2 q = origin + ivec2(i % stride, i / stride);
@@ -78,6 +99,11 @@ void main() {
     vec2 cubic = vec2(0.0);
     vec2 broad = vec2(0.0), support = vec2(0.0);
 #endif
+#ifdef TCA4PYR
+    tensorRow(center-stride,tensor,curvature);
+    tensorRow(center,tensor,curvature);
+    tensorRow(center+stride,tensor,curvature);
+#else
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         int j = center + y * stride + x;
         vec2 v = vec2(guide[j+1] - guide[j-1], guide[j+stride] - guide[j-stride]);
@@ -86,6 +112,7 @@ void main() {
         curvature += sq(guide[j] - low(j));
 #endif
     }
+#endif
     float trace = tensor.x + tensor.z;
     vec2 steer = vec2(tensor.x - tensor.z, 2.0 * tensor.y) / (trace + .001);
     float detail = trace / (trace + .08);
@@ -192,6 +219,14 @@ void main() {
     diff = mix(diff, cubic, .75 * edge * risk);
     // In rough, weakly colored patches the nearest residuals are often
     // aliasing. Use a phase-balanced mean without a green similarity bias.
+#ifdef TCA4PYR
+    // Do not average away saturated shadow detail when read noise is low.
+    float saturated = smoothstep(.015,.06,dot(broad,broad)/(ref*ref+.002));
+    alias *= 1.-.65*saturated*(1.-smoothstep(.18,.35,ref))*(1.-smoothstep(.001,.004,tile.rootToe));
+    // At high read noise, suppress uncorrelated residuals away from edges.
+    float noisy = smoothstep(.001,.003,tile.rootToe)*(1.-edge);
+    alias = max(alias,.22*noisy*(1.-smoothstep(.001,.005,variance.x+variance.y)));
+#endif
     diff = mix(diff, broad, alias);
     fallback *= 1.0 - alias;
 #endif
@@ -261,6 +296,46 @@ void main() {
     diff += shift * match * (1.0 - max(.7 * alias, fine)) * (.020 / (.020 + shift * shift));
 #endif
     vec3 rgb = vec3(decode(g + diff.r), decode(g), decode(g + diff.g));
+#ifdef TCA4PYR
+    rgb[channel] = cfa[center];
+#else
     rgb[channel] = max(0.0, cfa[center]);
+#endif
+#ifdef TCA4PYR
+    rgb = localRepair(rgb, ivec2(col,row), center, channel, atGreen, broad, RB(residualPower)/support);
+#elif defined(TCA_PHASE)
+    // At a white highlight boundary R and B can straddle a subpixel step.
+    // Check both sides on the CFA, within the four-pixel shared halo.
+    if (trace > .1 && max(max(rgb.x, rgb.z), rgb.y) > .31) {
+        int axis = tensor.x > tensor.z ? 1 : stride;
+        int across = axis == 1 ? stride : 1;
+        int dir = guide[center + 2*axis] > guide[center - 2*axis] ? axis : -axis;
+        int hi = center + 3*dir, lo = center - 2*dir;
+        vec4 high = vec4(cfa[hi], cfa[hi+dir], cfa[hi+across], cfa[hi+dir+across]);
+        vec4 lowSide = vec4(cfa[lo], cfa[lo-dir], cfa[lo+across], cfa[lo-dir+across]);
+        float highMin = min(min(high.x, high.y), min(high.z, high.w));
+        float highMax = max(max(high.x, high.y), max(high.z, high.w));
+        float lowMin = min(min(lowSide.x, lowSide.y), min(lowSide.z, lowSide.w));
+        float lowMax = max(max(lowSide.x, lowSide.y), max(lowSide.z, lowSide.w));
+        float weight = smoothstep(1.12, 1.52, highMin)
+                     * (1. - smoothstep(.15, .30, (highMax-highMin) / max(highMax, .01)));
+        weight *= 1. - smoothstep(.24, .52, (lowMax-lowMin) / max(lowMax, .04));
+        weight *= 1. - smoothstep(.43, .82, lowMax / max(highMin, .01));
+
+        // The dim-side quad starts two steps away, on the center's phase.
+        // Fade its R-G and B-G offsets toward the core, preserving green.
+        int orthogonal = axis == 1 ? FC(p.y+1, p.x) : FC(p.y, p.x+1);
+        vec2 darkRB = atGreen ? lowSide.zy : lowSide.xw;
+        if ((atGreen ? orthogonal : channel) == 2) darkRB = darkRB.yx;
+        float darkG = .5 * (atGreen ? lowSide.x+lowSide.w : lowSide.y+lowSide.z);
+        vec2 residual = clamp(darkRB - darkG, vec2(-.07), vec2(.07));
+        float core = smoothstep(darkG, max(highMin, darkG+.001), rgb.y);
+        vec2 model = (1. - core) * residual;
+        vec2 error = rgb.xz - rgb.y - model;
+        vec2 allow = .012 + vec2(.025 * rgb.y);
+        vec2 target = rgb.y + model + clamp(error, -allow, allow);
+        rgb.xz = mix(rgb.xz, max(target, vec2(0.)), weight);
+    }
+#endif
     imageStore(img_out, o + u_outoff, vec4(rgb, 1.0));
 }

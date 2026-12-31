@@ -19,8 +19,95 @@ layout(r32f,binding=4) uniform image2D SquaredSupport;
 #include "accumulator.glsl"
 layout(ESD_ACCUMULATOR_FORMAT,binding=5) uniform writeonly image2D Output;
 
+// Static tap indices let mobile compilers fold stencil extraction and
+// issue independent texture requests. Keep the original accumulation order.
+void addTap(ivec2 p, ivec2 d, float w, inout vec4 signedSum, inout vec4 baseSum,
+            inout vec4 magnitude, inout vec4 energy, inout float mass, inout float squares) {
+    // Empty taps may point outside the sensor. Sample the center instead.
+    d = w==0. ? ivec2(0) : d;
+    vec4 alt = texelFetch(Aligned,p+d,0);
+    if (unavailable(alt)) w=0.;
+    vec4 tap = texelFetch(Base,p+d,0), r = alt-tap;
+    signedSum += w*r;
+    baseSum += w*tap;
+    magnitude += w*abs(r);
+    energy += w*r*r;
+    mass += w;
+    squares += w*w;
+}
+
+// This reduction requires the 8x8 layout declared by workgroup.glsl.
+#ifndef ESD4D_ROW_WIDTH
+// Reduce 2x2 then 4x4 blocks in a 16x16 tile. Its halo lets adjacent
+// workgroups compute the same decisions along their shared edge. Never
+// interpolate Bayer samples: interpolate motion evidence between grid nodes.
+shared vec4 patchD[64], patchP[64], patchQ[64];
+shared vec4 cellD[16], cellP[16], cellQ[16];
+shared float evidence[9];
+
+void tap(ivec2 q, inout vec4 d, inout vec4 level, inout vec4 energy) {
+    ivec2 at = clamp(q,ivec2(0),rawHalf+cfaShift-1);
+    vec4 f = texelFetch(Aligned,at,0), b = texelFetch(Base,at,0);
+    bool ok = !unavailable(f) && all(greaterThanEqual(q,cfaShift)) && all(lessThan(q,rawHalf));
+    vec4 r = ok ? f-b : vec4(0.);
+    d += r;
+    energy += r*r;
+    level += ok ? .5*(f+b) : vec4(0.);
+}
+
+// Both the regular and padded lanes take every barrier. No subgroup size
+// requirements, extra descriptors, new images or per-frame host passes.
+float gate(ivec2 p) {
+    ivec2 local = ivec2(gl_LocalInvocationID.xy);
+    int i = int(gl_LocalInvocationIndex);
+    // p = group origin + local; each lane covers a distinct 2x2 patch.
+    ivec2 q = p+local-4;
+    vec4 d=vec4(0), level=vec4(0), e=vec4(0);
+    tap(q,d,level,e);
+    tap(q+ivec2(1,0),d,level,e);
+    tap(q+ivec2(0,1),d,level,e);
+    tap(q+ivec2(1,1),d,level,e);
+    patchD[i]=d; patchP[i]=level; patchQ[i]=e;
+    barrier();
+    if (i<16) {
+        int j=2*(i&3)+16*(i>>2);
+        cellD[i]=patchD[j]+patchD[j+1]+patchD[j+8]+patchD[j+9];
+        cellP[i]=patchP[j]+patchP[j+1]+patchP[j+8]+patchP[j+9];
+        cellQ[i]=patchQ[j]+patchQ[j+1]+patchQ[j+8]+patchQ[j+9];
+    }
+    barrier();
+    if (i<9) {
+        int j=(i%3)+4*(i/3);
+        d=cellD[j]+cellD[j+1]+cellD[j+4]+cellD[j+5];
+        level=cellP[j]+cellP[j+1]+cellP[j+4]+cellP[j+5];
+        e=cellQ[j]+cellQ[j+1]+cellQ[j+4]+cellQ[j+5];
+        // Compare signed channel changes to observed energy and a sensor
+        // floor. Marginalize one proportional exposure change across lanes.
+        // The first comparison has two noisy frames. After it use a
+        // shared 1.4x floor; observed energy still bounds the score in
+        // low-support regions. Keep 64 read-noise terms near borders.
+        vec4 predicted=max(level*noiseS+64.*noiseO,vec4(1.e-10))*(frameIndex==1u ? 2. : 1.4);
+        // 1% channel-relative floor; 2.5% common-gain allowance.
+        vec4 w=1./(max(e,predicted)+.0001*level*level);
+        vec4 g=.025*level;
+        float projection=dot(d*w,g);
+        float score=max(0.,dot(d*d,w)-projection*projection/(1.+dot(g*g,w)));
+        // Cap outlier influence before interpolation, not the motion veto.
+        evidence[i]=min(7.0,sqrt(score));
+    }
+    barrier();
+    int cell=local.x/4+3*(local.y/4);
+    vec2 f=(vec2(local&3)+.5)*.25;
+    float z=mix(mix(evidence[cell],evidence[cell+1],f.x),mix(evidence[cell+3],evidence[cell+4],f.x),f.y);
+    return 1.-smoothstep(3.1,4.7,z);
+}
+#else
+float gate(ivec2 p) { return 1.; }
+#endif
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    float coherence = gate(p);
     if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
     vec4 base = texelFetch(Base,p,0), frame = texelFetch(Aligned,p,0);
     if (unavailable(frame)) {
@@ -39,24 +126,17 @@ void main() {
     float mass = 1., squares = 1.;
     // The neighborhood is frozen, but residuals and the noise floor follow
     // this branch's running estimate. Stencil area never scales frame weight.
-    for (int k=0; k<pairCount; ++k) {
-        ivec2 d = offsetAt(axis,k);
-        int code = pairCode(stencil,k);
-        for (int side=0; side<2; ++side) {
-            float w = tapWeight(code,side);
-            if (w==0.) continue;
-            ivec2 q = p + (side==0 ? d : -d);
-            vec4 alt = texelFetch(Aligned,q,0);
-            if (unavailable(alt)) continue;
-            vec4 tap = texelFetch(Base,q,0), r = alt-tap;
-            signedSum += w*r;
-            baseSum += w*tap;
-            magnitude += w*abs(r);
-            energy += w*r*r;
-            mass += w;
-            squares += w*w;
-        }
+    // Constant pair indices avoid dynamic stencil extraction on mobile GPUs.
+#define ADD_PAIR(K) { \
+        ivec2 d = offsetAt(axis,K); \
+        int code = pairCode(stencil,K); \
+        addTap(p, d,tapWeight(code,0),signedSum,baseSum,magnitude,energy,mass,squares); \
+        addTap(p,-d,tapWeight(code,1),signedSum,baseSum,magnitude,energy,mass,squares); \
     }
+    ADD_PAIR(0) ADD_PAIR(1) ADD_PAIR(2)
+    ADD_PAIR(3) ADD_PAIR(4) ADD_PAIR(5)
+    ADD_PAIR(6) ADD_PAIR(7) ADD_PAIR(8)
+#undef ADD_PAIR
     float prior = frameIndex>1u ? max(imageLoad(Support,p).x,1.) : 1.;
     float root = sqrt(squares);
     vec4 variance = max(baseSum/mass*noiseS+noiseO,vec4(1.e-10));
@@ -84,6 +164,7 @@ void main() {
     worst = max(worst,2.*(commonZ-2.5));
     float accept = 6.25/(6.25+worst*worst);
     if (exposure<.95 && any(greaterThan(frame*valid,vec4(exposure*.80)))) accept = 0.;
+    accept *= coherence;
     float previous = frameIndex>1u ? imageLoad(SquaredSupport,p).x : 1.;
     imageStore(SquaredSupport,p,vec4(previous+accept*accept));
     imageStore(Support,p,vec4(prior+accept));

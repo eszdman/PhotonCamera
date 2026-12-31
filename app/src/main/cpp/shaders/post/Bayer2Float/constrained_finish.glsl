@@ -103,6 +103,19 @@ vec4 recover(ivec2 p) {
         vec4 reliability = mix(vec4(1.),smoothstep(.12,1.,support),smoothArea);
         vec4 fitted=mix(m,repaired,confidence*clip*reliability);
         float bottom=min(min(v.x,v.y),min(v.z,v.w));
+
+        // At sharp edges use the red or blue slope in the correct direction for
+        // each missing green. Require clipping evidence at both green sites.
+        float greenPair = min(clip.y, clip.z);
+        vec2 spread = max(vec2(0.),sq.xw / 9. - mean.xw * mean.xw);
+        vec2 edge = smoothstep(.008, .040, spread);
+        vec2 phaseGuide = greenPair * clip.wx * (1. - smoothstep(.84, .98, v.xw)) * edge;
+        vec2 deltaG = phaseGuide.x * (adjacent.xy - v.x) / wp.x
+                    + phaseGuide.y * (adjacent.zw - v.w) / wp.w;
+        vec2 riseG = clamp(deltaG, vec2(-.85), vec2(.85));
+        vec2 strength = smoothstep(.07,.24, abs(deltaG));
+        fitted.yz = clamp(fitted.yz + 0.56 * strength * max(riseG,vec2(0.)), m.yz, vec2(white));
+
         m=mix(fitted,max(m,white*v),clip*smoothstep(.92,1.,bottom));
         // When only one channel hits the rail and both other colours are far
         // below it, do not invent a large discontinuous brightness step.

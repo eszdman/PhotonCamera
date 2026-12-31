@@ -5,6 +5,7 @@ layout(push_constant) uniform Parameters {
     ivec2 rawHalf;
     ivec2 cfaShift;
     float frameCount;
+    float resampledFraction;
 };
 layout(binding=0) uniform sampler2D Merged;
 layout(binding=1) uniform sampler2D Effective;
@@ -20,7 +21,21 @@ void main() {
         vec4 base = texelFetch(Denoised,p,0);
         // Restore the original residual with a single support-based gain
         // shared by all four CFA phases. No random grain or patch decisions.
-        float alpha = sqrt(n/frameCount);
+        float fraction = n/frameCount;
+        float alpha = sqrt(fraction);
+        // Interpolation reduces high-frequency grain in the stack but not in
+        // a lone reference. For lattice-aligned bursts sqrt(n/N) is sufficient.
+        // Protect steep contours where the residual carries real detail.
+        if (fraction<.5 && resampledFraction>0.) {
+            ivec2 hi = rawHalf+cfaShift-1;
+            vec4 dx = texelFetch(Denoised,min(hi,p+ivec2(2,0)),0) -
+                      texelFetch(Denoised,max(ivec2(0),p-ivec2(2,0)),0);
+            vec4 dy = texelFetch(Denoised,min(hi,p+ivec2(0,2)),0) -
+                      texelFetch(Denoised,max(ivec2(0),p-ivec2(0,2)),0);
+            float slope = max(dot(abs(dx),vec4(.25)),dot(abs(dy),vec4(.25)));
+            float protect = max(smoothstep(.04,.12,slope),smoothstep(.1,.5,fraction));
+            alpha *= mix(1.,mix(.62,1.,protect),resampledFraction);
+        }
         value = base + alpha*(value-base);
     }
     imageStore(Output,p,vec4(unpackHalf2x16(packHalf2x16(value.xy)),

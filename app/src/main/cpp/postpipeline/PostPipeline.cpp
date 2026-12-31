@@ -11,12 +11,14 @@ struct PostPipeline {
     // Keep the original preference key and numeric values for existing profiles.
     enum class BayerMethod {
         tca3fast TUNABLE_LABEL("TCA3Fast"),
+        tca4pyr TUNABLE_LABEL("TCA4Pyr"),
         amaze TUNABLE_VALUE("1") TUNABLE_LABEL("AMaZE"),
         legacy TUNABLE_VALUE("0") TUNABLE_LABEL("Legacy (compatibility)")
     };
 
     TUNABLE_OPTION("Demosaic", "Demosaicing Method",
-            "Choose how to reconstruct color from Bayer RAW. TCA3Fast uses a three-pass directional filter.")
+            "Choose how to reconstruct color from Bayer RAW. TCA3Fast prioritizes speed. "
+            "TCA4Pyr uses multiple scales to reduce false color and moiré in fine textures.")
     BayerMethod demosaicingMethod = BayerMethod::tca3fast;
 
     enum class Denoiser {
@@ -79,6 +81,7 @@ LinearSettings PostPipelineSettings::linearSettings() const {
     if (mergedRgb) return {linear, Demosaicing::mergedRgb};
     using Method = settings::PostPipeline::BayerMethod;
     if (graph.demosaicingMethod == Method::tca3fast) return {linear, Demosaicing::tca3fast};
+    if (graph.demosaicingMethod == Method::tca4pyr) return {linear, Demosaicing::tca4pyr};
     if (graph.demosaicingMethod == Method::legacy) return {linear, Demosaicing::legacy};
     return {linear, Demosaicing::amaze};
 }
@@ -130,6 +133,7 @@ PostGraph buildDefaultPipeline(const LinearStages* linear, const CaptureStages* 
         if (linear->bayer) nodes.add(node::Bayer2Float, *linear->bayer, linear->offset);
 
         switch (settings.demosaicing) {
+        case Demosaicing::tca4pyr:
         case Demosaicing::tca3fast:
         case Demosaicing::amaze:      nodes.add(node::Amaze); break;
         case Demosaicing::legacy:     nodes.add(node::Demosaic); break;

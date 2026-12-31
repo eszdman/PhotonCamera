@@ -20,10 +20,10 @@ namespace photon::post {
 struct Size {
     std::int32_t x, y;
 };
-enum class Demosaicing { amaze, legacy, quad, monochrome, mergedRgb, tca3fast };
-// TCA3Fast shares the AMaZE tile and denoising contract, but builds its own guide.
+enum class Demosaicing { amaze, legacy, quad, monochrome, mergedRgb, tca3fast, tca4pyr };
+// Both TCA methods share the AMaZE tile and denoising contract.
 inline constexpr bool usesBayerTiles(Demosaicing method) {
-    return method == Demosaicing::amaze || method == Demosaicing::tca3fast;
+    return method == Demosaicing::amaze || method == Demosaicing::tca3fast || method == Demosaicing::tca4pyr;
 }
 
 struct LinearParameters {

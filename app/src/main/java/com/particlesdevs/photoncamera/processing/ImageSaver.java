@@ -339,7 +339,7 @@ public class ImageSaver {
                 try {
                     dngCreator.setParameters(parameters);
                     dngCreator.setCompression(true);
-                    try (OutputStream output = Files.newOutputStream(dngFilePath)) {
+                    try (OutputStream output = openDngOutput(dngFilePath)) {
                         dngCreator.writeBuffer(output, buffer, parameters.rawSize.x, parameters.rawSize.y);
                     }
                 } finally {
@@ -354,6 +354,13 @@ public class ImageSaver {
                 logDngFailure(dngFilePath, e);
                 throw e;
             }
+        }
+
+        static OutputStream openDngOutput(Path path) throws IOException {
+            // The RAW directory can disappear after camera startup.
+            Path parent = path.getParent();
+            if (parent != null) Files.createDirectories(parent);
+            return Files.newOutputStream(path);
         }
 
         static void logDngFailure(Path path, Exception failure) {

@@ -99,7 +99,7 @@ class MergeQueue {
     MergeImage guardSupport, guardSquares, finalCounts;
     MergeImage recordRapidCounts(kp::Sequence&, TensorPass&);
     std::array<Slot, 2> slots;
-    std::uint32_t frames = 0;
+    std::uint32_t frames = 0, resampledFrames = 0;
     // The reference already contributes one long exposure.
     std::uint32_t longCount = 2, shortCount = 1;
 

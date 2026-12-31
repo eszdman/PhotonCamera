@@ -345,8 +345,7 @@ final class CameraUIController implements CameraUIEventsListener,
                         break;
                     case BRACKETING:
                         PreferenceKeys.setBracketingMode((Integer) value);
-                        // Update HDR class to use the new bracketing mode
-                        IsoExpoSelector.HDR = (Integer) value > 0;
+                        IsoExpoSelector.HDR = PreferenceKeys.getBracketingMode() > 0;
                         break;
                     case AE_METERING_STD:
                         PreferenceKeys.setAeMeteringStd((Integer) value);

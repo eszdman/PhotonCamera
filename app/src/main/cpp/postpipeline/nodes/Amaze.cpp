@@ -16,6 +16,11 @@
 #include "amaze_chroma.hpp"
 #include "amaze_final.hpp"
 #include "amaze_tca3fast.hpp"
+#include "amaze_tca4pyr_axes.hpp"
+#include "amaze_tca4pyr_guide.hpp"
+#include "amaze_tca4pyr_fine.hpp"
+#include "amaze_tca4pyr_wide.hpp"
+#include "amaze_tca4pyr.hpp"
 #include "amaze_tca_axes.hpp"
 #include "amaze_tca_guide.hpp"
 #include <algorithm>
@@ -33,7 +38,32 @@ void Amaze::run(PostState& state) {
     const Size interior{window.x - 2 * amazeSkirt, window.y - 2 * amazeSkirt};
     const Size pairs{window.x / 2, window.y};
     TilePasses passes(state.gpu);
-    if (state.settings.demosaicing == Demosaicing::tca3fast) {
+    if (state.settings.demosaicing == Demosaicing::tca4pyr) {
+        auto axes = state.rgba(window);
+        auto guide = state.rgba(pairs);
+        passes.useProgram<tca4pyr_axes>(window)
+            .bindInputs(tca4pyr_axes::u_cfa(state.cfa))
+            .writeTo(tca4pyr_axes::img_axes(axes));
+        passes.useProgram<tca4pyr_guide>(pairs)
+            .bindInputs(tca4pyr_guide::u_cfa(state.cfa), tca4pyr_guide::u_axes(axes))
+            .writeTo(tca4pyr_guide::img_out(guide));
+        // One interpolation border on each side. Both grids sample the
+        // same signed guide; keep model coefficients and confidence in FP32.
+        const Size fine{interior.x / 2 + 2, interior.y / 2 + 2};
+        const Size wide{(interior.x + 3) / 4 + 2, (interior.y + 3) / 4 + 2};
+        auto model = state.fullRgba(fine), region = state.fullRgba(wide);
+        auto confidence = state.fullFloat(fine);
+        passes.useProgram<tca4pyr_fine>(fine)
+            .bindInputs(tca4pyr_fine::u_pair(guide))
+            .writeTo(tca4pyr_fine::img_model(model), tca4pyr_fine::img_confidence(confidence));
+        passes.useProgram<tca4pyr_wide>(wide)
+            .bindInputs(tca4pyr_wide::u_pair(guide))
+            .writeTo(tca4pyr_wide::img_region(region));
+        passes.useProgram<tca4pyr>(interior)
+            .bindInputs(tca4pyr::u_pair(guide), tca4pyr::u_model(model),
+                        tca4pyr::u_confidence(confidence), tca4pyr::u_region(region))
+            .writeTo(tca4pyr::img_out(state.rgb));
+    } else if (state.settings.demosaicing == Demosaicing::tca3fast) {
         auto axes = state.rgba(window);
         auto guide = state.rgba(pairs);
         passes.useProgram<tca_axes>(window)
@@ -91,10 +121,13 @@ void Amaze::run(PostState& state) {
             .writeTo(final::img_out(state.rgb));
     }
 
+    // TCA4Pyr uses the physical read variance, independent of denoising strength.
+    const float readVariance = state.settings.noiseO / std::max(state.settings.noiseMultiplier, 1.e-8f);
+    const float toe = std::clamp(readVariance / (4.f * .02f * .02f), .0004f, .05f);
     for (int y = 0; y < state.image.y; y += interior.y) {
         for (int x = 0; x < state.image.x; x += interior.x) {
             Size crop{std::min(interior.x, state.image.x - x), std::min(interior.y, state.image.y - y)};
-            passes.record(state.sequence, {window, state.image, {x, y}, crop, {amazeSkirt, amazeSkirt}});
+            passes.record(state.sequence, {window, state.image, {x, y}, crop, {amazeSkirt, amazeSkirt}, toe});
         }
     }
 }

@@ -625,6 +625,8 @@ void checkTunables() {
     require(shot.linearSettings().demosaicing == Demosaicing::tca3fast, "unknown demosaicing preference");
     shot.loadTunables({{method, "tca3fast"}});
     require(shot.linearSettings().demosaicing == Demosaicing::tca3fast, "TCA3Fast selector");
+    shot.loadTunables({{method, "tca4pyr"}});
+    require(shot.linearSettings().demosaicing == Demosaicing::tca4pyr, "TCA4Pyr selector");
     shot.mergedRgb = true;
     require(shot.linearSettings().demosaicing == Demosaicing::mergedRgb, "merged RGB input");
     shot.sensorMode = -2;
@@ -944,6 +946,18 @@ int main(int argc, char** argv) try {
         require(uint16_t(tca[2 * i + channel / 2] >> (16 * (channel & 1))) == raw[i],
                 "TCA changed a measured CFA sample");
     }
+    s.demosaicing = Demosaicing::tca4pyr;
+    auto pyr = renderLinear(context, image, cfa, s);
+    checkFinite(pyr);
+    require(pyr != tca, "TCA4Pyr did not change chroma");
+    s.tileSize = 64;
+    require(renderMergedLinear(context, image, raw, sensor, s) == pyr, "TCA4Pyr packed Bayer or tile seam");
+    for (int y = 0; y < image.y; ++y) for (int x = 0; x < image.x; ++x) {
+        int i = y * image.x + x, channel = (x & 1) + (y & 1);
+        require(uint16_t(pyr[2 * i + channel / 2] >> (16 * (channel & 1))) == raw[i],
+                "TCA4Pyr changed a measured CFA sample");
+    }
+    s.tileSize = 1024;
     // A red or blue diagonal over constant G must not stamp a checkerboard
     // into G. Cross the tile boundary and test both even and odd centers.
     s.tileSize = 64;

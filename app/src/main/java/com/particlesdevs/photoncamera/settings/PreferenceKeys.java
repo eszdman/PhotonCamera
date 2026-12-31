@@ -879,11 +879,16 @@ public class PreferenceKeys {
         preferenceKeys.settingsManager.set(SCOPE_GLOBAL, Key.KEY_COUNTDOWN_TIMER, valueMS);
     }
     
+    // Keep saved modes inert while exposure bracketing is unavailable.
+    public static final boolean BRACKETING_AVAILABLE = false;
+
     public static int getBracketingMode() {
+        if (!BRACKETING_AVAILABLE) return 0;
         return preferenceKeys.settingsManager.getInteger(SCOPE_GLOBAL, Key.KEY_BRACKETING_MODE);
     }
     
     public static void setBracketingMode(int value) {
+        if (!BRACKETING_AVAILABLE) return;
         preferenceKeys.settingsManager.set(SCOPE_GLOBAL, Key.KEY_BRACKETING_MODE, value);
     }
 

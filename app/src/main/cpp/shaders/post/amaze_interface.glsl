@@ -9,6 +9,7 @@ layout(push_constant) uniform Tile {
     ivec2 tileOrigin;
     ivec2 tileSize;
     ivec2 interior;
+    float rootToe;
 } tile;
 #define u_size tile.windowSize
 #define u_insize tile.imageSize

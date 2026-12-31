@@ -62,6 +62,26 @@ auto stageRead(kp::Manager& gpu, kp::Sequence& sequence, const MergeImage& image
 void betweenDispatches(kp::Sequence& sequence, const Objects& images) {
     sequence.record<kp::OpMemoryBarrier>(images, shaderAccess, shaderAccess, Stage::eComputeShader, Stage::eComputeShader);
 }
+// A uniform translation by whole Bayer quads leaves the sample lattice intact.
+// Varying vectors blend neighboring warps even if each vector is integral.
+// Called only after uploadMotion has checked the field size and layout.
+bool resamplesCfa(const Warp& warp) {
+    const auto& field = warp.field;
+    // Tile xy stores the integer displacement; FlowNet xy is already in quads.
+    const int offset = warp.motionModel == MotionModel::flowNet ? 0 : 2;
+    float dx = field[offset], dy = field[offset + 1];
+    if (warp.motionModel == MotionModel::gyro) {
+        const auto& h = warp.homography;
+        if (h[0] != 1 || h[1] != 0 || h[2] != 0 || h[3] != 0 || h[4] != 1 || h[5] != 0 || h[8] != 1)
+            return true;
+        // Homography translation is in full-resolution sensor pixels.
+        dx += .5f * h[6];
+        dy += .5f * h[7];
+    }
+    return dx != std::round(dx) || dy != std::round(dy) ||
+           !std::equal(field.begin() + 4, field.end(), field.begin());
+}
+
 template <class Shader>
 void convertAccumulator(kp::Manager& gpu, kp::Sequence& sequence, gpu::ShaderAsset<Shader> asset,
                         const MergeImage& input, const MergeImage& output) {
@@ -261,6 +281,7 @@ MergeQueue::Recording MergeQueue::beginFrame(const Warp* warp, float noiseS, flo
         stamps->begin("upload");
     }
     auto input = recordInputUpload(*sequence, slot, warp);
+    if (rapid.reference && trackSupport && warp && resamplesCfa(*warp)) ++resampledFrames;
     auto& count = exposure >= 0.95f ? longCount : shortCount;
     return {gpu, geometry, std::move(sequence), std::move(stamps),
             slot.proxyPass, slot.warpPass, slot.combinePass, slot.guardPass,
@@ -406,6 +427,7 @@ void MergeQueue::finishFusion(float sensorS, float sensorO, bool cleanup, Captur
         pass.setVar(Clean::rawHalf, {geometry.rawHalfWidth, geometry.rawHalfHeight});
         pass.setVar(Clean::cfaShift, {geometry.shiftX, geometry.shiftY});
         pass.setVar(Clean::frameCount, float(frames + 1));
+        pass.setVar(Clean::resampledFraction, float(resampledFrames) / float(frames));
         pass.bindInputs(Clean::Merged(input), Clean::Effective(finalCounts), Clean::Denoised(base))
             .writeTo(Clean::Output(aligned));
     }

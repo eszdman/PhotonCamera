@@ -60,8 +60,9 @@ template <class Shader, unsigned Slot> struct GatherSamplerBinding {
 
 struct Tile {
     Size windowSize, imageSize, tileOrigin, tileSize, interior;
+    float rootToe;
 };
-static_assert(sizeof(Tile) == 40);
+static_assert(sizeof(Tile) == 44);
 
 using Resources = std::vector<std::shared_ptr<kp::Memory>>;
 using ImageBindings = std::vector<kp::Algorithm::ImageBinding>;

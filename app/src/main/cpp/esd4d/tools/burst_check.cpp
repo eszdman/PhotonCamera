@@ -691,6 +691,32 @@ void testUnavailableWarpSamples() {
     }
     require(after > .06*before && after < .25*before, "Cleanup failed to scale grain outside warp coverage");
 
+    // The same reference is still uncovered on the right. Only the stack on
+    // the left is resampled, so match its lower grain without erasing ours.
+    auto fractional = shift;
+    fractional.field[2] = .25f;
+    auto grain = [&](const auto& image) {
+        double power = 0;
+        for (int y = 0; y < height; ++y) for (int x = 70; x < width; ++x) {
+            const int i = y*width + x;
+            const double d = halfValue(image[i]) - halfValue(image[i-2]);
+            power += d*d;
+        }
+        return power;
+    };
+    auto uncoveredGrain = [&](size_t resampled) {
+        opt.motion = [&, resampled](size_t index, const BurstFrame&, const BurstFrame&) {
+            return index <= resampled ? fractional : shift;
+        };
+        return grain(processBurst(opt, frames, context).normalizedBayer);
+    };
+    const double direct = grain(clean.normalizedBayer);
+    const double mixed = uncoveredGrain(3);
+    const double interpolated = uncoveredGrain(frames.size()-1);
+    require(interpolated > .25*direct && interpolated < mixed && mixed < direct,
+            "Uncovered grain did not follow the fraction of resampled frames");
+    opt.motion = [&](size_t, const BurstFrame&, const BurstFrame&) { return shift; };
+
     // Match the same noisy reference exactly up to a vertical coverage cut.
     // The last fully supported quad must keep its own count.
     constexpr int cut = width-48;

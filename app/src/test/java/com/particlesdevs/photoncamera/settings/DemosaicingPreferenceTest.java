@@ -29,9 +29,11 @@ public class DemosaicingPreferenceTest {
     @Test
     public void resetUsesNativeChoiceIndexNotLegacyPreferenceValue() {
         Setting method = new Gson().fromJson("{\"type\":\"CHOICE\",\"defaultValue\":0,"
-                + "\"entryValues\":[\"tca3fast\",\"1\",\"0\"]}", Setting.class);
+                + "\"entryValues\":[\"tca3fast\",\"tca4pyr\",\"1\",\"0\"]}", Setting.class);
         assertEquals("tca3fast", method.defaultEntryValue());
-        method.defaultValue = 2;
+        method.defaultValue = 1;
+        assertEquals("tca4pyr", method.defaultEntryValue());
+        method.defaultValue = 3;
         assertEquals("0", method.defaultEntryValue());
     }
 
@@ -56,6 +58,12 @@ public class DemosaicingPreferenceTest {
     @Test
     public void keepsSavedTca3FastSelection() {
         migrate("tca3fast");
+        verify(prefs, never()).edit();
+    }
+
+    @Test
+    public void keepsSavedTca4PyrSelection() {
+        migrate("tca4pyr");
         verify(prefs, never()).edit();
     }
 

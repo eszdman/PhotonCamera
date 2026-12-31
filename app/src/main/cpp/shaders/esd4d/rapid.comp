@@ -28,6 +28,20 @@ layout(binding=8) uniform sampler2D Proxy;
 #include "rapid_stencil.glsl"
 #include "reconstruct_cfa.glsl"
 
+// Static tap indices let mobile compilers fold stencil extraction and
+// issue independent texture requests. Keep the original accumulation order.
+void addTap(ivec2 p, ivec2 d, float w, inout vec4 filtered,
+            inout vec4 magnitude, inout vec4 energy, inout float mass, inout float squares) {
+    if (w==0.) return;
+    vec4 alt = texelFetch(Proxy,p+d,0);
+    vec4 r = alt-texelFetch(Base,p+d,0);
+    filtered += w*alt;
+    magnitude += w*abs(r);
+    energy += w*r*r;
+    mass += w;
+    squares += w*w;
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,rawHalf+cfaShift))) return;
@@ -42,22 +56,17 @@ void main() {
     vec4 filtered = frame, residual = frame-base;
     vec4 magnitude = abs(residual), energy = residual*residual;
     float mass = 1., squares = 1.;
-    for (int k=0; k<pairCount; ++k) {
-        ivec2 d = offsetAt(axis,k);
-        int code = pairCode(stencil,k);
-        for (int side=0; side<2; ++side) {
-            float w = tapWeight(code,side);
-            if (w==0.) continue; // Includes every off-sensor site.
-            ivec2 q = p + (side==0 ? d : -d);
-            vec4 alt = texelFetch(Proxy,q,0);
-            vec4 r = alt-texelFetch(Base,q,0);
-            filtered += w*alt;
-            magnitude += w*abs(r);
-            energy += w*r*r;
-            mass += w;
-            squares += w*w;
-        }
+    // Constant pair indices avoid dynamic stencil extraction on mobile GPUs.
+#define ADD_PAIR(K) { \
+        ivec2 d = offsetAt(axis,K); \
+        int code = pairCode(stencil,K); \
+        addTap(p, d,tapWeight(code,0),filtered,magnitude,energy,mass,squares); \
+        addTap(p,-d,tapWeight(code,1),filtered,magnitude,energy,mass,squares); \
     }
+    ADD_PAIR(0) ADD_PAIR(1) ADD_PAIR(2)
+    ADD_PAIR(3) ADD_PAIR(4) ADD_PAIR(5)
+    ADD_PAIR(6) ADD_PAIR(7) ADD_PAIR(8)
+#undef ADD_PAIR
     vec4 prior = frameIndex>1u ? max(imageLoad(Support,p),vec4(1.)) : vec4(1.);
     float root = sqrt(squares);
     vec4 variance = max(ref*noiseS+noiseO,vec4(1.e-10));
