@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_all_media">Wszystkie</string>
+    <string name="gallery_shared_files">Pliki z galerii</string>
+    <string name="gallery_compare_photos_only">Porównywać można tylko zdjęcia</string>
+    <string name="gallery_no_photos_to_compare">Brak zdjęć do porównania</string>
+    <string name="gallery_compare_save_failed">Nie udało się zapisać zrzutu ekranu z porównania.</string>
+    <string name="gallery_video_edit_unsupported">Edycja wideo nie jest obsługiwana</string>
+    <string name="gallery_edit_saved">Zapisano: %1$s</string>
+    <string name="gallery_reprocess_frame_progress">%1$s · Klatki: %2$d/%3$d</string>
+    <string name="gallery_exif_megapixels">%1$.1f MP</string>
+    <string name="gallery_exif_exposure">%1$s s</string>
+    <string name="gallery_exif_focal_length">%1$s mm</string>
+</resources>

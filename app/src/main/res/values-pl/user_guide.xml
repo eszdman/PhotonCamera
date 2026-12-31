@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="user_guide_title">Instrukcja</string>
+    <string name="user_guide_summary">Obsługa aparatu i galerii</string>
+    <string name="guide_camera">Aparat</string>
+    <string name="guide_gallery">Galeria</string>
+    <string name="guide_progress">%1$d / %2$d</string>
+    <string name="guide_previous">Poprzednia strona</string>
+    <string name="guide_next">Dalej</string>
+    <string name="guide_skip">Pomiń</string>
+    <string name="guide_countdown">Pomiń (%1$d s)</string>
+    <string name="guide_replay_hint">Otwórz ponownie w:\n<b>Ustawienia → O aplikacji → Instrukcja</b></string>
+
+    <string-array name="guide_capture">
+        <item>Twoje pierwsze zdjęcie</item>
+        <item>Przełączanie aparatu</item>
+        <item>Dotknij strzałek, aby przełączyć między przednim a tylnym aparatem.</item>
+        <item>Zacznij od trybu „Ruch”</item>
+        <item>Wybierz „Ruch” i naciśnij spust migawki. W trybie „Wideo” spust rozpoczyna i zatrzymuje nagrywanie.</item>
+        <item>Otwieranie ostatniego ujęcia</item>
+        <item>Dotknij okrągłej miniatury podglądu, aby zobaczyć ostatnie zdjęcie lub wideo.</item>
+    </string-array>
+    <string-array name="guide_frame">
+        <item>Kadrowanie</item>
+        <item>Konfiguracja aparatu</item>
+        <item>U góry: samowyzwalacz, siatka, światło i ustawienia. Przesuń w dół, aby włączyć RAW.</item>
+        <item>Ustawianie ostrości</item>
+        <item>Dotknij, aby ustawić ostrość. Przytrzymaj szary obszar, aby ustawić balans bieli.</item>
+        <item>Powiększenie i wybór obiektywu</item>
+        <item>Powiększaj dwoma palcami. Możliwość przełączania obiektywu za pomocą przycisków 1× lub 2× zależy od oprogramowania urządzenia.</item>
+    </string-array>
+    <string-array name="guide_manual">
+        <item>Sterowanie ręczne</item>
+        <item>Otwieranie panelu sterowania</item>
+        <item>Przesuń palcem w górę w wizjerze lub dotknij strzałki nad spustem migawki.</item>
+        <item>Wybór ustawienia</item>
+        <item>Od lewej: ostrość, czas naświetlania, ISO, korekta ekspozycji i balans bieli.</item>
+        <item>Obracanie pokrętłem</item>
+        <item>Przeciągnij po łuku. Przytrzymaj wybrany przycisk, aby powrócić do trybu automatycznego.</item>
+    </string-array>
+    <string-array name="guide_double_wheel">
+        <item>Podwójne pokrętło</item>
+        <item>Łączenie dwóch wartości</item>
+        <item>Dotknij czasu naświetlania, a następnie ISO. Czas naświetlania przeniesie się na wewnętrzny pierścień.</item>
+        <item>Ustawianie wartości</item>
+        <item>Przeciągnij po zewnętrznym łuku, aby zmienić ISO, a po wewnętrznym – czas naświetlania.</item>
+        <item>Zamiana lub zamykanie</item>
+        <item>Przycisk przy wewnętrznym pokrętle zamienia je miejscami. Przycisk przy zewnętrznym zamyka oba.</item>
+    </string-array>
+    <string-array name="guide_craw">
+        <item>Zdjęcia seryjne jako CRAW</item>
+        <item>Wybór formatu serii</item>
+        <item>Otwórz w ustawieniach sekcję „Zaawansowane” i dotknij „Zapisz serię jako”.</item>
+        <item>CRAW: zdjęcie i archiwum</item>
+        <item>Plik .craw zawiera wszystkie zdjęcia RAW z serii do profesjonalnej edycji.</item>
+        <item>Tylko CRAW</item>
+        <item>Wybierz archiwum w PGallery i dotknij „Wywołaj ponownie”, aby zapisać zdjęcie.</item>
+    </string-array>
+    <string-array name="guide_speed">
+        <item>Szybsze przetwarzanie</item>
+        <item>Otwieranie ustawień</item>
+        <item>Dotknij ikony koła zębatego w aparacie i otwórz „Ogólne”.</item>
+        <item>Ćwierć rozdzielczości</item>
+        <item>Przyspiesza przetwarzanie, szczególnie na mniej wydajnych urządzeniach.</item>
+        <item>Szybkość lub szczegóły</item>
+        <item>12 MP zmienia się w 3 MP. Pozostaw tę opcję wyłączoną, aby uzyskać pełną rozdzielczość.</item>
+    </string-array>
+    <string-array name="guide_viewer">
+        <item>Przeglądanie zdjęć</item>
+        <item>Przewijanie i powiększanie</item>
+        <item>Przesuwaj palcem, aby przewijać, powiększaj dwoma palcami i dotknij środka, aby wyświetlić przyciski.</item>
+        <item>Porównanie lub przegląd</item>
+        <item>Podzielony obraz otwiera porównanie, a stos zdjęć – przegląd.</item>
+        <item>Dolny pasek</item>
+        <item>Od lewej: udostępnij, otwórz w edytorze, zobacz szczegóły zdjęcia lub usuń.</item>
+    </string-array>
+    <string-array name="guide_library">
+        <item>Zdjęcia i albumy</item>
+        <item>Wyszukiwanie i sortowanie</item>
+        <item>Szukaj według nazw plików. Za pomocą suwaków zmienisz sortowanie i rozmiar siatki.</item>
+        <item>Wybieranie zdjęć</item>
+        <item>Przytrzymaj zdjęcie. Dotknij kolejnych lub przeciągnij po nich palcem. Wybierz dwa, aby je porównać.</item>
+        <item>Zmiana widoku</item>
+        <item>„Zdjęcia” pokazują wszystkie ujęcia w siatce, a „Albumy” grupują je według folderów.</item>
+    </string-array>
+    <string-array name="guide_batch">
+        <item>Wywoływanie RAW</item>
+        <item>Przytrzymanie miniatury</item>
+        <item>W sekcji „Zdjęcia” przytrzymaj obraz DNG lub serię w formacie ZIP albo CRAW.</item>
+        <item>Dodawanie plików</item>
+        <item>Dotknij kolejnych plików lub wybierz „Zaznacz wszystko”. Przetwarzane są tylko pliki RAW.</item>
+        <item>Dotknięcie „Wywołaj ponownie”</item>
+        <item>Ikona gwiazdki na dole uruchamia przetwarzanie wsadowe i pokazuje jego postęp.</item>
+    </string-array>
+</resources>
