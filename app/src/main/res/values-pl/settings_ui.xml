@@ -4,8 +4,8 @@
     <string name="settings_fetching">%1$s (pobieranie…)</string>
     <string name="settings_config_updated">Zaktualizowano konfiguracje urządzenia. Uruchom ponownie aplikację, aby zmiany zaczęły działać w aparacie.</string>
     <string name="settings_lens_label">%1$s (obiektyw: %2$s)</string>
-    <string name="settings_gallery_hidden">Ikona galerii zostanie ukryta w ekranie głównym</string>
-    <string name="settings_gallery_visible">Ikona galerii będzie widoczna w ekranie głównym</string>
+    <string name="settings_gallery_hidden">Ikona galerii zostanie ukryta na ekranie głównym</string>
+    <string name="settings_gallery_visible">Ikona galerii będzie widoczna na ekranie głównym</string>
     <string name="settings_gallery_toggle_error">Nie udało się zmienić widoczności ikony galerii: %1$s</string>
 
     <!-- Backup and restore -->
