@@ -65,7 +65,9 @@
     <string name="flength">"Ogniskowa "</string>
     <string name="info">Informacje</string>
     <string name="filename">"Nazwa pliku "</string>
-    <string name="afdata_summary">Wskaźniki wizjera: HUD, histogram na żywo lub pełne dane debugowania z matrycy</string>
+    <string name="afdata_summary">Nakładka wizjera: HUD, histogram na żywo, histogram RAW (tylko ciągły ZSL), wykres fali lub pełne dane diagnostyczne sensora</string>
+    <string name="wysiwyg_preview">Podgląd WYSIWYG</string>
+    <string name="wysiwyg_preview_summary">Renderowanie podglądu w czasie rzeczywistym dla trybu Motion ZSL</string>
     <string name="histogram">Histogram</string>
     <string name="export_settings">Eksportuj ustawienia</string>
     <string name="import_settings">Importuj ustawienia</string>
@@ -211,6 +213,9 @@
     <string name="video_hdr_summary">Nagrywa 10-bitowe wideo HDR w przestrzeni BT.2020/Rec.2020. Wymaga włączenia opcji „Oszczędzaj miejsce (HEVC/H.265)”.</string>
     <string name="video_hdr_transfer">Krzywa transferu HDR</string>
     <string name="video_color_range">Zakres kolorów</string>
+    <string name="video_denoising">Odszumianie</string>
+    <string name="video_processing_quick">Szybkie</string>
+    <string name="video_processing_best">Najlepsze</string>
     <string name="video_ois">Optyczna stabilizacja obrazu (OIS)</string>
     <string name="video_ois_summary">Po wybraniu opcji „Wł.” stabilizacja OIS pozostaje aktywna w wideo nawet przy włączonej stabilizacji elektronicznej (EIS). Opcja „Auto” nie wysyła parametru OIS i pozwala aparatowi decydować samodzielnie.</string>
     <string name="video_hdr_session_type">Typ sesji (HDR)</string>
