@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_photos">Zdjęcia</string>
+    <string name="gallery_albums">Albumy</string>
+    <string name="gallery_search">Szukaj zdjęć</string>
+    <string name="gallery_sort_density">Sortowanie i gęstość siatki</string>
+    <string name="gallery_more">Więcej opcji</string>
+    <string name="gallery_no_photos">Brak zdjęć</string>
+    <string name="gallery_newest">Od najnowszych</string>
+    <string name="gallery_oldest">Od najstarszych</string>
+    <string name="gallery_columns">Kolumny: %1$d</string>
+    <string name="gallery_selected_count">Wybrano: %1$d</string>
+    <string name="gallery_close_selection">Zakończ zaznaczanie</string>
+    <string name="gallery_select_all">Zaznacz wszystko</string>
+    <string name="gallery_selection_share">Udostępnij</string>
+    <string name="gallery_selection_compare">Porównaj</string>
+    <string name="gallery_selection_reprocess">Wywołaj ponownie</string>
+    <string name="gallery_selection_delete">Usuń</string>
+    <string name="gallery_delete_failed">Nie udało się usunąć wybranych plików.</string>
+    <string name="gallery_reprocess_output">Format wyjściowy dla serii RAW</string>
+    <string-array name="gallery_reprocess_outputs">
+        <item>Zdjęcie + DNG</item>
+        <item>Tylko zdjęcie</item>
+        <item>Tylko DNG</item>
+    </string-array>
+    <string name="gallery_reprocess_failed">Nie udało się ponownie wywołać tego zdjęcia RAW.</string>
+    <string name="gallery_reprocess_queue_progress">Wywoływanie RAW: %1$d z %2$d</string>
+    <string name="gallery_reprocess_queue_result">Wywoływanie RAW zakończone. Zapisano: %1$d, niepowodzenia: %2$d.</string>
+    <plurals name="gallery_reprocess_selected_raw">
+        <item quantity="one">Wywołaj ponownie %1$d zdjęcie RAW</item>
+        <item quantity="few">Wywołaj ponownie %1$d zdjęcia RAW</item>
+        <item quantity="many">Wywołaj ponownie %1$d zdjęć RAW</item>
+        <item quantity="other">Wywołaj ponownie %1$d zdjęcia RAW</item>
+    </plurals>
+</resources>
